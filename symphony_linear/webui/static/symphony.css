@@ -271,7 +271,14 @@ body.sym { min-height: 100dvh; }
     grid-template-areas: "bar main" "dock main";
     height: 100dvh; overflow: hidden;
   }
+  /* position: relative makes <main> the containing block for absolutely
+     positioned descendants without a positioned parent (the .sr labels on
+     model dots, thumbnails and unread marks).  Without it their containing
+     block is <body>, so their static position deep in the scrolled thread
+     made the document as tall as the whole thread and gave the window a
+     second scroll bar. */
   .app > :where(main) {
+    position: relative;
     grid-area: main; min-height: 0;
     overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
   }
