@@ -33,6 +33,9 @@
   var reply = document.getElementById("reply");
   var jump = document.getElementById("jump");
   var sizeButton = document.getElementById("composer-size");
+  var nav = document.getElementById("thread-nav");
+  var navPrev = document.getElementById("nav-prev");
+  var navNext = document.getElementById("nav-next");
   var compactBar = document.getElementById("thead-compact");
   var realHead = main.querySelector(".thead");
   var questionCards = window.SymQuestions;
@@ -150,6 +153,253 @@
     }
   }
 
+  /* ---------- previous/next message ---------- */
+
+  /* A stop is where a message starts.  Human messages and agent replies only:
+     a notice, an alert, the steps block and the working line describe the
+     turn, they are not things the reader reads one at a time. */
+  var STOP_SELECTOR = ".entry--user, .entry--agent";
+  /* A stop whose start sits this close to the reading edge counts as aligned
+     with it, so the stop that was just scrolled to is not chosen again.  The
+     two pixels absorb sub-pixel layout at a scaled device pixel ratio. */
+  var NAV_EPSILON = 2;
+  /* A jump of this many pixels or less cannot move the reading position: the
+     scroll is already at a limit, or the stop's start is past the end of the
+     scrollable area.  A one-pixel nudge is not worth an enabled arrow. */
+  var NAV_MIN_MOVE = 1;
+
+  function navStops() {
+    return Array.prototype.slice.call(thread.querySelectorAll(STOP_SELECTOR));
+  }
+
+  function windowScroller(element) {
+    return (
+      element === document.scrollingElement || element === document.documentElement
+    );
+  }
+
+  /* The reply composer, or the Done bar, whichever covers the bottom of the
+     reading area on this ticket. */
+  function navAnchor() {
+    return composer || main.querySelector(".readonly");
+  }
+
+  function scrollerTop() {
+    var scroller = scrollElement();
+    return windowScroller(scroller) ? 0 : scroller.getBoundingClientRect().top;
+  }
+
+  /* Whether a sticky or fixed bar is painted over the thread's column.  The
+     phone's compact header is; the ticket header at 1240px is not, because the
+     layout puts it beside the thread rather than above it. */
+  function coversThread(bar, bounds) {
+    if (!bar) {
+      return false;
+    }
+    var style = window.getComputedStyle(bar);
+    if (style.display === "none") {
+      return false;
+    }
+    if (style.position !== "sticky" && style.position !== "fixed") {
+      return false;
+    }
+    var rect = bar.getBoundingClientRect();
+    return !(rect.right <= bounds.left || rect.left >= bounds.right);
+  }
+
+  /* The first line of the thread a reader can see right now, in viewport
+     coordinates. */
+  function viewTop() {
+    var top = scrollerTop();
+    var bounds = thread.getBoundingClientRect();
+    [realHead, compactBar].forEach(function (bar) {
+      if (coversThread(bar, bounds)) {
+        top = Math.max(top, bar.getBoundingClientRect().bottom);
+      }
+    });
+    return top;
+  }
+
+  /* Where that edge will be once the jump has happened.  A downward scroll
+     hides the phone's compact header, so the target measures against the clear
+     edge; an upward one reveals it, so its height is reserved even while it is
+     off screen (it is hidden by a transform, which leaves its box a height).
+     Measuring the edge as it is now would put a downward target under the
+     header-less edge and select it again on the next press. */
+  function landingTop(direction) {
+    var top = scrollerTop();
+    var bounds = thread.getBoundingClientRect();
+    if (coversThread(realHead, bounds)) {
+      top = Math.max(top, realHead.getBoundingClientRect().bottom);
+    }
+    if (direction < 0 && coversThread(compactBar, bounds)) {
+      top += compactBar.getBoundingClientRect().height;
+    }
+    return top;
+  }
+
+  /* The stop the reader is inside, or the last one whose start is above the
+     reading edge.  -1 means the reader is above the first stop. */
+  function currentStop(stops) {
+    var top = viewTop();
+    var index = -1;
+    stops.forEach(function (stop, position) {
+      if (stop.getBoundingClientRect().top <= top + NAV_EPSILON) {
+        index = position;
+      }
+    });
+    return index;
+  }
+
+  function previousStop(stops, current) {
+    if (current < 0) {
+      return null;
+    }
+    // Inside a message that has scrolled past its start: go back to its own
+    // start.  Already at its start: go to the message before it.
+    var top = viewTop();
+    if (stops[current].getBoundingClientRect().top < top - NAV_EPSILON) {
+      return stops[current];
+    }
+    return current > 0 ? stops[current - 1] : null;
+  }
+
+  function nextStop(stops, current) {
+    return current + 1 < stops.length ? stops[current + 1] : null;
+  }
+
+  function targetFor(stops, direction) {
+    var current = currentStop(stops);
+    return direction < 0 ? previousStop(stops, current) : nextStop(stops, current);
+  }
+
+  /* The scroll position that puts a stop's start on the landing edge, clamped
+     to what the scroller allows.  Both the jump and the arrows' disabled state
+     come from this one calculation, so a start that cannot be reached (a short
+     final message at the bottom of the page) is a disabled arrow, not a click
+     that does nothing. */
+  function destination(stop, top) {
+    var scroller = scrollElement();
+    var byWindow = windowScroller(scroller);
+    var start = byWindow ? window.scrollY : scroller.scrollTop;
+    var maximum = Math.max(
+      0,
+      byWindow
+        ? (document.documentElement.scrollHeight || document.body.scrollHeight) -
+          window.innerHeight
+        : scroller.scrollHeight - scroller.clientHeight
+    );
+    var wanted = start + stop.getBoundingClientRect().top - top;
+    return {
+      scroller: scroller,
+      byWindow: byWindow,
+      start: start,
+      top: Math.max(0, Math.min(wanted, maximum)),
+    };
+  }
+
+  function canJump(stops, direction) {
+    var target = targetFor(stops, direction);
+    if (!target) {
+      return false;
+    }
+    var move = destination(target, landingTop(direction));
+    return Math.abs(move.top - move.start) > NAV_MIN_MOVE;
+  }
+
+  /* Instant, never smooth: a second press during an animation would measure a
+     position between two stops and repeat or skip one. */
+  function jumpTo(direction) {
+    var target = targetFor(navStops(), direction);
+    if (!target) {
+      return false;
+    }
+    var move = destination(target, landingTop(direction));
+    if (Math.abs(move.top - move.start) <= NAV_MIN_MOVE) {
+      return false;
+    }
+    if (move.byWindow) {
+      window.scrollTo(0, move.top);
+    } else {
+      move.scroller.scrollTo(0, move.top);
+    }
+    return true;
+  }
+
+  /* The control's place is a function of the sticky composer's box, which the
+     stylesheet cannot know.  It sits at the composer's right edge, one gap
+     above its top, exactly where "Jump to latest" floats; that pill is moved
+     left by this control's width in the stylesheet so the two never overlap. */
+  function positionNav() {
+    var anchor = navAnchor();
+    if (!anchor) {
+      return;
+    }
+    var rect = anchor.getBoundingClientRect();
+    var tokens = window.getComputedStyle(main);
+    var gap = parseFloat(tokens.getPropertyValue("--s3")) || 12;
+    var inset = parseFloat(tokens.getPropertyValue("--s4")) || 16;
+    nav.style.right =
+      Math.max(0, document.documentElement.clientWidth - rect.right + inset) + "px";
+    nav.style.bottom =
+      Math.max(0, window.innerHeight - rect.top + gap) + "px";
+  }
+
+  /* Shown only while the thread is taller than the area a reader can read: the
+     composer card or the Done bar covers the bottom of the scroll area, and
+     that covered part is not somewhere a jump could take anybody.  Both ends
+     are checked, so the arrows say where the thread ends instead of
+     disappearing. */
+  function updateNav() {
+    if (!nav || !navPrev || !navNext) {
+      return;
+    }
+    var stops = navStops();
+    var anchor = navAnchor();
+    var usable = anchor
+      ? Math.max(0, anchor.getBoundingClientRect().top - viewTop())
+      : 0;
+    var tallEnough =
+      stops.length > 0 &&
+      usable > 0 &&
+      thread.getBoundingClientRect().height > usable + 1;
+    nav.hidden = !tallEnough;
+    if (nav.hidden) {
+      return;
+    }
+    positionNav();
+    navPrev.disabled = !canJump(stops, -1);
+    navNext.disabled = !canJump(stops, 1);
+  }
+
+  /* Scroll events arrive at the frame rate, and every one of them would walk
+     the thread and measure each stop.  One pass per frame is all the arrows
+     need; polls, resizes and the first load call updateNav directly. */
+  var navQueued = false;
+  function queueNav() {
+    if (navQueued) {
+      return;
+    }
+    navQueued = true;
+    window.requestAnimationFrame(function () {
+      navQueued = false;
+      updateNav();
+    });
+  }
+
+  /* app.js routes Alt+Up / Alt+Down here; the hook exists only where the
+     thread does, which is the whole point of the "ticket page only" rule.  It
+     answers true wherever the control is on screen, even at an end or when the
+     next start cannot be reached, because app.js then swallows the key: an
+     unprevented Alt+arrow scrolls the page natively. */
+  Sym.messageJump = function (direction) {
+    if (!nav || nav.hidden) {
+      return false;
+    }
+    jumpTo(direction < 0 ? -1 : 1);
+    return true;
+  };
+
   /* ---------- compact header bar ---------- */
 
   /* Below 800px the window scrolls, which is also when this bar has anything
@@ -216,6 +466,7 @@
     if (realHead && realHead.getBoundingClientRect().bottom > 0) {
       showCompactBar(false);
     }
+    queueNav();
   }
 
   /* ---------- seen marker ---------- */
@@ -990,6 +1241,10 @@
     questionCards.refresh();
     syncRetry();
     applyBusyState();
+    // Appended entries, and a working line or steps block that came or went,
+    // change both how much there is to jump through and where the composer
+    // sits.
+    updateNav();
     markSeen(lastCommentId);
   }
 
@@ -1166,6 +1421,15 @@
     jump.addEventListener("click", scrollToBottom);
   }
 
+  if (navPrev && navNext) {
+    navPrev.addEventListener("click", function () {
+      jumpTo(-1);
+    });
+    navNext.addEventListener("click", function () {
+      jumpTo(1);
+    });
+  }
+
   /* "Show all N steps": reveal the whole list for the rest of the turn.  The
    * block is always in the page, so one listener at load is enough. */
   var stepsMore = document.getElementById("steps-more");
@@ -1219,6 +1483,9 @@
   /* Only a real user scroll reaches this listener: window scroll happens only
    * in the phone layout, where <main> is not the scroll container. */
   window.addEventListener("scroll", onScroll, { passive: true });
+  /* The desktop layout scrolls <main>, which the window never sees.  The nav's
+   * arrows follow the reading position, so it needs both. */
+  main.addEventListener("scroll", queueNav, { passive: true });
   /* The baseline is also reset here so a resize that moves nothing still does
    * not leave a stale position behind.  The viewport size is deliberately not
    * recorded: the scroll event a clamped page fires may come next, and its
@@ -1226,6 +1493,7 @@
   window.addEventListener("resize", function () {
     compactLastTop = window.scrollY || 0;
     compactUp = 0;
+    updateNav();
   });
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) {
@@ -1277,6 +1545,21 @@
   // The opening scroll is downward or instant, never a gesture: start from
   // where the page settled so it cannot pass for one.
   compactLastTop = window.scrollY || 0;
+  updateNav();
+  /* The composer's height and the thread's length both move the arrows: a
+     growing textarea lifts them, a poll that appends a reply can make the
+     thread scrollable.  A ResizeObserver catches the changes no event reports,
+     such as the large-composer switch. */
+  if (typeof window.ResizeObserver === "function") {
+    var navObserver = new window.ResizeObserver(function () {
+      updateNav();
+    });
+    navObserver.observe(thread);
+    var observedAnchor = navAnchor();
+    if (observedAnchor) {
+      navObserver.observe(observedAnchor);
+    }
+  }
   markSeen(lastCommentId);
   schedule(0);
 })();

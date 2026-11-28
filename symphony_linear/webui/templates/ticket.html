@@ -60,6 +60,19 @@
     <p id="page-error-text"></p>
   </div>
 
+  {# Previous/next message.  It is not inside the composer form: a Done ticket
+     has no composer, and the control is a reader's, not a reply box's.  It
+     starts hidden because script both shows it (only when the thread overflows)
+     and positions it over the composer, which no stylesheet can measure. #}
+  <div class="thread-nav" id="thread-nav" hidden>
+    <button class="thread-nav-btn" type="button" id="nav-prev" aria-label="Previous message" title="Previous message (Alt+↑)">
+      <svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12l5-5 5 5"></path></svg>
+    </button>
+    <button class="thread-nav-btn" type="button" id="nav-next" aria-label="Next message" title="Next message (Alt+↓)">
+      <svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8l5 5 5-5"></path></svg>
+    </button>
+  </div>
+
   {% if page.has_composer %}
   <form class="composer" id="composer" method="post" action="/tickets/{{ page.ticket.id }}/reply">
     <p class="drop">Drop files to attach<small>Any file type, up to 50 MB each</small></p>

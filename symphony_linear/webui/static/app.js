@@ -631,6 +631,34 @@
       goToNextTicket();
       return;
     }
+    /* Alt+Up / Alt+Down jump to the previous or next message on the ticket
+       page.  Checked before the ignored branch below, which returns for every
+       altKey.  Unlike Ctrl+/, this one stays out of fields: inside a field the
+       user is editing text, and the shortcut must not move the page under the
+       caret.  Alt+Left and Alt+Right are browser history, which is why only
+       the vertical arrows are claimed.  ticket.js provides the hook and is
+       loaded only on the ticket page, so "ticket page only" needs no check
+       here; the hook answers true whenever its control is on screen, and the
+       key is then swallowed even at an end, because an unprevented
+       Alt+arrow scrolls the page natively and key repeat would do it
+       again. */
+    if (
+      event.altKey &&
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !event.defaultPrevented &&
+      !isTyping(event.target) &&
+      document.querySelector("dialog[open]") === null &&
+      typeof Sym.messageJump === "function" &&
+      Sym.messageJump(event.key === "ArrowUp" ? -1 : 1)
+    ) {
+      event.preventDefault();
+      pendingReplyText = "";
+      disarmPrefix();
+      return;
+    }
     /* An ignored key still cancels an armed prefix: otherwise "s", Ctrl+C, "d"
        would mark the ticket Done.  The event's own job is left alone (no
        preventDefault), and a modal dialog swallows every page shortcut so the

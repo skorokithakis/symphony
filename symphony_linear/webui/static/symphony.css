@@ -89,6 +89,7 @@
 
   /* sizes */
   --tap: 44px;             /* minimum control height on the phone */
+  --nav-size: 40px;        /* previous/next message round buttons */
   --measure: 720px;        /* reading column */
 }
 
@@ -1187,7 +1188,8 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
 }
 
 .jump {
-  position: absolute; right: var(--s4); bottom: calc(100% + var(--s3));
+  position: absolute; right: calc(var(--s4) + var(--nav-size) + var(--s2));
+  bottom: calc(100% + var(--s3));
   display: inline-flex; align-items: center; gap: var(--s2);
   min-height: 40px; padding: 0 var(--s4);
   background: var(--accent); color: var(--on-accent);
@@ -1196,6 +1198,32 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
   transition: transform var(--dur) var(--ease);
 }
 .jump:hover { transform: translateY(-1px); }
+
+/* Previous/next message: a pair of round buttons that floats above the
+   composer's right edge, to the right of "Jump to latest".  The pill above is
+   moved left by the pair's width, so the two never overlap; both can only
+   appear when the thread scrolls, which is also the only time this shows.
+   The script sets `right` and `bottom`: they follow the sticky composer's box,
+   which the stylesheet has no way to know.  The phone's compact header moves
+   only where a jump lands, never where this sits.  The buttons are outside the
+   composer form on purpose, since a Done ticket has no composer and the
+   control belongs to the reader, not the reply. */
+.thread-nav {
+  position: fixed; z-index: 3;
+  display: flex; flex-direction: column; gap: var(--s1);
+}
+.thread-nav-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: var(--nav-size); height: var(--nav-size); padding: 0;
+  border: 1px solid var(--rule-2); border-radius: var(--r-round);
+  background: var(--surface); color: var(--ink);
+  box-shadow: var(--shadow-2); cursor: pointer;
+  transition: background-color var(--dur) var(--ease), opacity var(--dur) var(--ease);
+}
+.thread-nav-btn:hover:not(:disabled) { background: var(--paper); }
+/* Both ends are reachable, so a disabled arrow is the map's edge, not a
+   failure: it stays visible and only fades. */
+.thread-nav-btn:disabled { opacity: 0.4; cursor: default; }
 
 /* drop target: shown while a file is dragged over the page */
 .drop {
@@ -1460,7 +1488,7 @@ dialog.confirm:not([open]) { display: none; }
    design's own `display` rules would win over the browser's `[hidden]` rule,
    so restore it for them. */
 
-.conn[hidden], .saved[hidden], .jump[hidden], .alert[hidden], .steps[hidden], .steps-more[hidden], #repo-new-fields[hidden] { display: none; }
+.conn[hidden], .saved[hidden], .jump[hidden], .thread-nav[hidden], .alert[hidden], .steps[hidden], .steps-more[hidden], #repo-new-fields[hidden] { display: none; }
 
 /* Dictation reuses .icon-btn / .btn; it is hidden until the script confirms a
    secure context and a microphone API, and its accent fill is the recording
