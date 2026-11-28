@@ -87,10 +87,9 @@
         <span class="tools-sep" aria-hidden="true"></span>
         {% if page.composer_models %}
         <label class="sr" for="composer-model">Model</label>
-        <span class="model-dot" id="composer-model-dot" data-color="{% if page.composer_dot_color is not none %}{{ page.composer_dot_color }}{% endif %}" aria-hidden="true"></span>
         <select class="input composer-model" id="composer-model" name="model"{% if page.ticket.state == "In Progress" %} disabled{% endif %}>
           <option value=""{% if not page.composer_model %} selected{% endif %}>Default</option>
-          {% for alias in page.composer_models %}<option value="{{ alias }}" data-dot="{{ page.composer_dot_colors[alias] }}"{% if alias == page.composer_model %} selected{% endif %}>{{ alias }}</option>{% endfor %}
+          {% for alias in page.composer_models %}<option value="{{ alias }}"{% if alias == page.composer_model %} selected{% endif %}>{{ page.composer_emoji[alias] }} {{ alias }}</option>{% endfor %}
         </select>
         {% endif %}
         <div class="state-menu-wrap" id="state-menu-wrap">{{ state_menu(page) }}</div>

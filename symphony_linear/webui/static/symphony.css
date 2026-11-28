@@ -35,17 +35,21 @@
   --on-danger: #ffffff;
   --link: #4d38c7;
   --focus: #4d38c7;        /* keyboard focus ring */
-  /* model dots: the agent header and the composer mark the model with a dot,
-     its colour taken from the alias's position in config.models.  The six
-     hues stay away from the accent orange and the danger red, so a dot never
-     reads as a state. */
+  /* model markers: the five colours the composer's option emoji use (blue,
+     purple, green, yellow, brown), and the header's dots approximate them.
+     Red and orange are left out because they already mean a failure and Needs
+     Input; the hues come from the alias's position in config.models. */
   --dot-0: #2f6ad0;
-  --dot-1: #0e8574;
-  --dot-2: #4c7a18;
-  --dot-3: #b02f86;
-  --dot-4: #0b6e94;
-  --dot-5: #6b4bb8;
+  --dot-1: #8a3fc8;
+  --dot-2: #2f8a3b;
+  --dot-3: #c9a200;
+  --dot-4: #8a5a2b;
   --dot-grey: #8a8aa1;
+  /* The select chevron is a background image, which cannot inherit
+     currentColor, so each theme has a copy in its own ink colour.  They are
+     same-origin static files, not data URIs: the page's CSP allows no data:
+     images. */
+  --chevron: url("chevron-light.svg");
   --scrim: rgb(12 12 26 / 0.45);
   --shadow-1: 0 1px 2px rgb(23 23 43 / 0.07);
   --shadow-2: 0 10px 30px -10px rgb(23 23 43 / 0.22), 0 2px 6px rgb(23 23 43 / 0.06);
@@ -107,12 +111,12 @@
     --link: #b5a6ff;
     --focus: #b5a6ff;
     --dot-0: #7cb0ff;
-    --dot-1: #57d6c0;
-    --dot-2: #a6d96a;
-    --dot-3: #ff92cf;
-    --dot-4: #6bcdf5;
-    --dot-5: #d79cff;
+    --dot-1: #c9a0ff;
+    --dot-2: #86d98f;
+    --dot-3: #ffe066;
+    --dot-4: #c99a6a;
     --dot-grey: #7a7a92;
+    --chevron: url("chevron-dark.svg");
     --scrim: rgb(0 0 0 / 0.6);
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
     --shadow-2: 0 12px 32px -10px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.3);
@@ -138,12 +142,12 @@
   --link: #b5a6ff;
   --focus: #b5a6ff;
   --dot-0: #7cb0ff;
-  --dot-1: #57d6c0;
-  --dot-2: #a6d96a;
-  --dot-3: #ff92cf;
-  --dot-4: #6bcdf5;
-  --dot-5: #d79cff;
+  --dot-1: #c9a0ff;
+  --dot-2: #86d98f;
+  --dot-3: #ffe066;
+  --dot-4: #c99a6a;
   --dot-grey: #7a7a92;
+  --chevron: url("chevron-dark.svg");
   --scrim: rgb(0 0 0 / 0.6);
   --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow-2: 0 12px 32px -10px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.3);
@@ -599,11 +603,12 @@ body.sym { min-height: 100dvh; }
   background: var(--accent); color: var(--on-accent); border-radius: var(--r-round);
   font-weight: 600;
 }
-/* The model dot marks which model a reply came from, in the agent header and
-   beside the composer's Model select.  Six palette entries cover the
-   configured aliases and wrap; grey is a stored id no alias maps to.  The
-   empty value is the composer's Default, which has no model to mark, so the
-   span stays in the markup (the script toggles it) and is hidden. */
+/* The model dot marks which model an agent reply came from.  The header has
+   only this much room for it: the token count, the New badge and the four
+   controls already share one line on a phone.  Five palette entries cover the
+   configured aliases and wrap, in the hues of the composer's option emoji;
+   grey is a stored id no alias maps to.  The composer itself has no dot: its
+   select shows the emoji in the label. */
 .model-dot {
   display: inline-block; flex: none; align-self: center;
   width: 8px; height: 8px; border-radius: var(--r-round);
@@ -614,8 +619,6 @@ body.sym { min-height: 100dvh; }
 .model-dot[data-color="2"] { background: var(--dot-2); }
 .model-dot[data-color="3"] { background: var(--dot-3); }
 .model-dot[data-color="4"] { background: var(--dot-4); }
-.model-dot[data-color="5"] { background: var(--dot-5); }
-.model-dot[data-color=""] { display: none; }
 
 /* user message: a soft note. The small top-left corner points at the name. */
 .entry--user .entry-h { padding-left: var(--s1); }
@@ -1067,7 +1070,9 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
    Only the Model select gives way when the row is tight.  The tools' 15rem
    basis and the select's 4.75rem basis keep line breaking from measuring the
    longest alias as the row's content: the select then grows into the free
-   space (up to 12rem, 5rem on a phone) instead of wrapping the row. */
+   space (up to 12rem, 6.5rem on a phone) instead of wrapping the row.  The
+   phone's cap is wider than it was because each option now carries its colour
+   emoji, and the chevron's padding takes more of the select's own width. */
 .composer-tools .icon-btn { width: 32px; }
 .composer-tools .icon-btn, .composer-tools .state-menu-wrap, .composer-tools .saved { flex: none; }
 /* The row gap is sized for the text controls; between the composing icons it
@@ -1103,8 +1108,16 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
    row with the icon buttons and the saved indicator; the .composer prefix is
    needed to beat the editor's full-width .input rule. */
 .composer .composer-model {
-  width: auto; max-width: 12rem; min-height: 32px; padding: 0 var(--s2);
+  appearance: none; width: auto; max-width: 12rem; min-height: 32px;
+  /* The chevron is a background image, so the text must not run under it: the
+     12 px glyph starts 7 px from the right edge and ends 19 px in, and 24 px
+     of padding leaves 8 px between the text and the glyph. */
+  padding: 0 24px 0 var(--s2);
   font-size: var(--t-xs); text-overflow: ellipsis;
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  background-size: 12px 12px;
 }
 /* One row: the tools and the single Send/Stop share the foot.  The right side
    holds only the primary action; the state actions live in the Change state
@@ -1157,7 +1170,7 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
      select-to-Change-state gap; the button's own inset is the rest. */
   .composer-tools .saved { min-width: 0; }
   .composer-actions .btn--primary { padding: 0 var(--s3); }
-  .composer-tools .composer-model { max-width: 5rem; text-overflow: ellipsis; }
+  .composer-tools .composer-model { max-width: 6.5rem; text-overflow: ellipsis; }
   .composer-tools .saved [data-saved-text] {
     position: absolute; width: 1px; height: 1px; overflow: hidden;
     clip-path: inset(50%); white-space: nowrap;

@@ -134,10 +134,15 @@ class MetaItem:
     title: str = ""
 
 
-#: How many colours the model dot palette holds.  An alias's position in
-#: ``config.models`` picks one modulo this, so a longer map repeats colours
-#: rather than inventing new ones that would blur into the state colours.
-MODEL_DOT_COLORS = 6
+#: The five model markers, in palette order.  Red and orange are excluded
+#: because they already mean a failure and Needs Input, and black and white
+#: vanish into one of the two themes.  The composer puts these emoji in its
+#: option labels and the agent header uses CSS dots in the matching hues, so
+#: one alias's marker looks the same in both places.  An alias's position in
+#: ``config.models`` picks its entry, modulo this, so a longer map repeats
+#: colours rather than inventing ones that would blur into the state colours.
+MODEL_EMOJI: tuple[str, ...] = ("🔵", "🟣", "🟢", "🟡", "🟤")
+MODEL_DOT_COLORS = len(MODEL_EMOJI)
 
 
 @dataclass(frozen=True)
@@ -257,13 +262,11 @@ class TicketPage:
     #: The composer's Model select: the aliases to offer, in configuration
     #: order, and the stored model when it is still one of them.  Like the
     #: editor, an alias the configuration no longer defines reads as Default.
-    #: ``composer_dot_colors`` is the same list's palette index per alias, and
-    #: ``composer_dot_color`` the current choice's index (None for Default).
+    #: ``composer_emoji`` is the marker emoji each option's label carries.
     #: ``retry`` is set only in Needs Input when the last turn failed.
     composer_models: tuple[str, ...] = ()
     composer_model: str = ""
-    composer_dot_colors: dict[str, int] = field(default_factory=dict)
-    composer_dot_color: int | None = None
+    composer_emoji: dict[str, str] = field(default_factory=dict)
     retry: bool = False
 
 
@@ -389,15 +392,17 @@ def model_dot_for(model_id: str | None, models: Mapping[str, str]) -> ModelDot |
     return ModelDot(None, model_id)
 
 
-def composer_dot_colors(models: Mapping[str, str]) -> dict[str, int]:
-    """Return the palette index of every selectable alias.
+def composer_emoji(models: Mapping[str, str]) -> dict[str, str]:
+    """Return the marker emoji of every selectable alias.
 
-    The composer offers the configured aliases in configuration order, and a
-    dot must use the colour that alias's own position gives it, not the first
-    position of an id two aliases share.
+    The composer offers the configured aliases in configuration order, and an
+    alias's label must carry the colour its own position gives it, not the
+    first position of an id two aliases share.
     """
     return {
-        alias: index % MODEL_DOT_COLORS for index, alias in enumerate(models) if alias
+        alias: MODEL_EMOJI[index % MODEL_DOT_COLORS]
+        for index, alias in enumerate(models)
+        if alias
     }
 
 
@@ -673,7 +678,7 @@ def page_for(
     # An empty alias is not a selectable choice: "" is the Default option.
     models = request.app.config.models
     composer_models = tuple(alias for alias in models if alias)
-    composer_colors = composer_dot_colors(models)
+    composer_markers = composer_emoji(models)
     # A stored alias the configuration no longer defines reads as Default, like
     # the editor's field.
     composer_model = (
@@ -732,8 +737,7 @@ def page_for(
         page_title=f"{ticket.id} · {title} · symphony",
         composer_models=composer_models,
         composer_model=composer_model,
-        composer_dot_colors=composer_colors,
-        composer_dot_color=composer_colors.get(composer_model),
+        composer_emoji=composer_markers,
         retry=retry,
     )
     return page

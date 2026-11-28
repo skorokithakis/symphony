@@ -352,21 +352,6 @@
     return document.getElementById("composer-model");
   }
 
-  /* The composer's Model dot mirrors the select.  Each alias option carries
-   * its palette index as a data attribute, so the script keeps no copy of the
-   * configuration; the Default option has none and hides the dot.  The poll
-   * runs this after it syncs the select's value, and the change listener runs
-   * it on a pick, so the dot is never one step behind. */
-  function syncModelDot() {
-    var select = modelSelect();
-    var dot = document.getElementById("composer-model-dot");
-    if (!select || !dot) {
-      return;
-    }
-    var chosen = select.selectedOptions[0];
-    dot.dataset.color = chosen ? chosen.getAttribute("data-dot") || "" : "";
-  }
-
   /* The chosen Model alias, or null when the page has no select (no aliases
    * configured).  null is never sent: the server reads an absent field as
    * "leave the stored model alone" rather than as Default. */
@@ -926,7 +911,6 @@
         selectEl.value = storedModel;
       }
     }
-    syncModelDot();
 
     if (data.state_html !== stateHtml) {
       var tag = document.getElementById("state-tag");
@@ -1162,7 +1146,6 @@
   if (initialModelSelect) {
     initialModelSelect.addEventListener("change", function () {
       modelTouched = true;
-      syncModelDot();
     });
   }
   captureServerSendState();

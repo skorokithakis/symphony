@@ -1676,6 +1676,19 @@ class TestStaticFiles:
         assert headers["Content-Type"] == "font/woff2"
         assert body.startswith(b"wOF2")
 
+    @pytest.mark.parametrize("name", ["chevron-light.svg", "chevron-dark.svg"])
+    def test_the_select_chevron_is_served_as_an_svg(
+        self, name: str, tmp_path: Path
+    ) -> None:
+        # A background image with the octet-stream default type is blocked by
+        # nosniff, which leaves the select without a chevron and no error.
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            status, headers, body = _request(port, "GET", f"/static/{name}")
+
+        assert status == 200
+        assert headers["Content-Type"] == "image/svg+xml"
+        assert b"<svg" in body
+
     @pytest.mark.parametrize(
         ("name", "marker"),
         [

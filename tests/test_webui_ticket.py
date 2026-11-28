@@ -574,8 +574,8 @@ class TestComposerModel:
         assert 'id="composer-model"' in text
         assert 'name="model"' in text
         assert '<option value="">Default</option>' in text
-        assert '<option value="sonnet" data-dot="0">sonnet</option>' in text
-        assert '<option value="opus" data-dot="1" selected>opus</option>' in text
+        assert '<option value="sonnet">🔵 sonnet</option>' in text
+        assert '<option value="opus" selected>🟣 opus</option>' in text
 
     def test_the_select_follows_send_and_is_disabled_while_the_agent_works(
         self, tmp_path: Path
@@ -589,21 +589,24 @@ class TestComposerModel:
         assert 'id="composer-model" name="model" disabled' in working_text
         assert 'id="composer-model" name="model" disabled' not in waiting_text
 
-    def test_the_dot_next_to_the_select_matches_its_choice(
+    def test_each_option_label_carries_its_colour_emoji_but_the_value_is_bare(
         self, tmp_path: Path
     ) -> None:
         with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
-            named = _ticket(tracker.store, model="opus")
-            plain = _ticket(tracker.store, model=None)
-            named_text = _page(port, named.id)
-            plain_text = _page(port, plain.id)
+            ticket = _ticket(tracker.store)
+            text = _page(port, ticket.id)
 
-        # The palette index is the alias's position in config.models, and the
-        # script re-reads each option's data-dot on a change.
-        assert 'id="composer-model-dot" data-color="1"' in named_text
-        # Default has no model to mark, so the dot element stays (the script
-        # toggles it) and its empty colour hides it.
-        assert 'id="composer-model-dot" data-color=""' in plain_text
+        # The emoji is a label only: the value stays the bare alias, so Send
+        # and Retry submit what the daemon resolves and the stored model is
+        # unchanged.
+        assert '<option value="sonnet">🔵 sonnet</option>' in text
+        assert '<option value="opus">🟣 opus</option>' in text
+        # Default has no model, so it gets no marker.
+        assert '<option value="" selected>Default</option>' in text
+        # The select shows its own choice now; nothing rides beside it and no
+        # script has to keep a dot in step.
+        assert "composer-model-dot" not in text
+        assert "data-dot" not in text
 
 
 class TestModelDot:
@@ -652,10 +655,10 @@ class TestModelDot:
             tracker.post_comment(ticket.id, "Done.", "context: 900 tokens")
             text = _page(port, ticket.id)
 
-        # The composer's own dot is the only one on the page: the reply header
-        # has none without a model segment.
-        assert text.count('class="model-dot"') == 1
-        assert 'id="composer-model-dot"' in text
+        # Without a model segment the reply header has no dot, and the
+        # composer's marker is an emoji in its option label, not a dot.
+        assert 'class="model-dot"' not in text
+        assert "🔵" in text
 
     def test_the_first_alias_with_the_id_wins_and_the_palette_wraps(
         self, tmp_path: Path
@@ -672,14 +675,15 @@ class TestModelDot:
             )
             last = _ticket(tracker.store)
             tracker.post_comment(
-                last.id, "Two.", "context: 900 tokens · model: provider/model-4"
+                last.id, "Two.", "context: 900 tokens · model: provider/model-3"
             )
             shared_text = _page(port, shared.id)
             last_text = _page(port, last.id)
 
         assert 'data-color="0" title="shared (provider/same)"' in shared_text
-        # alias4 is the seventh configured alias, so the palette wraps to 0.
-        assert 'data-color="0" title="alias4 (provider/model-4)"' in last_text
+        # alias3 is the sixth configured alias, so the five-colour palette
+        # wraps to 0.
+        assert 'data-color="0" title="alias3 (provider/model-3)"' in last_text
 
     def test_polled_entries_carry_the_same_dot(self, tmp_path: Path) -> None:
         with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
