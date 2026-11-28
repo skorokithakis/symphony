@@ -708,6 +708,49 @@ class TestModelDot:
         )
 
 
+class TestContextRow:
+    """The Details Context row reads the newest agent reply, never an older one."""
+
+    def test_the_row_shows_the_newest_agent_reply_and_updates_in_the_poll(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            tracker.post_comment(ticket.id, "One.", "context: 1,000 tokens")
+            initial = _page(port, ticket.id)
+            tracker.post_comment(
+                ticket.id, "Two.", "context: 37,074 tokens · model: some/id"
+            )
+            status, _headers, body = _request(port, "GET", f"/api/tickets/{ticket.id}")
+
+        assert '<dd id="ticket-context">1,000 tokens</dd>' in initial
+        # The poll's key is what lets a new reply update the row without a
+        # reload, even while the entries themselves are not re-rendered.
+        assert status == 200
+        assert json.loads(body)["context"] == "37,074 tokens"
+
+    def test_the_row_does_not_fall_back_past_the_newest_agent_reply(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            tracker.post_comment(ticket.id, "One.", "context: 900 tokens")
+            # Comments that are not agent replies are not a newer reply, so the
+            # count must still be read from the reply above them.
+            tracker.store.add_comment(ticket.id, "A human reply.")
+            tracker.post_comment(ticket.id, "The turn failed.", "error")
+            status, _headers, body = _request(port, "GET", f"/api/tickets/{ticket.id}")
+
+            # A newer agent reply with no count replaces the figure rather than
+            # showing the older one as if it were current.
+            tracker.post_comment(ticket.id, "Two.", "final")
+            text = _page(port, ticket.id)
+
+        assert status == 200
+        assert json.loads(body)["context"] == "900 tokens"
+        assert '<dd id="ticket-context">—</dd>' in text
+
+
 # ---------------------------------------------------------------------------
 # Retry
 # ---------------------------------------------------------------------------

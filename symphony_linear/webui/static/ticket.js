@@ -1153,6 +1153,14 @@
       modelEl.textContent = data.model;
     }
 
+    // The Context row is the newest agent reply's count, and can only move
+    // when a reply lands, which the poll sees without a reload.
+    var contextEl = document.getElementById("ticket-context");
+    if (contextEl && typeof data.context === "string" &&
+        contextEl.textContent !== data.context) {
+      contextEl.textContent = data.context;
+    }
+
     // The composer's select follows the stored model too, unless the user has
     // picked one of their own: a deliberate choice is not overwritten.
     var selectEl = modelSelect();

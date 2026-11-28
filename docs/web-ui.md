@@ -177,7 +177,10 @@ no aliases are configured). The choice is sent with Send and with Retry and
 stored on the ticket, so it applies from the next turn; changing it does not
 interrupt a turn that is already running, and like Send it is unavailable while
 the agent works. The Details panel shows the model currently stored on the
-ticket.
+ticket, and under it the context size of the newest agent reply (for example
+`37,074 tokens`). The row shows `—` while there is no agent reply and when the
+newest agent reply carries no count; it never falls back to an older reply's
+figure.
 
 ## Questions
 

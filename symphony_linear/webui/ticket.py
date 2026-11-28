@@ -233,6 +233,9 @@ class TicketPage:
     state_label: str
     branch: str
     model: str
+    #: The newest agent reply's context count (e.g. "37,074 tokens"), or "—".
+    #: Deliberately not a fallback to an older reply's count.
+    context: str
     workspace: str | None
     session: str | None
     entries: tuple[Entry, ...] = field(default_factory=tuple)
@@ -334,6 +337,11 @@ def _is_long(text: str) -> bool:
     return len(text) > _LONG_BODY or text.count("\n") >= _LONG_LINES
 
 
+def _context_tokens(plain: str) -> int:
+    """Parse the ``N tokens`` text a final-comment kind stores."""
+    return int(plain.removesuffix(" tokens").replace(",", ""))
+
+
 def _context_meta(plain: str) -> MetaItem:
     """Abbreviate a ``N tokens`` count so the agent header fits on a phone.
 
@@ -343,27 +351,36 @@ def _context_meta(plain: str) -> MetaItem:
     halves to even, so ``2,500`` would come out as ``2k`` where half up gives
     ``3k``.  The untruncated count stays in the hover text.
     """
-    tokens = int(plain.removesuffix(" tokens").replace(",", ""))
+    tokens = _context_tokens(plain)
     title = f"{tokens:,} tokens of context"
     if tokens < 1_000:
         return MetaItem(f"{tokens} tok", title)
     return MetaItem(f"{(tokens + 500) // 1_000}k tok", title)
 
 
+def _kind_context(kind: str) -> str | None:
+    """Return the ``N tokens`` segment of a final-comment kind, or None.
+
+    Kinds are ``final`` or ``context: 37,074 tokens`` optionally followed by
+    `` · model: <id>``, so the count is only ever the first segment.
+    """
+    first = kind.split(" · ")[0].strip()
+    if first.startswith("context: "):
+        return first[len("context: ") :]
+    return None
+
+
 def _kind_meta(kind: str) -> tuple[MetaItem, ...]:
     """Extract the text metadata from a final-comment kind string.
 
-    Kinds are ``final`` or ``context: 37,074 tokens`` optionally followed by
-    `` · model: <id>``.  The middle dot (U+00B7) is the footer separator.  The
-    model is not text: the header shows it as a dot, so :func:`_kind_model_id`
-    reads that segment and this function must not turn it into a label.
+    The middle dot (U+00B7) is the footer separator.  The model is not text:
+    the header shows it as a dot, so :func:`_kind_model_id` reads that segment
+    and this function must not turn it into a label.
     """
-    segments = [segment.strip() for segment in kind.split(" · ")]
-    meta: list[MetaItem] = []
-    first = segments[0]
-    if first.startswith("context: "):
-        meta.append(_context_meta(first[len("context: ") :]))
-    return tuple(meta)
+    plain = _kind_context(kind)
+    if plain is None:
+        return ()
+    return (_context_meta(plain),)
 
 
 def _kind_model_id(kind: str) -> str | None:
@@ -373,6 +390,25 @@ def _kind_model_id(kind: str) -> str | None:
         if segment.startswith("model: "):
             return segment[len("model: ") :] or None
     return None
+
+
+def context_label(comments: list[LocalComment]) -> str:
+    """Return the Details panel's Context row for *comments*.
+
+    Only the newest agent reply is read, never an older one: the count
+    describes the conversation as of that turn, so falling back would show a
+    stale figure as if it were current.  A newest reply whose kind has no
+    ``context:`` segment (a plain ``final`` reply) shows an em dash, exactly
+    like a ticket with no agent reply at all.
+    """
+    for comment in reversed(comments):
+        if not is_agent_kind(comment.kind):
+            continue
+        plain = _kind_context(comment.kind or "")
+        if plain is None:
+            return "—"
+        return f"{_context_tokens(plain):,} tokens"
+    return "—"
 
 
 def model_dot_for(model_id: str | None, models: Mapping[str, str]) -> ModelDot | None:
@@ -710,6 +746,7 @@ def page_for(
         state_label=state_label,
         branch=state_entry.branch if state_entry else "",
         model=ticket.model or "Default",
+        context=context_label(ticket.comments),
         workspace=state_entry.workspace_path if state_entry else None,
         session=state_entry.session_id if state_entry else None,
         entries=entries,
@@ -823,6 +860,9 @@ def snapshot(
         "page_title": page.page_title,
         # The Details row shows the stored model, which a Send can change.
         "model": page.model,
+        # The Context row follows the newest agent reply, so a completed turn
+        # updates it on the next poll without a reload.
+        "context": page.context,
         # The composer select's value for the same stored model.  The page
         # updates it only while the user has not made a choice of their own.
         "composer_model": page.composer_model,
