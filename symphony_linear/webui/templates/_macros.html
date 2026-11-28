@@ -89,6 +89,16 @@
 {% if entry.speech_url %}<button class="icon-btn speech-btn" type="button" data-speech="{{ entry.speech_url }}" data-state="idle" aria-pressed="false" aria-label="Read this reply aloud" title="Read this reply aloud"><svg class="ic ic-speak" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8h3l4-3v10l-4-3H4zM14 7.5a4 4 0 010 5M16.5 5a7 7 0 010 10"></path></svg><svg class="ic ic-stop" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 6h8v8H6z"></path></svg><svg class="ic ic-error" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5L17.5 16.5H2.5zM10 8.5v3.5M10 14.25v.25"></path></svg></button>{% endif %}
 {%- endmacro %}
 
+{# The model marker in an agent reply's header.  The model's name, and then a
+   coloured dot after this change, is all the header can spare: the token
+   count, the New badge and the four controls have to share one line on a
+   phone.  The name stays available as hover and screen-reader text.  The
+   colour is a palette index derived from the alias's position in the
+   configured model map; "unknown" is the grey dot for an id no alias maps to. #}
+{% macro model_dot(dot) -%}
+<span class="model-dot" data-color="{% if dot.color is not none %}{{ dot.color }}{% else %}unknown{% endif %}" title="{{ dot.label }}"><span class="sr">{{ dot.label }}</span></span>
+{%- endmacro %}
+
 {% macro entry(entry) -%}
 {% if entry.kind == "user" %}
 <article class="entry entry--user">
@@ -102,6 +112,7 @@
     {{ new_badge(entry) }}
     <time datetime="{{ entry.created_at }}" data-format="time">{{ entry.clock }}</time>
     {% for item in entry.meta %}<span{% if item.title %} title="{{ item.title }}"{% endif %}>{{ item.text }}</span>{% endfor %}
+    {% if entry.model_dot %}{{ model_dot(entry.model_dot) }}{% endif %}
     <span class="entry-tools">
       <button class="link-btn" type="button" id="{{ entry.anchor }}-open" data-open-secs="{{ entry.anchor }}" aria-label="Open all sections" title="Open all sections">[+]</button>
       <button class="link-btn" type="button" id="{{ entry.anchor }}-close" data-close-secs="{{ entry.anchor }}" aria-label="Close all sections" title="Close all sections">[-]</button>

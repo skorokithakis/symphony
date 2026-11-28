@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from urllib.parse import parse_qs
@@ -133,6 +134,26 @@ class MetaItem:
     title: str = ""
 
 
+#: How many colours the model dot palette holds.  An alias's position in
+#: ``config.models`` picks one modulo this, so a longer map repeats colours
+#: rather than inventing new ones that would blur into the state colours.
+MODEL_DOT_COLORS = 6
+
+
+@dataclass(frozen=True)
+class ModelDot:
+    """The agent reply header's model marker.
+
+    ``color`` is a palette index, or ``None`` for the grey dot of a stored id
+    that no configured alias maps to (a ``Model:`` label may name an id
+    directly).  ``label`` is the hover and screen-reader text, so the dot
+    carries the name the header used to print.
+    """
+
+    color: int | None
+    label: str
+
+
 @dataclass(frozen=True)
 class Entry:
     """One item in the thread, with every display decision already made.
@@ -148,8 +169,10 @@ class Entry:
     browser never sends a body back and the server can only read a reply it
     already stores.  ``new`` marks an entry posted after the ticket's seen
     marker when the page was opened; the page keeps the badge until it is
-    reloaded.  ``meta`` holds the agent header's token and model labels, each
-    with the hover text that carries the untruncated value.
+    reloaded.  ``meta`` holds the agent header's token label, with the hover
+    text that carries the untruncated value.  ``model_dot`` is the agent
+    header's model marker: the model's name does not fit beside the token
+    count, the badge and the header controls on a phone.
     """
 
     kind: str
@@ -164,6 +187,7 @@ class Entry:
     #: the poll gets a working button from the same rule as the initial page.
     speech_url: str = ""
     meta: tuple[MetaItem, ...] = ()
+    model_dot: ModelDot | None = None
     long: bool = False
     detail_html: str = ""
     anchor: str = ""
@@ -233,9 +257,13 @@ class TicketPage:
     #: The composer's Model select: the aliases to offer, in configuration
     #: order, and the stored model when it is still one of them.  Like the
     #: editor, an alias the configuration no longer defines reads as Default.
+    #: ``composer_dot_colors`` is the same list's palette index per alias, and
+    #: ``composer_dot_color`` the current choice's index (None for Default).
     #: ``retry`` is set only in Needs Input when the last turn failed.
     composer_models: tuple[str, ...] = ()
     composer_model: str = ""
+    composer_dot_colors: dict[str, int] = field(default_factory=dict)
+    composer_dot_color: int | None = None
     retry: bool = False
 
 
@@ -320,20 +348,57 @@ def _context_meta(plain: str) -> MetaItem:
 
 
 def _kind_meta(kind: str) -> tuple[MetaItem, ...]:
-    """Extract the display metadata from a final-comment kind string.
+    """Extract the text metadata from a final-comment kind string.
 
     Kinds are ``final`` or ``context: 37,074 tokens`` optionally followed by
-    `` · model: <id>``.  The middle dot (U+00B7) is the footer separator.
+    `` · model: <id>``.  The middle dot (U+00B7) is the footer separator.  The
+    model is not text: the header shows it as a dot, so :func:`_kind_model_id`
+    reads that segment and this function must not turn it into a label.
     """
     segments = [segment.strip() for segment in kind.split(" · ")]
     meta: list[MetaItem] = []
     first = segments[0]
     if first.startswith("context: "):
         meta.append(_context_meta(first[len("context: ") :]))
-    for segment in segments[1:]:
-        if segment.startswith("model: "):
-            meta.append(MetaItem(segment[len("model: ") :]))
     return tuple(meta)
+
+
+def _kind_model_id(kind: str) -> str | None:
+    """Return the model id a final-comment kind stores, or None."""
+    for segment in kind.split(" · ")[1:]:
+        segment = segment.strip()
+        if segment.startswith("model: "):
+            return segment[len("model: ") :] or None
+    return None
+
+
+def model_dot_for(model_id: str | None, models: Mapping[str, str]) -> ModelDot | None:
+    """Return the header dot for a stored model id, or None when there is none.
+
+    The stored kind carries the resolved id, not the alias, so the alias is
+    looked up in the ordered ``config.models`` map: the first alias with that
+    id wins, and its position picks the colour.  An id no alias maps to is
+    still a real model (a ``Model:`` label can name one directly), so it keeps
+    a dot, grey, with the id itself as its text.
+    """
+    if not model_id:
+        return None
+    for index, (alias, value) in enumerate(models.items()):
+        if alias and value == model_id:
+            return ModelDot(index % MODEL_DOT_COLORS, f"{alias} ({model_id})")
+    return ModelDot(None, model_id)
+
+
+def composer_dot_colors(models: Mapping[str, str]) -> dict[str, int]:
+    """Return the palette index of every selectable alias.
+
+    The composer offers the configured aliases in configuration order, and a
+    dot must use the colour that alias's own position gives it, not the first
+    position of an id two aliases share.
+    """
+    return {
+        alias: index % MODEL_DOT_COLORS for index, alias in enumerate(models) if alias
+    }
 
 
 def _notice_text(plain: str) -> str:
@@ -350,7 +415,11 @@ def _notice_text(plain: str) -> str:
 
 
 def _entry_body(
-    comment: LocalComment, ticket_id: str, *, speech_enabled: bool = False
+    comment: LocalComment,
+    ticket_id: str,
+    *,
+    speech_enabled: bool = False,
+    models: Mapping[str, str] | None = None,
 ) -> Entry:
     kind = comment.kind
     created_at = comment.created_at
@@ -395,6 +464,7 @@ def _entry_body(
                 else ""
             ),
             meta=_kind_meta(kind),
+            model_dot=model_dot_for(_kind_model_id(kind), models or {}),
             anchor=f"reply-{comment.id}",
         )
 
@@ -454,6 +524,7 @@ def build_entries(
     *,
     unread_from: int | None = None,
     speech_enabled: bool = False,
+    models: Mapping[str, str] | None = None,
 ) -> tuple[Entry, ...]:
     """Return the thread entries, oldest first, starting with the ticket text.
 
@@ -462,7 +533,8 @@ def build_entries(
     "New" badge.  This is only used when the page is rendered: a later poll
     appends entries that are new by construction.  ``speech_enabled`` is the
     daemon's one gate for the speak button, applied to every agent reply here
-    and in the poll so an entry cannot tell the two paths apart.
+    and in the poll so an entry cannot tell the two paths apart.  ``models`` is
+    the configured alias map, used for the agent header's model dot.
     """
     entries = [
         Entry(
@@ -483,6 +555,7 @@ def build_entries(
                 new=new,
                 ticket_id=ticket.id,
                 speech_enabled=speech_enabled,
+                models=models,
             )
         )
     return tuple(entries)
@@ -494,9 +567,12 @@ def entry_for(
     new: bool = False,
     ticket_id: str,
     speech_enabled: bool = False,
+    models: Mapping[str, str] | None = None,
 ) -> Entry:
     """Return the display entry for one stored comment."""
-    entry = _entry_body(comment, ticket_id, speech_enabled=speech_enabled)
+    entry = _entry_body(
+        comment, ticket_id, speech_enabled=speech_enabled, models=models
+    )
     return replace(entry, new=True) if new else entry
 
 
@@ -595,7 +671,16 @@ def page_for(
     names = repo_names(request.app.store.list_repos())
     last_comment_id = ticket.comments[-1].id if ticket.comments else ""
     # An empty alias is not a selectable choice: "" is the Default option.
-    composer_models = tuple(alias for alias in request.app.config.models if alias)
+    models = request.app.config.models
+    composer_models = tuple(alias for alias in models if alias)
+    composer_colors = composer_dot_colors(models)
+    # A stored alias the configuration no longer defines reads as Default, like
+    # the editor's field.
+    composer_model = (
+        ticket.model
+        if ticket.model is not None and ticket.model in composer_models
+        else ""
+    )
     # Retry belongs to the newest error alert: only a Needs Input ticket whose
     # last turn (or workspace setup) failed has anything to retry.  It is
     # computed before the entries so the initial page can show the button
@@ -607,6 +692,7 @@ def page_for(
             ticket,
             unread_from=_seen_index(ticket),
             speech_enabled=request.app.speech_enabled,
+            models=models,
         )
         if retry:
             entries = _retry_on_newest_error(entries)
@@ -645,11 +731,9 @@ def page_for(
         needs_input_count=needs_input_count(request),
         page_title=f"{ticket.id} · {title} · symphony",
         composer_models=composer_models,
-        composer_model=(
-            ticket.model
-            if ticket.model is not None and ticket.model in composer_models
-            else ""
-        ),
+        composer_model=composer_model,
+        composer_dot_colors=composer_colors,
+        composer_dot_color=composer_colors.get(composer_model),
         retry=retry,
     )
     return page
@@ -700,6 +784,7 @@ def snapshot(
             comment,
             ticket_id=ticket.id,
             speech_enabled=request.app.speech_enabled,
+            models=request.app.config.models,
         )
         for comment in newer
     ]

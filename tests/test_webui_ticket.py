@@ -574,8 +574,8 @@ class TestComposerModel:
         assert 'id="composer-model"' in text
         assert 'name="model"' in text
         assert '<option value="">Default</option>' in text
-        assert '<option value="sonnet">sonnet</option>' in text
-        assert '<option value="opus" selected>opus</option>' in text
+        assert '<option value="sonnet" data-dot="0">sonnet</option>' in text
+        assert '<option value="opus" data-dot="1" selected>opus</option>' in text
 
     def test_the_select_follows_send_and_is_disabled_while_the_agent_works(
         self, tmp_path: Path
@@ -588,6 +588,120 @@ class TestComposerModel:
 
         assert 'id="composer-model" name="model" disabled' in working_text
         assert 'id="composer-model" name="model" disabled' not in waiting_text
+
+    def test_the_dot_next_to_the_select_matches_its_choice(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
+            named = _ticket(tracker.store, model="opus")
+            plain = _ticket(tracker.store, model=None)
+            named_text = _page(port, named.id)
+            plain_text = _page(port, plain.id)
+
+        # The palette index is the alias's position in config.models, and the
+        # script re-reads each option's data-dot on a change.
+        assert 'id="composer-model-dot" data-color="1"' in named_text
+        # Default has no model to mark, so the dot element stays (the script
+        # toggles it) and its empty colour hides it.
+        assert 'id="composer-model-dot" data-color=""' in plain_text
+
+
+class TestModelDot:
+    """The agent reply header marks the model with a dot, never with its name."""
+
+    def test_the_header_shows_the_configured_alias_as_a_coloured_dot(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            tracker.post_comment(
+                ticket.id,
+                "Done.",
+                "context: 1,200 tokens · model: anthropic/claude-opus-5",
+            )
+            text = _page(port, ticket.id)
+
+        assert (
+            'class="model-dot" data-color="1" '
+            'title="opus (anthropic/claude-opus-5)"' in text
+        )
+        # Hover and screen-reader text are the only copies: the header itself
+        # shows no model name at any width.
+        assert text.count("anthropic/claude-opus-5") == 2
+
+    def test_an_id_no_alias_maps_to_gets_the_grey_dot_and_its_own_text(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            tracker.post_comment(
+                ticket.id,
+                "Done.",
+                "context: 900 tokens · model: anthropic/claude-opus-9",
+            )
+            text = _page(port, ticket.id)
+
+        assert (
+            'class="model-dot" data-color="unknown" '
+            'title="anthropic/claude-opus-9"' in text
+        )
+
+    def test_a_reply_without_a_model_segment_gets_no_dot(self, tmp_path: Path) -> None:
+        with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            tracker.post_comment(ticket.id, "Done.", "context: 900 tokens")
+            text = _page(port, ticket.id)
+
+        # The composer's own dot is the only one on the page: the reply header
+        # has none without a model segment.
+        assert text.count('class="model-dot"') == 1
+        assert 'id="composer-model-dot"' in text
+
+    def test_the_first_alias_with_the_id_wins_and_the_palette_wraps(
+        self, tmp_path: Path
+    ) -> None:
+        models = {
+            "shared": "provider/same",
+            "second": "provider/same",
+            **{f"alias{n}": f"provider/model-{n}" for n in range(6)},
+        }
+        with _server(tmp_path, models=models) as (port, tracker, _state, _wake):
+            shared = _ticket(tracker.store)
+            tracker.post_comment(
+                shared.id, "One.", "context: 900 tokens · model: provider/same"
+            )
+            last = _ticket(tracker.store)
+            tracker.post_comment(
+                last.id, "Two.", "context: 900 tokens · model: provider/model-4"
+            )
+            shared_text = _page(port, shared.id)
+            last_text = _page(port, last.id)
+
+        assert 'data-color="0" title="shared (provider/same)"' in shared_text
+        # alias4 is the seventh configured alias, so the palette wraps to 0.
+        assert 'data-color="0" title="alias4 (provider/model-4)"' in last_text
+
+    def test_polled_entries_carry_the_same_dot(self, tmp_path: Path) -> None:
+        with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            first = tracker.post_comment(ticket.id, "One.", "context: 900 tokens")
+            second = tracker.post_comment(
+                ticket.id,
+                "Two.",
+                "context: 900 tokens · model: anthropic/claude-sonnet-4-5",
+            )
+
+            status, _headers, body = _request(
+                port, "GET", f"/api/tickets/{ticket.id}?after={first.id}"
+            )
+
+        assert status == 200
+        html = json.loads(body)["entries_html"]
+        assert second.id in html
+        assert (
+            'class="model-dot" data-color="0" title="sonnet (anthropic/claude-sonnet-4-5)"'
+            in html
+        )
 
 
 # ---------------------------------------------------------------------------

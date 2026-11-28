@@ -35,6 +35,17 @@
   --on-danger: #ffffff;
   --link: #4d38c7;
   --focus: #4d38c7;        /* keyboard focus ring */
+  /* model dots: the agent header and the composer mark the model with a dot,
+     its colour taken from the alias's position in config.models.  The six
+     hues stay away from the accent orange and the danger red, so a dot never
+     reads as a state. */
+  --dot-0: #2f6ad0;
+  --dot-1: #0e8574;
+  --dot-2: #4c7a18;
+  --dot-3: #b02f86;
+  --dot-4: #0b6e94;
+  --dot-5: #6b4bb8;
+  --dot-grey: #8a8aa1;
   --scrim: rgb(12 12 26 / 0.45);
   --shadow-1: 0 1px 2px rgb(23 23 43 / 0.07);
   --shadow-2: 0 10px 30px -10px rgb(23 23 43 / 0.22), 0 2px 6px rgb(23 23 43 / 0.06);
@@ -95,6 +106,13 @@
     --on-danger: #2a0f0a;
     --link: #b5a6ff;
     --focus: #b5a6ff;
+    --dot-0: #7cb0ff;
+    --dot-1: #57d6c0;
+    --dot-2: #a6d96a;
+    --dot-3: #ff92cf;
+    --dot-4: #6bcdf5;
+    --dot-5: #d79cff;
+    --dot-grey: #7a7a92;
     --scrim: rgb(0 0 0 / 0.6);
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
     --shadow-2: 0 12px 32px -10px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.3);
@@ -119,6 +137,13 @@
   --on-danger: #2a0f0a;
   --link: #b5a6ff;
   --focus: #b5a6ff;
+  --dot-0: #7cb0ff;
+  --dot-1: #57d6c0;
+  --dot-2: #a6d96a;
+  --dot-3: #ff92cf;
+  --dot-4: #6bcdf5;
+  --dot-5: #d79cff;
+  --dot-grey: #7a7a92;
   --scrim: rgb(0 0 0 / 0.6);
   --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow-2: 0 12px 32px -10px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.3);
@@ -574,6 +599,23 @@ body.sym { min-height: 100dvh; }
   background: var(--accent); color: var(--on-accent); border-radius: var(--r-round);
   font-weight: 600;
 }
+/* The model dot marks which model a reply came from, in the agent header and
+   beside the composer's Model select.  Six palette entries cover the
+   configured aliases and wrap; grey is a stored id no alias maps to.  The
+   empty value is the composer's Default, which has no model to mark, so the
+   span stays in the markup (the script toggles it) and is hidden. */
+.model-dot {
+  display: inline-block; flex: none; align-self: center;
+  width: 8px; height: 8px; border-radius: var(--r-round);
+  background: var(--dot-grey);
+}
+.model-dot[data-color="0"] { background: var(--dot-0); }
+.model-dot[data-color="1"] { background: var(--dot-1); }
+.model-dot[data-color="2"] { background: var(--dot-2); }
+.model-dot[data-color="3"] { background: var(--dot-3); }
+.model-dot[data-color="4"] { background: var(--dot-4); }
+.model-dot[data-color="5"] { background: var(--dot-5); }
+.model-dot[data-color=""] { display: none; }
 
 /* user message: a soft note. The small top-left corner points at the name. */
 .entry--user .entry-h { padding-left: var(--s1); }
@@ -1120,6 +1162,15 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
     position: absolute; width: 1px; height: 1px; overflow: hidden;
     clip-path: inset(50%); white-space: nowrap;
   }
+  /* One line for the agent reply header at 390 and 375 px: the name, the New
+     badge, the clock, the token count, the model dot and the four controls
+     measure 327 px with these gaps, against the 343 px a 375 px viewport
+     leaves after the thread's padding.  The desktop keeps the design's 12 px.
+     The gaps are tight on purpose: a two-digit 12-hour clock ("11:49 PM") is
+     8 px wider, and the line must still hold.  The dot is centred on the line
+     rather than baseline-aligned, which is why its top differs from the
+     text. */
+  .entry--agent .entry-h { column-gap: var(--s1); }
 }
 
 .jump {
