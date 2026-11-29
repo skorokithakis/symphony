@@ -690,6 +690,11 @@ body.sym { min-height: 100dvh; }
 .steps-list { list-style: none; display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .step { font: 400 var(--t-sm)/1.5 var(--font-mono); color: var(--ink-3); min-width: 0; overflow-wrap: anywhere; }
 .step .md { gap: var(--s2); }
+/* Every step shares the .step size.  Without this a text step takes .md's
+   sizes (17 px on a wide page, larger headings, smaller code), so prose
+   stood out from the tool lines around it.  The selector outranks those .md
+   rules, including the one in the wide-page container query. */
+.step .md, .step .md * { font-size: inherit; }
 .step-tool { color: var(--ink-2); font-weight: 600; }
 .step-summary { color: var(--ink-3); }
 /* Last five steps only, until the reader asks for the rest.  Hiding in the
