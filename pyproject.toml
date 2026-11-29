@@ -1,5 +1,7 @@
 [build-system]
-requires = ["hatchling"]
+# 1.27.0 is the first hatchling release that writes License-Expression from
+# the SPDX string in project.license, which is what PyPI expects now.
+requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,7 +9,7 @@ name = "symphony-linear"
 version = "0.10.0"
 description = "AI-powered ticket orchestration daemon"
 readme = "README.md"
-license = {text = "MIT"}
+license = "AGPL-3.0-only"
 requires-python = ">=3.11"
 dependencies = [
     "pyyaml>=6.0",
@@ -21,6 +23,7 @@ dependencies = [
 ]
 
 [project.urls]
+Homepage = "https://symphony.stavros.io"
 Source = "https://github.com/skorokithakis/symphony"
 
 [project.scripts]
@@ -33,6 +36,12 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["symphony_linear"]
+
+[tool.hatch.build.targets.sdist]
+# The page is published by the Pages workflow. In a source archive its
+# symbolic links come out half dereferenced and half missing, so leave the
+# whole directory out.
+exclude = ["/site"]
 
 [tool.mypy]
 python_version = "3.11"

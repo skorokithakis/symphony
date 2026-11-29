@@ -20,6 +20,9 @@ It is one small Python daemon. There is no database, no account and no cloud
 service: a ticket is a JSON file in a directory you choose, and the agent is
 the CLI you already use, with the login it already has.
 
+For a quick tour with more screenshots, see
+[symphony.stavros.io](https://symphony.stavros.io).
+
 ## What you get
 
 - **A thread for each task.** The ticket text is the prompt. The agent's reply
@@ -173,8 +176,6 @@ describes exactly what is and is not hidden.
 ## What it does not do
 
 - It does not run on macOS or Windows.
-- It does not show the agent's steps while it works. You see how long the
-  turn has run, and the written reply when the turn ends.
 - It does not let you steer a turn that is running. You can stop it, or wait
   and reply.
 - It does not retry a failed turn by itself. The ticket comes back to you
@@ -205,4 +206,4 @@ The full list is in
 
 ## License
 
-MIT. See [LICENSE](https://github.com/skorokithakis/symphony/blob/master/LICENSE).
+AGPL-3.0-only. See [LICENSE](https://github.com/skorokithakis/symphony/blob/master/LICENSE).
