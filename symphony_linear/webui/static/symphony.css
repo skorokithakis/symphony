@@ -1161,6 +1161,13 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
   box-shadow: var(--shadow-2);
 }
 .state-menu[hidden] { display: none; }
+/* While an "s" sequence is armed, the closed menu is shown so its items'
+   shortcut badges are visible; otherwise "s" gives no hint of the choices.
+   This is CSS only, tied to the same attribute and 1.5 s timer as the badges,
+   so the menu goes away with them.  Opening it for real from app.js was
+   rejected: it would need its own timer sync and would move focus, which
+   breaks typing words that start with "s" into the reply. */
+.sym[data-shortcut-prefix="s"] .state-menu[data-shortcut-menu] { display: flex; }
 .state-menu .menu-item {
   justify-content: flex-start; width: 100%;
   border-color: transparent; background: transparent; box-shadow: none;
