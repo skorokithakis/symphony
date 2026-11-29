@@ -800,7 +800,7 @@ def page_for(
         last_comment_id=last_comment_id,
         seen_comment_id=ticket.seen_comment_id,
         needs_input_count=needs_input_count(request),
-        page_title=f"{ticket.id} · {title} · symphony",
+        page_title=f"{ticket.id} · {title} · Symphony",
         composer_models=composer_models,
         composer_model=composer_model,
         composer_emoji=composer_markers,

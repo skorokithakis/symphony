@@ -119,7 +119,7 @@ class TestHomePoll:
         self, tmp_path: Path
     ) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
-            empty_title = "<title>Tickets · symphony</title>"
+            empty_title = "<title>Tickets · Symphony</title>"
             assert empty_title in _home(port)
 
             waiting = _ticket(tracker.store, title="Waiting")
@@ -129,7 +129,7 @@ class TestHomePoll:
             ticket_page = _request(port, "GET", f"/tickets/{waiting.id}")[2].decode()
             archive_page = _request(port, "GET", "/archive")[2].decode()
 
-        assert "<title>(2) Tickets · symphony</title>" in home
+        assert "<title>(2) Tickets · Symphony</title>" in home
         assert "(2) " in ticket_page.split("<title>", 1)[1]
         assert "(2) " in archive_page.split("<title>", 1)[1]
 
@@ -269,7 +269,7 @@ class TestTicketPoll:
         assert 'id="act-stop" data-shortcut="sn"' in data["actions_html"]
         assert "Working, " in data["working_html"]
         assert data["has_composer"] is True
-        assert data["page_title"] == f"{ticket.id} · A ticket · symphony"
+        assert data["page_title"] == f"{ticket.id} · A ticket · Symphony"
         assert data["needs_input_count"] == 0
         # In Progress has no state actions to put in the menu.
         assert data["state_menu_html"].strip() == ""

@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% from "_macros.html" import composer_actions, dock, entry, needs_input_dot, pending_files, push_bell, saved_indicator, state_forms, state_menu, state_tag, steps_block, working %}
 
-{% block title %}{{ page.ticket.id }} · {{ page.title }} · symphony{% endblock %}
+{% block title %}{{ page.ticket.id }} · {{ page.title }} · Symphony{% endblock %}
 
 {% block scripts %}<script src="{{ static_url('lists.js') }}" defer></script><script src="{{ static_url('upload.js') }}" defer></script><script src="{{ static_url('questions.js') }}" defer></script><script src="{{ static_url('ticket.js') }}" defer></script>{% if dictation_enabled %}<script src="{{ static_url('dictation.js') }}" defer></script>{% endif %}{% if speech_enabled %}<script src="{{ static_url('speech.js') }}" defer></script>{% endif %}{% endblock %}
 
 {% block content %}
 <header class="bar">
-  <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">symphony</a>
+  <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
   {{ push_bell(push_public_key) }}
 </header>
 <main class="ticket" id="ticket"

@@ -85,7 +85,7 @@
     });
   };
 
-  /* The tab title is "(2) Tickets · symphony" when two tickets wait on the
+  /* The tab title is "(2) Tickets · Symphony" when two tickets wait on the
      user.  Polls hand in the page's own title, so a changed ticket title is
      picked up too.  Every Needs Input badge follows the same count: the
      dock's and, on the ticket page, the one on the back link, so the existing
