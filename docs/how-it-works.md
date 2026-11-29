@@ -91,8 +91,9 @@ to get out.
 
 ### Running without bubblewrap
 
-For a quick trial, Symphony runs without the sandbox when it cannot find
-`bwrap` on its own `PATH`. Both of these must be true:
+Symphony runs without the sandbox when it cannot find `bwrap` on its own
+`PATH`. That is a quick trial on Linux, and it is how Symphony runs on a Mac,
+where bubblewrap does not exist. Both of these must be true:
 
 - The tracker is the built-in web UI.
 - You started Symphony from a terminal. The test is that its standard input
@@ -122,14 +123,16 @@ Without the sandbox, nothing in the section above applies. The coding agent,
   background keeps running after a turn that ends by itself. So does a
   running agent, if the daemon is killed without a clean shutdown.
 
-Symphony logs one warning at startup when it runs this way. Install
-bubblewrap and restart to get the sandbox back; nothing else needs to change.
+Symphony logs one warning at startup when it runs this way. On Linux,
+install bubblewrap and restart to get the sandbox back; nothing else needs to
+change.
 
 ## Limitations
 
-- **Linux only.** The sandbox is bubblewrap, which does not exist on macOS
-  or Windows. [Running without it](#running-without-bubblewrap) is a trial
-  mode on Linux, not a port to those systems.
+- **The sandbox is Linux only.** It is bubblewrap, which does not exist on
+  macOS or Windows. On a Mac, Symphony runs
+  [without it](#running-without-bubblewrap): from a terminal, with the web UI
+  tracker, and with no sandbox. Windows is not supported.
 - **Nothing stops a `git push` by default.** Pushing is meant to be a
   deliberate human step, but that is a convention. The sandbox hides your SSH
   private keys, while the `gh` credentials and the SSH agent stay reachable.

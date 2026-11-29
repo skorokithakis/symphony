@@ -65,17 +65,19 @@ For a quick tour with more screenshots, see
 
 You need:
 
-- Linux. The sandbox is bubblewrap, which is Linux only.
-- Python 3.11 or later, `git`, and `bwrap` (`apt install bubblewrap`,
-  `dnf install bubblewrap` or `pacman -S bubblewrap`).
+- Python 3.11 or later and `git`.
+- For the sandbox: Linux and `bwrap` (`apt install bubblewrap`,
+  `dnf install bubblewrap` or `pacman -S bubblewrap`). The sandbox is
+  bubblewrap, which is Linux only.
 - One coding agent, installed and logged in: OpenCode V2 (the default), OMP
   or pi.
 
 Symphony checks for `bwrap` and the selected agent when it starts, and
 refuses to start if either is missing, so an incomplete install fails at once
-instead of on the first ticket. There is one exception, for a quick trial:
-the web UI started from a terminal runs without `bwrap`. It then has no
-sandbox, and it says so in a warning at startup. See
+instead of on the first ticket. There is one exception: the web UI started
+from a terminal runs without `bwrap`. That is a quick trial on Linux, and it
+is how Symphony runs on a Mac. It then has no sandbox, and it says so in a
+warning at startup. See
 [Running without bubblewrap](https://github.com/skorokithakis/symphony/blob/master/docs/how-it-works.md#running-without-bubblewrap).
 
 Run it with nothing else to set up — in a terminal, from a directory with no
@@ -175,7 +177,8 @@ describes exactly what is and is not hidden.
 
 ## What it does not do
 
-- It does not run on macOS or Windows.
+- It does not sandbox the agent outside Linux. On a Mac it runs without the
+  sandbox, and only from a terminal. It does not run on Windows.
 - It does not let you steer a turn that is running. You can stop it, or wait
   and reply.
 - It does not retry a failed turn by itself. The ticket comes back to you
