@@ -3,11 +3,11 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #   "playwright",
-#   "symphony-linear",
+#   "symphony-agent",
 # ]
 #
 # [tool.uv.sources]
-# symphony-linear = { path = "..", editable = true }
+# symphony-agent = { path = "..", editable = true }
 # ///
 """Capture the project's web UI screenshots with fake data.
 

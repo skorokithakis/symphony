@@ -756,7 +756,7 @@ class TestFirstRunWorkspace:
 class TestCheckoutRestartReexec:
     def test_restart_reexecs_original_command_line(self, tmp_path: Path) -> None:
         _write_config(tmp_path, _CONFIG_WITHOUT_WEBHOOK)
-        orig_argv = ["/py", "/bin/symphony-linear", "--workspace", "x"]
+        orig_argv = ["/py", "/bin/symphony-agent", "--workspace", "x"]
 
         with (
             mock.patch("symphony_linear.cli.load_state") as mock_load_state,
@@ -799,7 +799,7 @@ class TestCheckoutRestartReexec:
             mock.patch("symphony_linear.cli.sys.orig_argv", []),
             mock.patch(
                 "symphony_linear.cli.sys.argv",
-                ["/bin/symphony-linear", "--workspace", "/ws"],
+                ["/bin/symphony-agent", "--workspace", "/ws"],
             ),
             mock.patch("symphony_linear.cli.os.execv") as mock_execv,
         ):

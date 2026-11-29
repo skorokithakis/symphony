@@ -668,7 +668,7 @@ wheels = [
 ]
 
 [[package]]
-name = "symphony-linear"
+name = "symphony-agent"
 version = "0.10.0"
 source = { editable = "." }
 dependencies = [

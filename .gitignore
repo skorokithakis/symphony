@@ -21,3 +21,4 @@ env/
 # OS
 .DS_Store
 .tickets/
+/misc/pypi-redirect/dist/

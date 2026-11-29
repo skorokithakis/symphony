@@ -1,4 +1,4 @@
-"""pi adapter for symphony-linear.
+"""pi adapter for symphony-agent.
 
 Launches pi inside the bwrap sandbox and extracts the session ID, final assistant
 reply, and context-window token count from pi's NDJSON stream.

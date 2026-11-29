@@ -6,7 +6,7 @@ the source itself — the code is the source of truth.
 
 ## What this is
 
-`symphony-linear` is a single-process Python daemon that orchestrates AI work on
+`symphony-agent` is a single-process Python daemon that orchestrates AI work on
 Linear issues, GitHub issues, or tickets in its own built-in tracker (one
 tracker backend and coding-agent CLI per daemon instance). The loop:
 
@@ -40,7 +40,9 @@ the built-in backend and the optional Linear webhook receiver.
 - External binaries required at runtime: `bwrap`, `git`, and the selected
   coding-agent CLI (`opencode`, `omp`, or `pi`). `bwrap` is optional in one
   case only, the unsandboxed trial described under the invariants below.
-- CLI entry point: `symphony` → `symphony_linear.cli:main`.
+- CLI entry point: `symphony-agent` → `symphony_linear.cli:main`. The
+  `symphony-linear` console script is a kept alias for the same entry point,
+  and the PyPI distribution is `symphony-agent`.
 - Backends: the orchestrator talks to a `Tracker` protocol (see `tracker.py`).
   Concrete implementations exist for Linear (`linear_tracker.py`), GitHub
   Projects v2 (`github_tracker.py`) and the built-in on-disk tracker

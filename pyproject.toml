@@ -5,7 +5,7 @@ requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "symphony-linear"
+name = "symphony-agent"
 version = "0.10.0"
 description = "AI-powered ticket orchestration daemon"
 readme = "README.md"
@@ -27,6 +27,9 @@ Homepage = "https://symphony.stavros.io"
 Source = "https://github.com/skorokithakis/symphony"
 
 [project.scripts]
+symphony-agent = "symphony_linear.cli:main"
+# The distribution used to be called symphony-linear, so existing systemd units
+# and scripts invoke this name. Keep it as an alias rather than break them.
 symphony-linear = "symphony_linear.cli:main"
 
 [dependency-groups]
@@ -40,8 +43,10 @@ packages = ["symphony_linear"]
 [tool.hatch.build.targets.sdist]
 # The page is published by the Pages workflow. In a source archive its
 # symbolic links come out half dereferenced and half missing, so leave the
-# whole directory out.
-exclude = ["/site"]
+# whole directory out. misc/pypi-redirect is a separate distribution (the
+# last symphony-linear release), and a hand-run build there leaves a dist/
+# that hatchling's root-only /dist exclusion would not catch.
+exclude = ["/site", "/misc/pypi-redirect"]
 
 [tool.mypy]
 python_version = "3.11"

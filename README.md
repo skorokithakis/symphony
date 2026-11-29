@@ -84,7 +84,7 @@ Run it with nothing else to set up — in a terminal, from a directory with no
 `config.yaml`:
 
 ```bash
-uvx symphony-linear
+uvx symphony-agent
 ```
 
 The first run creates the workspace in `~/symphony`, picks the first coding
@@ -120,7 +120,7 @@ Some things to know:
 - To change the agent, edit `agent:` in `~/symphony/config.yaml`.
 - To use a workspace of your own, run Symphony from a directory that already
   holds a `config.yaml`, or pass `--workspace`.
-- No `uv`? `pip install symphony-linear` installs the same `symphony-linear`
+- No `uv`? `pip install symphony-agent` installs the same `symphony-agent`
   command.
 
 To keep the daemon running, see the `systemd` unit in

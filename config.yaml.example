@@ -1,4 +1,4 @@
-# config.yaml.example — fully annotated example for symphony-linear.
+# config.yaml.example — fully annotated example for symphony-agent.
 # Copy this to your workspace directory as config.yaml and adjust to taste.
 #
 # Exactly one of `linear`, `github` or `webui` must be configured.  Comment

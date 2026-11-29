@@ -5,10 +5,10 @@ Symphony reads `config.yaml` from its workspace directory. That directory is
 `config.yaml`, otherwise `~/symphony` when the daemon runs in a terminal. See
 [the first run](running.md#the-first-run) for what a generated config
 contains. The daemon refuses to start without a valid config; validate it any
-time with `symphony-linear --validate-config`, which never writes anything.
+time with `symphony-agent --validate-config`, which never writes anything.
 That command deliberately skips the `~/symphony` fallback — the checkout
 watcher runs it unattended — so validate the default workspace with
-`symphony-linear --workspace ~/symphony --validate-config`.
+`symphony-agent --workspace ~/symphony --validate-config`.
 
 ## Minimal config
 

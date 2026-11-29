@@ -2,8 +2,12 @@
 
 ## Installation
 
-Symphony is published on PyPI as `symphony-linear`, and that is also the
-name of the command it installs.
+Symphony is published on PyPI as `symphony-agent`, and that is also the name
+of the command it installs. The distribution used to be called
+`symphony-linear`, and its `symphony-linear` command still works as an alias,
+so existing units and scripts keep running. If you installed `symphony-linear`
+with pip, uninstall it before you install `symphony-agent`. The two
+distributions contain the same module, and an in-place upgrade deletes it.
 
 ### With uvx (recommended)
 
@@ -11,7 +15,7 @@ name of the command it installs.
 system Python:
 
 ```bash
-uvx symphony-linear --help
+uvx symphony-agent --help
 ```
 
 This is convenient for casual use and for `--validate-config`. For a
@@ -19,8 +23,8 @@ long-running daemon you may prefer to install it once rather than have
 `uvx` resolve the environment on every start:
 
 ```bash
-uv tool install symphony-linear
-symphony-linear --help
+uv tool install symphony-agent
+symphony-agent --help
 ```
 
 ### With pip
@@ -28,8 +32,8 @@ symphony-linear --help
 If you don't have `uv`, plain `pip` works:
 
 ```bash
-pip install symphony-linear
-symphony-linear --help
+pip install symphony-agent
+symphony-agent --help
 ```
 
 Use `pipx` or a virtualenv if you'd rather not install into your system
@@ -41,7 +45,7 @@ Python.
 git clone https://github.com/skorokithakis/symphony.git
 cd symphony
 uv sync
-.venv/bin/symphony-linear --help
+.venv/bin/symphony-agent --help
 ```
 
 ### Runtime dependencies
@@ -64,7 +68,7 @@ These are not Python packages and won't be installed for you:
 ## Running
 
 ```bash
-symphony-linear
+symphony-agent
 ```
 
 Symphony runs in the foreground and logs to stderr. For interactive use it
@@ -117,7 +121,7 @@ A starting point for `~/.config/systemd/user/symphony.service`:
 
 ```ini
 [Unit]
-Description=Symphony Linear daemon
+Description=Symphony daemon
 After=network-online.target
 
 [Service]
@@ -138,7 +142,7 @@ Environment=SYMPHONY_SANDBOX_PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/bin:
 # your shell. Use %t/gcr/ssh for gnome-keyring, %t/openssh_agent for a plain
 # ssh-agent. Drop this line if you clone over HTTPS with a token.
 Environment=SSH_AUTH_SOCK=%t/gcr/ssh
-ExecStart=%h/.local/bin/symphony-linear
+ExecStart=%h/.local/bin/symphony-agent
 Restart=on-failure
 
 [Install]

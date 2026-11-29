@@ -1,4 +1,4 @@
-"""CLI entry-point for ``symphony-linear``."""
+"""CLI entry-point for ``symphony-agent``."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ logger = get_logger(__name__)
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="symphony-linear",
+        prog="symphony-agent",
         description="AI-powered ticket orchestration daemon",
     )
     parser.add_argument(
@@ -59,7 +59,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Entry point for the ``symphony-linear`` CLI."""
+    """Entry point for the ``symphony-agent`` CLI."""
     parser = _build_parser()
     args = parser.parse_args(argv)
 

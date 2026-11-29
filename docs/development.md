@@ -15,7 +15,7 @@ the codebase.
 ## Auto-restart on checkout changes
 
 When the daemon runs from a git checkout — an editable install or
-`uv run symphony-linear` — it notices when that checkout's `HEAD` moves
+`uv run symphony-agent` — it notices when that checkout's `HEAD` moves
 (`git pull`, `jj new`, `jj rebase`, ...) and restarts itself in place so new
 work runs the new code. It checks only between poll ticks and waits until no
 ticket is being worked on, so a running turn is never cut short. Before

@@ -1,0 +1,34 @@
+[build-system]
+# 1.27.0 is the first hatchling release that writes License-Expression from
+# the SPDX string in project.license, which is what PyPI expects now.
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "symphony-linear"
+# The last release published under the old name. It exists only to pull in
+# symphony-agent, and is never bumped by Release Please.
+version = "0.11.0"
+description = "Redirect package: Symphony is now symphony-agent"
+readme = "README.md"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11"
+# A dependency, not a vendored copy: the old name must resolve to the new
+# distribution so `uvx symphony-linear` and `uv tool install symphony-linear`
+# run the current code.
+dependencies = ["symphony-agent>=0.11.0"]
+
+[project.urls]
+Homepage = "https://symphony.stavros.io"
+Source = "https://github.com/skorokithakis/symphony"
+
+[project.scripts]
+# uv only runs commands declared by the package it was given, so the old
+# command name has to be declared here. The target module ships with
+# symphony-agent, so the script resolves once that is installed.
+symphony-linear = "symphony_linear.cli:main"
+
+[tool.hatch.build.targets.wheel]
+# This project has no Python packages of its own. Without this hatchling
+# refuses to build an empty wheel because package selection finds nothing.
+bypass-selection = true

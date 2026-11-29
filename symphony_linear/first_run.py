@@ -1,9 +1,9 @@
 """The no-argument first run: a default workspace under ``~/symphony``.
 
-``symphony-linear`` with no arguments used to be a dead end outside a
+``symphony-agent`` with no arguments used to be a dead end outside a
 directory that already held a ``config.yaml``.  In an interactive terminal it
 now falls back to ``~/symphony`` and writes a config there, so
-``uvx symphony-linear`` starts the web UI with nothing else to set up.
+``uvx symphony-agent`` starts the web UI with nothing else to set up.
 
 ``~/symphony`` rather than ``~/.local/share/symphony`` because the sandbox
 binds ``~/.local/share`` read-write and users are meant to find

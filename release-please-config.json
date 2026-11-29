@@ -2,16 +2,20 @@
   "packages": {
     ".": {
       "release-type": "python",
-      "package-name": "symphony-linear",
+      "package-name": "symphony-agent",
       "changelog-path": "CHANGELOG.md",
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": false,
       "extra-files": [
         {
+          "type": "generic",
+          "path": "symphony_linear/__init__.py"
+        },
+        {
           "type": "toml",
           "path": "uv.lock",
-          "jsonpath": "$.package[?(@.name.value=='symphony-linear')].version"
+          "jsonpath": "$.package[?(@.name.value=='symphony-agent')].version"
         }
       ]
     }
