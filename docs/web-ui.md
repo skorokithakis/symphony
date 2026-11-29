@@ -537,6 +537,11 @@ What an agent can do:
   with its comments, create one as a Draft or started straight away, edit,
   start or delete a Draft, stop it, send it to QA, mark it Done, reopen it,
   and reply to the agent.
+- **Files:** upload one file per request to a Draft's description, delete a
+  description file, and download any file registered on a ticket (including
+  the files on its comments). The files the agent sees are Markdown links
+  appended to the description, so create the Draft, upload, then start it:
+  `start: true` cannot carry files.
 - **Repositories:** list, add, rename (the name only, never the URL) and
   remove.
 - **Models:** list the aliases configured under `models:`.
@@ -562,4 +567,5 @@ Known limits:
   prevents this; the API does not.
 - There is no pagination: a list returns every ticket and a ticket returns all
   of its comments.
-- File uploads are not available over the API.
+- An upload is capped at 50 MB per file, and `start: true` cannot carry files:
+  create a Draft, upload, then start it.

@@ -16,10 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import secrets
-import tempfile
-from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
@@ -30,7 +27,6 @@ from symphony_linear.local_tracker import (
     STATE_DRAFT,
     TARGET_DESCRIPTION,
     UPLOAD_TARGETS,
-    FileStoreError,
     LocalFile,
     LocalTicket,
     ReplyAnswers,
@@ -58,6 +54,12 @@ from symphony_linear.webui.ticket import (
     strip_footer,
     ticket_for,
 )
+from symphony_linear.webui.uploads import (
+    UploadRefused,
+    UploadShort,
+    UploadStorageFailed,
+    receive_upload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,13 +69,6 @@ _NO_STORE = (("Cache-Control", "no-store"),)
 #: A maximum on the reply-draft text in characters, well under the 1 MiB body
 #: cap.  A note longer than this is a mistake, not a draft.
 _MAX_DRAFT_CHARS = 200_000
-
-#: How much of a streaming upload is held in memory at a time.
-_UPLOAD_CHUNK = 64 * 1024
-
-
-class _ShortUpload(Exception):
-    """The client sent fewer bytes than its Content-Length announced."""
 
 
 # ---------------------------------------------------------------------------
@@ -782,65 +777,20 @@ def _receive_upload(
 ) -> Response:
     """Stream one request body to a reserved file and attach it.
 
-    The body is copied in fixed-size chunks to a temporary file in the
-    destination directory and renamed into place only once every announced
-    byte has arrived.  A short read, a broken connection or a failed
-    registration removes the temporary file, so no partial bytes are left
-    behind.
+    The copy itself lives in :mod:`symphony_linear.webui.uploads`, shared with
+    the agent API; this wrapper only turns its typed failures into the shape
+    the page's uploader script expects.
     """
-    stream = request.body_stream
-    length = request.content_length
-    if stream is None or length is None:
+    if request.body_stream is None or request.content_length is None:
         return _error("Bad request.", status=400)
 
     try:
-        upload = request.app.store.new_upload(ticket_id, name, target=target)
-    except (ValueError, TrackerError):
-        return _error("This ticket cannot take files now.", status=409)
-    except (OSError, FileStoreError):
-        logger.warning("webui: could not reserve an upload", exc_info=True)
-        return _error("The upload could not be saved.", status=500)
-
-    temp_path: Path | None = None
-    try:
-        descriptor, raw_path = tempfile.mkstemp(
-            prefix=".upload-", dir=str(upload.path.parent)
-        )
-        temp_path = Path(raw_path)
-        remaining = length
-        with os.fdopen(descriptor, "wb") as handle:
-            while remaining > 0:
-                chunk = stream.read(min(remaining, _UPLOAD_CHUNK))
-                if not chunk:
-                    raise _ShortUpload
-                handle.write(chunk)
-                remaining -= len(chunk)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_path, upload.path)
-        temp_path = None
-    except _ShortUpload:
+        record = receive_upload(request, ticket_id, name, target)
+    except UploadShort:
         return _error("The upload ended early. Try again.", status=400)
-    except OSError:
-        logger.warning("webui: failed to receive an upload", exc_info=True)
-        return _error("The upload could not be saved.", status=500)
-    finally:
-        if temp_path is not None:
-            try:
-                temp_path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logger.warning(
-                    "webui: could not remove a partial upload", exc_info=True
-                )
-
-    try:
-        record = request.app.store.register_file(upload, length)
-    except (ValueError, TrackerError):
+    except UploadRefused:
         return _error("This ticket cannot take files now.", status=409)
-    except OSError:
-        logger.warning("webui: failed to register an upload", exc_info=True)
+    except UploadStorageFailed:
         return _error("The upload could not be saved.", status=500)
 
     ticket = request.app.store.get(ticket_id)

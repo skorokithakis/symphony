@@ -667,7 +667,8 @@ class _WebUIHandler(BaseHTTPRequestHandler):
                 413,
                 "Payload Too Large\n",
                 f"The body is larger than {route.max_body_bytes} bytes.",
-                "Send a smaller body; the agent API has no upload endpoint.",
+                "Send a smaller body; file uploads are capped at 50 MB and "
+                "every other request at 1 MiB.",
             )
             return None
 

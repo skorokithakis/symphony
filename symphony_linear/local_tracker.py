@@ -767,6 +767,17 @@ class FileStoreError(Exception):
     """The uploaded-file store could not perform an operation."""
 
 
+class FileContainmentError(ValueError):
+    """A ticket or file path failed the store's containment checks.
+
+    Subclasses ``ValueError`` so existing callers that treat any refusal as a
+    value/state error keep their status, while a caller that can tell the
+    difference (the agent API) answers "not found" instead of blaming the
+    ticket's state.  A rejected symlink or a name with a path separator is a
+    fact about the path, not about the ticket.
+    """
+
+
 class DraftValidationError(ValueError):
     """A Draft failed the caller's Start validation under the store lock.
 
@@ -1036,6 +1047,10 @@ class LocalTicketStore:
             if not any(record.name == stored_name for record in records):
                 raise FileNotFoundError(f"No such file: {stored_name}")
             remaining = [record for record in records if record.name != stored_name]
+            # Resolve the path before the metadata write, so a name the
+            # containment checks reject cannot leave the ticket with a file
+            # record whose bytes were never touched.
+            path = self._contained_file(ticket_id, stored_name)
             key = "files" if target == TARGET_DESCRIPTION else "pending_files"
             update: dict[str, Any] = {key: remaining}
 
@@ -1044,7 +1059,6 @@ class LocalTicketStore:
             updated = ticket.model_copy(update=update)
             self._persist(updated)
             self._tickets[ticket.id] = updated
-            path = self._contained_file(ticket_id, stored_name)
         self._unlink_quietly(path)
 
     def _check_target_state(self, ticket: LocalTicket, target: str) -> None:
@@ -1074,16 +1088,18 @@ class LocalTicketStore:
         it, so that attacker does not need this path at all.
         """
         if _TICKET_ID_RE.fullmatch(ticket_id) is None:
-            raise ValueError(f"Invalid ticket id {ticket_id!r}")
+            raise FileContainmentError(f"Invalid ticket id {ticket_id!r}")
         root = Path(os.path.realpath(self.files_root))
         raw = os.path.join(root, ticket_id)
         if os.path.islink(raw):
             # A symlink could point at another ticket's directory; resolving
             # it would make delete_draft remove the wrong ticket's files.
-            raise ValueError(f"Ticket path is a symlink: {ticket_id!r}")
+            raise FileContainmentError(f"Ticket path is a symlink: {ticket_id!r}")
         candidate = Path(os.path.realpath(raw))
         if os.path.dirname(candidate) != str(root):
-            raise ValueError(f"Ticket path escapes the file store: {ticket_id!r}")
+            raise FileContainmentError(
+                f"Ticket path escapes the file store: {ticket_id!r}"
+            )
         if create:
             candidate.mkdir(parents=True, exist_ok=True)
         return candidate
@@ -1091,14 +1107,16 @@ class LocalTicketStore:
     def _contained_file(self, ticket_id: str, stored_name: str) -> Path:
         """Resolve one file under a ticket's directory, containment-checked."""
         if _STORED_NAME_RE.fullmatch(stored_name) is None or stored_name in (".", ".."):
-            raise ValueError(f"Invalid stored file name {stored_name!r}")
+            raise FileContainmentError(f"Invalid stored file name {stored_name!r}")
         directory = self._contained_ticket_dir(ticket_id, create=False)
         raw = os.path.join(directory, stored_name)
         if os.path.islink(raw):
-            raise ValueError(f"File path is a symlink: {stored_name!r}")
+            raise FileContainmentError(f"File path is a symlink: {stored_name!r}")
         candidate = Path(os.path.realpath(raw))
         if os.path.dirname(candidate) != str(directory):
-            raise ValueError(f"File path escapes the ticket directory: {stored_name!r}")
+            raise FileContainmentError(
+                f"File path escapes the ticket directory: {stored_name!r}"
+            )
         return candidate
 
     def _unique_stored_name(self, directory: Path, original_name: str) -> str:

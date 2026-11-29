@@ -44,24 +44,36 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from symphony_linear.local_tracker import (
     REPLY_STATES,
     STATE_DONE,
     STATE_DRAFT,
+    TARGET_DESCRIPTION,
     TICKET_STATES,
     DraftValidationError,
+    FileContainmentError,
     LocalComment,
+    LocalFile,
     LocalTicket,
     RepoEntry,
+    image_content_type,
 )
 from symphony_linear.state import TicketState
 from symphony_linear.tracker import TrackerNotFoundError, is_agent_kind, is_bot_comment
 from symphony_linear.webui import editor
+from symphony_linear.webui.files import media_type_and_disposition
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.markdown import Question, parse_questions
 from symphony_linear.webui.ticket import state_action_target, strip_footer
 from symphony_linear.webui.title import schedule_generation
+from symphony_linear.webui.uploads import (
+    UploadRefused,
+    UploadShort,
+    UploadStorageFailed,
+    receive_upload,
+)
 from symphony_linear.webui.views import display_title
 
 #: The whole namespace, and nothing else: a percent-encoded alias such as
@@ -333,6 +345,10 @@ def _allowed_actions(request: Request, ticket: LocalTicket) -> list[str]:
         actions.append("reply")
     if ticket.state == STATE_DRAFT:
         actions.append("edit")
+        # A Draft's description accepts files in every state it can be in, so
+        # upload is offered unconditionally; the files themselves are part of
+        # the prompt the agent gets on Start.
+        actions.append("upload")
         # Start is offered only when the editor's own validation would accept
         # the Draft, so a caller never spends a round trip on a 400.
         if not editor.validation_errors(
@@ -379,7 +395,24 @@ def _question_json(question: Question) -> dict[str, Any]:
     }
 
 
-def _comment_json(comment: LocalComment) -> dict[str, Any]:
+def _file_json(ticket_id: str, record: LocalFile) -> dict[str, Any]:
+    """Describe one stored file in the API's JSON shape.
+
+    ``url`` is the bearer-authenticated download path rather than the
+    browser's ``/files/...`` one, because this caller has no Basic
+    credentials.  It is relative to the daemon's base URL, like every other
+    path here.
+    """
+    return {
+        "name": record.name,
+        "original_name": record.original_name,
+        "size": record.size,
+        "image": image_content_type(record.name) is not None,
+        "url": f"/api/v1/tickets/{ticket_id}/files/{record.name}",
+    }
+
+
+def _comment_json(ticket_id: str, comment: LocalComment) -> dict[str, Any]:
     # The body stays exactly as stored, footer included: that footer is what
     # is_bot_comment reads, and stripping it here would give the API a second
     # copy of the UI's display logic.  ``kind`` is the footer label, because
@@ -409,6 +442,7 @@ def _comment_json(comment: LocalComment) -> dict[str, Any]:
         "kind": kind,
         "body": comment.body,
         "questions": questions,
+        "files": [_file_json(ticket_id, record) for record in comment.files],
         "created_at": comment.created_at,
     }
 
@@ -417,8 +451,11 @@ def _detail(request: Request, ticket: LocalTicket) -> dict[str, Any]:
     entry = _state_entry(request, ticket.id)
     payload = _summary(request, ticket)
     payload["description"] = ticket.description
+    payload["files"] = [_file_json(ticket.id, record) for record in ticket.files]
     payload["agent_status"] = entry.status.value if entry is not None else None
-    payload["comments"] = [_comment_json(comment) for comment in ticket.comments]
+    payload["comments"] = [
+        _comment_json(ticket.id, comment) for comment in ticket.comments
+    ]
     return payload
 
 
@@ -779,7 +816,147 @@ def api_ticket_comment(request: Request) -> Response:
             f"Read the ticket again: GET /api/v1/tickets/{ticket.id}.",
             status=409,
         )
-    return json_response(_comment_json(comment), status=201)
+    return json_response(_comment_json(ticket.id, comment), status=201)
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+
+def _stored_name(request: Request) -> str | Response:
+    """Return the decoded stored-name path segment, or a 400 response.
+
+    The same rule as the browser's delete route: the segment comes from the raw
+    route pattern and is decoded strictly, so a malformed escape is a 400
+    rather than a name that can never exist.  The store still decides whether
+    the decoded name is registered and contained.
+    """
+    match = request.match
+    assert match is not None
+    try:
+        return unquote(match.group("name"), errors="strict")
+    except UnicodeDecodeError:
+        return error_response(
+            "The file name is not a valid path segment.",
+            "Use the 'name' field of the file's entry, exactly as returned by "
+            f"GET /api/v1/tickets/{_ticket_id(request)}.",
+            status=400,
+        )
+
+
+def api_ticket_upload(request: Request) -> Response:
+    """Attach one raw-body file to a Draft's description.
+
+    The body is the file itself, not multipart or base64, and ``?name=``
+    carries the original name.  Only a Draft's description takes files: once a
+    ticket is started the description has been handed to the agent, so a late
+    file would never reach it.  The store repeats that check inside its lock,
+    which is what catches a Start racing the streaming body.
+    """
+    ticket = _ticket(request)
+    if ticket is None:
+        return _no_ticket(_ticket_id(request))
+    if ticket.state != STATE_DRAFT:
+        return _not_a_draft(ticket, "Uploading files")
+    name = request.query.get("name", [""])[0]
+    if not name:
+        return error_response(
+            "A file name is required.",
+            f"Send POST /api/v1/tickets/{ticket.id}/files?name=<original name> "
+            "with the file as the raw body and a Content-Length header.",
+            status=400,
+        )
+    if request.body_stream is None or request.content_length is None:
+        return error_response(
+            "The body could not be read.",
+            "Send the file bytes as the raw body with one Content-Length "
+            "header; chunked bodies are not supported.",
+            status=400,
+        )
+    try:
+        record = receive_upload(request, ticket.id, name, TARGET_DESCRIPTION)
+    except UploadShort:
+        return error_response(
+            "The upload ended early.",
+            "Send the whole file; Content-Length must match the bytes sent.",
+            status=400,
+        )
+    except UploadRefused:
+        # The store's own check failed: the ticket went away, or it left Draft
+        # while the body was streaming.
+        current = request.app.store.get(ticket.id)
+        if current is None:
+            return _no_ticket(ticket.id)
+        return _not_a_draft(current, "Uploading files")
+    except UploadStorageFailed:
+        return error_response(
+            "The upload could not be saved.",
+            "The daemon could not write the file. Read the daemon log, then "
+            "try the upload again.",
+            status=500,
+        )
+    return json_response(_file_json(ticket.id, record), status=201)
+
+
+def api_ticket_delete_file(request: Request) -> Response:
+    """Remove one description file from a Draft and delete its bytes."""
+    ticket = _ticket(request)
+    if ticket is None:
+        return _no_ticket(_ticket_id(request))
+    if ticket.state != STATE_DRAFT:
+        return _not_a_draft(ticket, "Deleting files")
+    stored_name = _stored_name(request)
+    if isinstance(stored_name, Response):
+        return stored_name
+    try:
+        request.app.store.delete_file(ticket.id, stored_name, target=TARGET_DESCRIPTION)
+    except TrackerNotFoundError:
+        return _no_ticket(ticket.id)
+    except (FileContainmentError, FileNotFoundError):
+        # A name the store's containment checks reject is as unservable as an
+        # unregistered one; neither says anything about the ticket's state.
+        return error_response(
+            f"Ticket {ticket.id} has no file {stored_name}.",
+            f"GET /api/v1/tickets/{ticket.id} lists the files on the ticket, "
+            "with each one's stored name.",
+            status=404,
+        )
+    except ValueError:
+        current = request.app.store.get(ticket.id) or ticket
+        return _not_a_draft(current, "Deleting files")
+    return json_response({"deleted": stored_name})
+
+
+def api_ticket_file(request: Request) -> Response:
+    """Serve one registered file of a ticket, browser rules included.
+
+    The store refuses any name the ticket's metadata does not refer to, so an
+    unregistered or orphaned file sitting in the ticket's directory is a 404
+    rather than a download.  The content type and disposition come from the
+    same helper the browser's ``GET /files/...`` uses: only the four
+    allowlisted image types are inline, and everything else is an attachment.
+    """
+    ticket = _ticket(request)
+    if ticket is None:
+        return _no_ticket(_ticket_id(request))
+    stored_name = _stored_name(request)
+    if isinstance(stored_name, Response):
+        return stored_name
+    try:
+        data = request.app.store.read_file(ticket.id, stored_name)
+    except (FileNotFoundError, ValueError, OSError, TrackerNotFoundError):
+        return error_response(
+            f"Ticket {ticket.id} has no file {stored_name}.",
+            f"GET /api/v1/tickets/{ticket.id} lists the files on the ticket and "
+            "its comments, each with its 'name' and 'url'.",
+            status=404,
+        )
+    content_type, disposition = media_type_and_disposition(stored_name)
+    headers = [("Cache-Control", "no-store")]
+    if disposition is not None:
+        headers.append(("Content-Disposition", disposition))
+    return Response(body=data, content_type=content_type, headers=tuple(headers))
 
 
 # ---------------------------------------------------------------------------

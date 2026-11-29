@@ -23,8 +23,9 @@ POST/PUT/PATCH/DELETE route, which is same-origin guarded.
 
 For a route that accepts a large body, set ``max_body_bytes`` and
 ``stream_body=True``.  The view then receives the unread ``body_stream`` plus
-``content_length`` and must consume exactly that many bytes; the two file
-upload routes are the only ones that do this today.
+``content_length`` and must consume exactly that many bytes; the three file
+upload routes (two in the browser API and one in ``/api/v1``) are the only
+ones that do this today.
 """
 
 from __future__ import annotations
@@ -43,9 +44,12 @@ from symphony_linear.webui.agent_api import (
     api_ticket_comment,
     api_ticket_create,
     api_ticket_delete,
+    api_ticket_delete_file,
     api_ticket_detail,
     api_ticket_edit,
+    api_ticket_file,
     api_ticket_start,
+    api_ticket_upload,
     api_tickets,
     guide,
 )
@@ -127,6 +131,10 @@ _API_V1_TICKET = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)$")
 _API_V1_TICKET_START = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/start$")
 _API_V1_TICKET_ACTIONS = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/actions$")
 _API_V1_TICKET_COMMENTS = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/comments$")
+_API_V1_TICKET_FILES = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/files$")
+_API_V1_TICKET_FILE = re.compile(
+    r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/files/(?P<name>[^/]+)$"
+)
 _API_V1_REPOS = re.compile(r"^/api/v1/repos$")
 _API_V1_MODELS = re.compile(r"^/api/v1/models$")
 
@@ -173,6 +181,20 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", _API_V1_TICKET_START, api_ticket_start),
     Route("POST", _API_V1_TICKET_ACTIONS, api_ticket_action),
     Route("POST", _API_V1_TICKET_COMMENTS, api_ticket_comment),
+    # A raw-body upload, so it streams like the browser's two upload routes:
+    # the cap is checked from Content-Length before any byte is read.
+    Route(
+        "POST",
+        _API_V1_TICKET_FILES,
+        api_ticket_upload,
+        max_body_bytes=MAX_UPLOAD_BYTES,
+        stream_body=True,
+    ),
+    # Any registered file (description, pending reply or a comment's) is
+    # downloadable through the bearer token; the browser's /files/ path needs
+    # Basic credentials, which this caller does not have.
+    Route("GET", _API_V1_TICKET_FILE, api_ticket_file),
+    Route("DELETE", _API_V1_TICKET_FILE, api_ticket_delete_file),
     Route("GET", _API_V1_REPOS, api_repos),
     Route("POST", _API_V1_REPOS, api_repo_add),
     Route("PATCH", _API_V1_REPOS, api_repo_rename),

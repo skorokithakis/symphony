@@ -9,8 +9,10 @@ browser UI's `/api/*` endpoints and it does not touch Linear or GitHub.
 
 All examples use `BASE` for the web UI's base URL (`http://127.0.0.1:8080` or
 your `public_url`) and `$SYMPHONY_TOKEN` for the token below. Every response is
-JSON except this guide, which is Markdown, and the empty CORS preflight answer
-(see CORS below).
+JSON except this guide, which is Markdown, a successful file download, which is
+the file's own bytes, and the empty CORS preflight answer (see CORS below). A
+download *error* is still the JSON error object, so a caller can tell a refusal
+from a file whose bytes happen to look like JSON.
 
 ## Authentication
 
@@ -86,6 +88,7 @@ mean:
 |---|---|
 | `reply` | `POST /api/v1/tickets/{ticket_id}/comments` |
 | `edit` | `PATCH /api/v1/tickets/{ticket_id}` |
+| `upload` | `POST /api/v1/tickets/{ticket_id}/files?name=<original name>` |
 | `start` | `POST /api/v1/tickets/{ticket_id}/start` |
 | `delete` | `DELETE /api/v1/tickets/{ticket_id}` |
 | `stop`, `needs_input`, `qa`, `done`, `reopen` | `POST /api/v1/tickets/{ticket_id}/actions` with `{"action": "<name>"}` |
@@ -128,6 +131,15 @@ every comment:
   "state_changed_at": "2026-11-25T09:41:12.345678+00:00",
   "allowed_actions": ["qa", "done", "reply"],
   "description": "Add a --dry-run flag to the importer and a test.",
+  "files": [
+    {
+      "name": "3f9a2b1c4d5e6f70-spec.pdf",
+      "original_name": "spec.pdf",
+      "size": 48102,
+      "image": false,
+      "url": "/api/v1/tickets/SYM-7/files/3f9a2b1c4d5e6f70-spec.pdf"
+    }
+  ],
   "agent_status": "needs_input",
   "comments": [
     {
@@ -145,6 +157,7 @@ every comment:
           ]
         }
       ],
+      "files": [],
       "created_at": "2026-11-25T09:41:12.345678+00:00"
     }
   ]
@@ -187,6 +200,30 @@ option the agent marked `(recommended)`; the marker is removed from `label`, so
 a consumer answering with a label must send it without `(recommended)`. Only
 well-formed `> [!QUESTION]` callouts are listed: a malformed one stays an
 ordinary quote on the ticket page, and is absent here too.
+
+`files` is present on the ticket and on every comment. On the ticket it lists
+the files attached to the description; on a comment it lists the files attached
+to that message. An agent reply's `body` usually links those files already
+(with `![]` for images), so this array is the reliable way to find them. Each
+entry is:
+
+```json
+{
+  "name": "3f9a2b1c4d5e6f70-spec.pdf",
+  "original_name": "spec.pdf",
+  "size": 48102,
+  "image": false,
+  "url": "/api/v1/tickets/SYM-7/files/3f9a2b1c4d5e6f70-spec.pdf"
+}
+```
+
+`name` is the stored name and is what the delete and download URLs take.
+`original_name` is what the uploader called the file, for display.
+`image` is `true` for the four types served inline (`.png`, `.jpg`, `.jpeg`,
+`.gif`, `.webp`); every other type downloads as
+`application/octet-stream` with `Content-Disposition: attachment`. `url` is the
+bearer-authenticated download path for this API. A comment the API itself posts
+has `files: []`, because the API cannot attach files to a comment.
 
 ### Answering questions
 
@@ -292,6 +329,11 @@ rules: description, repository and (when automatic titles are off) title are
 required, the repository is added to the managed list, and the ticket enters
 In Progress.
 
+`start: true` cannot carry files. To attach them, create the ticket as a Draft
+(omit `start`), upload each file with
+`POST /api/v1/tickets/{ticket_id}/files`, then call
+`POST /api/v1/tickets/{ticket_id}/start`. A started ticket refuses new files.
+
 ```bash
 curl -s -X POST "$BASE/api/v1/tickets" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN" \
@@ -325,8 +367,8 @@ curl -s -X POST "$BASE/api/v1/tickets" \
 ```
 
 Without `"start": true`, the result has `"state": "Draft"` and
-`"allowed_actions": ["edit", "start", "delete"]`. A Draft is invisible to the
-agent until started.
+`"allowed_actions": ["edit", "upload", "start", "delete"]`. A Draft is invisible
+to the agent until started.
 
 ### `GET /api/v1/tickets/{ticket_id}`
 
@@ -447,6 +489,76 @@ curl -s -X POST "$BASE/api/v1/tickets/SYM-7/comments" \
 If the ticket is `In Progress`, this answers `409`; the hint tells you to poll
 until it is `Needs Input` (or `QA`) and retry.
 
+### `POST /api/v1/tickets/{ticket_id}/files`
+
+Attach one file to a Draft's description. The body is the file's raw bytes, not
+multipart or base64, and `?name=` carries the original name. Send one file per
+request, up to 50 MB, with a `Content-Length` header; chunked bodies are not
+supported. Only a Draft accepts files: once the ticket starts, its description
+has already gone to the agent, so a later file could never reach it and the
+call answers `409` with a hint.
+
+The files become Markdown links appended to the description the agent sees on
+Start, so they arrive with the task.
+
+```bash
+curl -s -X POST "$BASE/api/v1/tickets/SYM-7/files?name=spec.pdf" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @spec.pdf
+```
+
+`201 Created` returns just the file entry:
+
+```json
+{
+  "name": "3f9a2b1c4d5e6f70-spec.pdf",
+  "original_name": "spec.pdf",
+  "size": 48102,
+  "image": false,
+  "url": "/api/v1/tickets/SYM-7/files/3f9a2b1c4d5e6f70-spec.pdf"
+}
+```
+
+Keep `name`; it is what the delete and download calls take.
+
+### `GET /api/v1/tickets/{ticket_id}/files/{name}`
+
+Download any file registered on the ticket: a description file, a pending reply
+file, or one attached to a comment. `{name}` is the `name` field of the file's
+entry, percent-encoded like any path segment.
+
+```bash
+curl -s "$BASE/api/v1/tickets/SYM-7/files/3f9a2b1c4d5e6f70-spec.pdf" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+  -o spec.pdf
+```
+
+Only registered files are served. An unknown name, or a file sitting in the
+ticket's directory that no ticket metadata refers to, answers `404` in the
+usual error shape rather than bytes. The four image types come back with their
+image content type; every other type is `application/octet-stream` with
+`Content-Disposition: attachment`, so an HTML or SVG file can never render
+inline from the daemon.
+
+### `DELETE /api/v1/tickets/{ticket_id}/files/{name}`
+
+Remove one description file from a Draft and delete its bytes. `{name}` is the
+stored name, as in the download call.
+
+```bash
+curl -s -X DELETE \
+  "$BASE/api/v1/tickets/SYM-7/files/3f9a2b1c4d5e6f70-spec.pdf" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN"
+```
+
+```json
+{"deleted": "3f9a2b1c4d5e6f70-spec.pdf"}
+```
+
+An unknown name answers `404`, and a ticket that is no longer a Draft answers
+`409`. Files attached to a comment are not deleted by this call.
+
 ### `GET /api/v1/repos`
 
 List the managed repositories. Tickets store their own repository string, so
@@ -547,6 +659,34 @@ curl -s "$BASE/api/v1/models" -H "Authorization: Bearer $SYMPHONY_TOKEN"
        "start": true
      }'
    ```
+
+   To hand the agent files, create the ticket as a Draft (omit `"start": true`),
+   upload each file, then start it:
+
+   ```bash
+   curl -s -X POST "$BASE/api/v1/tickets" \
+     -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "description": "Add a --dry-run flag to the importer and a test.",
+       "repo": "acme/widgets",
+       "title": "Add --dry-run to the importer"
+     }'
+   # Keep "id" from the response, then for each file:
+   curl -s -X POST "$BASE/api/v1/tickets/SYM-7/files?name=spec.pdf" \
+     -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+     -H "Content-Type: application/octet-stream" \
+     --data-binary @spec.pdf
+   # Then start it:
+   curl -s -X POST "$BASE/api/v1/tickets/SYM-7/start" \
+     -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{}'
+   ```
+
+   The files arrive as links appended to the description, so the agent sees
+   them with the task. `start: true` cannot carry files, and a started ticket
+   refuses new ones.
 
    Keep the returned `id`, and keep a **comment cursor**: the `id` of the
    newest comment you have read so far. Start with none.

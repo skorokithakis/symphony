@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import Mock
+from urllib.parse import urlencode
 
 import pytest
 
@@ -131,6 +132,38 @@ def _ticket(store: LocalTicketStore, *, state: str = STATE_NEEDS_INPUT) -> str:
     if state != STATE_DRAFT:
         store.set_state(ticket.id, state)
     return ticket.id
+
+
+def _upload(
+    port: int,
+    ticket_id: str,
+    data: bytes,
+    *,
+    name: str,
+) -> tuple[int, dict[str, Any], dict[str, str]]:
+    """POST one raw file body and decode the JSON response."""
+    status, headers, body = _request(
+        port,
+        "POST",
+        f"/api/v1/tickets/{ticket_id}/files?{urlencode({'name': name})}",
+        auth=False,
+        headers={
+            "Authorization": f"Bearer {_TOKEN}",
+            "Content-Type": "application/octet-stream",
+        },
+        body=data,
+    )
+    return status, (json.loads(body) if body else {}), headers
+
+
+def _download(port: int, url: str) -> tuple[int, dict[str, str], bytes]:
+    return _request(
+        port,
+        "GET",
+        url,
+        auth=False,
+        headers={"Authorization": f"Bearer {_TOKEN}"},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +471,7 @@ class TestTicketsWrite:
 
         assert created[0] == 201
         assert created[1]["state"] == STATE_DRAFT
-        assert created[1]["allowed_actions"] == ["edit", "start", "delete"]
+        assert created[1]["allowed_actions"] == ["edit", "upload", "start", "delete"]
         assert patched[1]["title"] == "Renamed"
         assert patched[1]["description"] == "Do the other thing."
         assert started[0] == 200
@@ -531,8 +564,8 @@ class TestTicketsWrite:
 
         # Without a description or repository, Start would be refused, so it
         # is not advertised.
-        assert before[1]["allowed_actions"] == ["edit", "delete"]
-        assert patched[1]["allowed_actions"] == ["edit", "start", "delete"]
+        assert before[1]["allowed_actions"] == ["edit", "upload", "delete"]
+        assert patched[1]["allowed_actions"] == ["edit", "upload", "start", "delete"]
 
     def test_start_validates_the_stored_ticket_under_the_lock(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -782,6 +815,173 @@ class TestWorkLoop:
 
 
 # ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+
+class TestFiles:
+    def test_upload_then_download_then_delete_round_trip(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            status, uploaded, _headers = _upload(
+                port, ticket_id, b"\x89PNG\r\n", name="shot (1).PNG"
+            )
+            downloaded = _download(port, uploaded["url"])
+            deleted = _call(
+                port,
+                "DELETE",
+                f"/api/v1/tickets/{ticket_id}/files/{uploaded['name']}",
+            )
+            after_delete = _download(port, uploaded["url"])
+            stored = tracker.store.get(ticket_id)
+
+        assert status == 201
+        assert uploaded["original_name"] == "shot (1).PNG"
+        assert uploaded["size"] == 6
+        assert uploaded["image"] is True
+        assert uploaded["url"] == (
+            f"/api/v1/tickets/{ticket_id}/files/{uploaded['name']}"
+        )
+        assert downloaded[0] == 200
+        assert downloaded[1]["Content-Type"] == "image/png"
+        assert "Content-Disposition" not in downloaded[1]
+        assert downloaded[2] == b"\x89PNG\r\n"
+
+        assert deleted[0] == 200
+        assert deleted[1] == {"deleted": uploaded["name"]}
+        assert after_delete[0] == 404
+        assert stored is not None and stored.files == []
+
+    def test_upload_is_refused_on_a_non_draft(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_IN_PROGRESS)
+            status, payload, _headers = _upload(port, ticket_id, b"x", name="a.txt")
+            stored = tracker.store.get(ticket_id)
+
+        assert status == 409
+        assert payload["error"] and payload["hint"]
+        assert stored is not None and stored.files == []
+
+    def test_download_of_an_unregistered_file_is_a_json_404(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            # A file on disk that no ticket metadata refers to, in the exact
+            # directory the ticket's registered files live in.
+            directory = tmp_path / "tickets" / "files" / ticket_id
+            directory.mkdir(parents=True)
+            (directory / "deadbeef-orphan.txt").write_bytes(b"orphan")
+
+            status, payload, headers = _call(
+                port,
+                "GET",
+                f"/api/v1/tickets/{ticket_id}/files/deadbeef-orphan.txt",
+            )
+
+        assert status == 404
+        assert set(payload) == {"error", "hint"}
+        assert headers["Content-Type"] == "application/json; charset=utf-8"
+
+    def test_a_percent_encoded_traversal_is_a_json_404(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            status, payload, headers = _call(
+                port,
+                "GET",
+                f"/api/v1/tickets/{ticket_id}/files/..%2f..%2f{ticket_id}.json",
+            )
+
+        assert status == 404
+        assert set(payload) == {"error", "hint"}
+        assert headers["Content-Type"] == "application/json; charset=utf-8"
+
+    def test_a_registered_name_now_a_symlink_is_a_json_404(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            _status, uploaded, _headers = _upload(
+                port, ticket_id, b"secret", name="a.txt"
+            )
+            path = tmp_path / "tickets" / "files" / ticket_id / uploaded["name"]
+            path.unlink()
+            path.symlink_to(tmp_path / "tickets" / f"{ticket_id}.json")
+
+            status, payload, headers = _call(port, "GET", uploaded["url"])
+            deleted = _call(port, "DELETE", uploaded["url"])
+            stored = tracker.store.get(ticket_id)
+
+        assert status == 404
+        assert set(payload) == {"error", "hint"}
+        assert headers["Content-Type"] == "application/json; charset=utf-8"
+        # Deleting is refused for the same reason, and the refusal must not
+        # have detached the record from the ticket.
+        assert deleted[0] == 404
+        assert set(deleted[1]) == {"error", "hint"}
+        assert stored is not None
+        assert [record.name for record in stored.files] == [uploaded["name"]]
+
+    def test_an_html_upload_is_never_served_inline(self, tmp_path: Path) -> None:
+        html = b"<html><script>alert(1)</script></html>"
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            _status, uploaded, _headers = _upload(
+                port, ticket_id, html, name="page.html"
+            )
+            downloaded = _download(port, uploaded["url"])
+
+        assert uploaded["image"] is False
+        assert downloaded[0] == 200
+        assert downloaded[1]["Content-Type"] == "application/octet-stream"
+        assert downloaded[1]["Content-Disposition"].startswith("attachment;")
+        assert downloaded[2] == html
+
+    def test_files_appear_in_ticket_and_comment_json(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            draft = _ticket(tracker.store, state=STATE_DRAFT)
+            _status, uploaded, _headers = _upload(
+                port, draft, b"data", name="notes.txt"
+            )
+
+            waiting = _ticket(tracker.store, state=STATE_NEEDS_INPUT)
+            pending = tracker.store.new_upload(waiting, "shot.png", target=TARGET_REPLY)
+            pending.path.write_bytes(b"png")
+            tracker.store.register_file(pending, 3)
+            tracker.store.add_human_comment_once(
+                waiting, "Here it is.", token="tok", consume_composer=True
+            )
+
+            draft_status, draft_payload, _h = _call(
+                port, "GET", f"/api/v1/tickets/{draft}"
+            )
+            waiting_status, waiting_payload, _h = _call(
+                port, "GET", f"/api/v1/tickets/{waiting}"
+            )
+
+        assert draft_status == 200
+        [ticket_file] = draft_payload["files"]
+        assert ticket_file["name"] == uploaded["name"]
+        assert ticket_file["original_name"] == "notes.txt"
+        assert ticket_file["size"] == 4
+        assert ticket_file["image"] is False
+        assert ticket_file["url"] == (
+            f"/api/v1/tickets/{draft}/files/{uploaded['name']}"
+        )
+
+        assert waiting_status == 200
+        assert waiting_payload["files"] == []
+        [comment] = waiting_payload["comments"]
+        [comment_file] = comment["files"]
+        assert comment_file["original_name"] == "shot.png"
+        assert comment_file["image"] is True
+        assert comment_file["size"] == 3
+        assert comment_file["url"] == (
+            f"/api/v1/tickets/{waiting}/files/{comment_file['name']}"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Repositories and models
 # ---------------------------------------------------------------------------
 
@@ -856,6 +1056,9 @@ class TestAuthOnEveryRoute:
             ("POST", "/api/v1/tickets/SYM-1/start"),
             ("POST", "/api/v1/tickets/SYM-1/actions"),
             ("POST", "/api/v1/tickets/SYM-1/comments"),
+            ("POST", "/api/v1/tickets/SYM-1/files?name=a.txt"),
+            ("GET", "/api/v1/tickets/SYM-1/files/deadbeef-a.txt"),
+            ("DELETE", "/api/v1/tickets/SYM-1/files/deadbeef-a.txt"),
             ("GET", "/api/v1/repos"),
             ("POST", "/api/v1/repos"),
             ("PATCH", "/api/v1/repos"),

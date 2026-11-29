@@ -71,7 +71,8 @@ symphony_linear/
   presence.py       In-memory viewer presence shared by the web UI and the local tracker (Needs Input push gate)
   turn_activity.py  In-memory record of each running turn's last output and steps, shown live on the ticket page
   webui/            Web UI for the built-in tracker: server.py (the single dispatch choke point),
-                    routes.py (route table), api.py (JSON endpoints), views.py / editor.py /
+                    routes.py (route table), api.py (JSON endpoints), uploads.py (the streamed
+                    upload core shared by both APIs), views.py / editor.py /
                     ticket.py (list, editor and ticket pages), files.py (uploaded-file serving),
                     markdown.py (safe Markdown), title.py (optional Anthropic
                     titles), summary.py (optional one-line reply summaries),
@@ -958,14 +959,26 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   expose their parsed questions there: the `questions` list comes from the same
   `parse_questions` the page renders, each option reports the `(recommended)`
   marker as its `recommended` flag, and `label` has the marker removed.
+  Ticket endpoints also upload one raw-body file to a Draft's description
+  (`POST .../files?name=`), delete a description file
+  (`DELETE .../files/<name>`) and download any registered file
+  (`GET .../files/<name>`). The detail object carries `files` on the ticket and
+  on every comment, each entry's `url` being that bearer path. The upload
+  reuses the browser route's streaming core in `webui/uploads.py` and the
+  download reuses `webui/files.py`'s `media_type_and_disposition`, so the two
+  APIs share one upload implementation and one inline/attachment rule. Files
+  cannot be attached to an API comment, and `start: true` cannot carry them;
+  the guide says to create a Draft, upload, then start.
 - **Only registered uploads are readable, and only four image types are
   inline.** `LocalTicketStore.read_file` serves a name only when it appears in
   the ticket's `files`, its `pending_files` or a comment's `files`;
   `_contained_file` realpath-checks the ticket directory and rejects symlinks,
   and `/files/<ticket>/<stored-name>` is matched against the raw canonical
   string only, so percent-encoded aliases, queries, fragments and absolute
-  URLs are not served. Serving and `LocalTracker.download_attachment` both
-  decide the type from the stored name's extension: only `.png`, `.jpg`,
+  URLs are not served. Serving (the browser's `/files/...` and the `/api/v1`
+  download, through `files.media_type_and_disposition`) and
+  `LocalTracker.download_attachment` decide the type from the stored name's
+  extension: only `.png`, `.jpg`,
   `.jpeg`, `.gif` and `.webp` are inline, everything else is
   `application/octet-stream` with `Content-Disposition: attachment`, because
   inline HTML or SVG from this origin would run with the user's Basic
