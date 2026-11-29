@@ -31,6 +31,7 @@ from symphony_linear.state import StateManager
 from symphony_linear.tracker import (
     AttachmentDownloadError,
     AttachmentTooLargeError,
+    ReplyFiles,
     TrackerError,
     TransitionTarget,
     normalise_content_type,
@@ -916,8 +917,18 @@ class GitHubTracker:
     # Tracker protocol — Write operations
     # ------------------------------------------------------------------
 
-    def post_comment(self, id: str, body: str, kind: str) -> Comment:
+    def post_comment(
+        self,
+        id: str,
+        body: str,
+        kind: str,
+        *,
+        reply_files: ReplyFiles | None = None,
+    ) -> Comment:
         """Post a new comment on issue *id* and return it."""
+        # reply_files is accepted only to satisfy the protocol: a GitHub
+        # comment has no file store to attach from, and the orchestrator never
+        # passes one when reply_files_note returns None.
         body_with_footer = body + f"\n\n*Symphony · {kind}*"
         mutation = """\
         mutation($input: AddCommentInput!) {
@@ -1205,6 +1216,11 @@ class GitHubTracker:
     def question_format_note(self) -> str | None:
         # GitHub renders the agent's reply as an ordinary comment, so there is
         # no callout format to ask for.
+        return None
+
+    def reply_files_note(self, outbox_path: str) -> str | None:
+        # A GitHub comment has no file store to attach from, and the daemon
+        # must not point the agent at an outbox it will never read.
         return None
 
     def transition_name_for(self, target: TransitionTarget) -> str:

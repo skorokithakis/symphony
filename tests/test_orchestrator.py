@@ -31,6 +31,7 @@ from symphony_linear.linear import (
 from symphony_linear.linear_tracker import LinearTracker
 from symphony_linear.local_tracker import (
     QUESTION_FORMAT_NOTE,
+    REPLY_FILES_NOTE,
     STATE_DONE,
     STATE_NEEDS_INPUT,
     LocalTracker,
@@ -9202,3 +9203,112 @@ class TestLocalTrackerDirtyWorkspaceRefusal:
             assert after_second is not None
             assert after_second.state == STATE_NEEDS_INPUT
             assert repo_dir.exists()
+
+
+class TestLocalTrackerReplyOutbox:
+    """The built-in tracker's turns name an outbox and collect it on the reply."""
+
+    @pytest.mark.parametrize("pipeline", ["initial", "resume"])
+    def test_the_outbox_note_is_sent_and_the_final_reply_attaches_files(
+        self, tmp_path: Path, pipeline: Literal["initial", "resume"]
+    ) -> None:
+        config = _make_config(tmp_path)
+        tracker = LocalTracker(tmp_path / "local")
+        store = tracker.store
+        ticket = store.create_draft(
+            title="A ticket", description="Work", repo="owner/name"
+        )
+        store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        state_mgr = StateManager(tmp_path / "state.json")
+        state_mgr.load()
+        ws_root = tmp_path / "workspaces"
+        orchestrator = Orchestrator(
+            config=config, state=state_mgr, tracker=tracker, workspace=ws_root
+        )
+        outbox = ws_root / ticket.id / "tmp" / "symphony-outbox"
+
+        def write_outbox_file() -> None:
+            outbox.mkdir(parents=True, exist_ok=True)
+            (outbox / "chart.png").write_bytes(b"\x89PNG\r\n")
+
+        if pipeline == "initial":
+            issue = tracker.get_issue(ticket.id)
+
+            def run_initial(**_kwargs: Any) -> tuple[str, str, None]:
+                write_outbox_file()
+                return (
+                    "ses-1",
+                    "![chart](/tmp/symphony-outbox/chart.png)",
+                    None,
+                )
+
+            with (
+                mock.patch(
+                    "symphony_linear.orchestrator.clone_workspace",
+                    return_value=str(ws_root / ticket.id / "repo"),
+                ),
+                mock.patch("symphony_linear.orchestrator.finalize_workspace"),
+                mock.patch(
+                    "symphony_linear.orchestrator.load_project_config",
+                    return_value=ProjectConfig(),
+                ),
+                mock.patch(
+                    "symphony_linear.orchestrator.run_initial",
+                    side_effect=run_initial,
+                ) as launch,
+            ):
+                orchestrator._new_ticket_pipeline(issue)
+            text = launch.call_args.kwargs["prompt"]
+        else:
+            previous = tracker.post_comment(ticket.id, "previous reply", "final")
+            store.add_human_comment(ticket.id, "please continue")
+            ticket_state = TicketState(
+                ticket_id=ticket.id,
+                ticket_identifier=ticket.id,
+                repo_url="git@github.com:owner/name.git",
+                workspace_path=str(ws_root / ticket.id / "repo"),
+                branch=f"symphony/{ticket.id.lower()}",
+                status=TicketStatus.needs_input,
+                session_id="ses-1",
+                last_seen_comment_id=previous.id,
+            )
+            state_mgr.upsert(ticket_state)
+
+            def run_resume(**_kwargs: Any) -> tuple[str, None]:
+                write_outbox_file()
+                return ("![chart](/tmp/symphony-outbox/chart.png)", None)
+
+            with mock.patch(
+                "symphony_linear.orchestrator.run_resume", side_effect=run_resume
+            ) as launch:
+                orchestrator._resume_pipeline(ticket_state)
+            text = launch.call_args.kwargs["message"]
+
+        assert REPLY_FILES_NOTE.format(outbox="/tmp/symphony-outbox") in text
+        # The question-format note stays the message's last text.
+        assert text.endswith(f"\n\n{QUESTION_FORMAT_NOTE}")
+
+        stored = store.get(ticket.id)
+        assert stored is not None
+        [reply] = [
+            comment
+            for comment in stored.comments
+            if comment.kind == "final" and "chart" in comment.body
+        ]
+        assert [item.original_name for item in reply.files] == ["chart.png"]
+        [record] = reply.files
+        assert f"![chart](/files/{ticket.id}/{record.name})" in reply.body
+        assert store.read_file(ticket.id, record.name) == b"\x89PNG\r\n"
+        assert list(outbox.iterdir()) == []
+
+    def test_linear_gets_no_note_no_collector_and_no_outbox(
+        self, orchestrator: Orchestrator, tmp_path: Path
+    ) -> None:
+        tmp = tmp_path / "workspaces" / "TEAM-1" / "tmp"
+        tmp.mkdir(parents=True)
+
+        text, reply_files = orchestrator._with_reply_files_note("PROMPT", str(tmp))
+
+        assert text == "PROMPT"
+        assert reply_files is None
+        assert not (tmp / "symphony-outbox").exists()

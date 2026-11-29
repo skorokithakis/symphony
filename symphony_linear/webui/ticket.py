@@ -34,6 +34,7 @@ from symphony_linear.local_tracker import (
     STATE_QA,
     REPLY_STATES,
     LocalComment,
+    LocalFile,
     LocalTicket,
 )
 from symphony_linear.state import TicketState
@@ -450,6 +451,31 @@ def _notice_text(plain: str) -> str:
     return notice or "Symphony notice"
 
 
+def _file_chips(
+    ticket_id: str, html: str, files: list[LocalFile]
+) -> tuple[FileChip, ...]:
+    """Return chips for files the rendered comment does not already show.
+
+    A link whose target is a stored file's ``/files/`` URL renders it as a
+    download, so a chip under the same comment would repeat it.  An image
+    target renders inline only when the stored name is an inline image type;
+    the page serves every other type as an attachment, so Markdown image
+    syntax on e.g. an ``.html`` file still leaves the chip as the way to reach
+    it.  The check looks for the exact attribute value in the rendered HTML
+    rather than the URL in the raw body: a URL inside a code fence is
+    displayed, not linked, and must still get its chip.
+    """
+    chips = chips_for(ticket_id, files)
+    visible: list[FileChip] = []
+    for chip in chips:
+        if f'href="{chip.url}"' in html:
+            continue
+        if chip.image and f'src="{chip.url}"' in html:
+            continue
+        visible.append(chip)
+    return tuple(visible)
+
+
 # ---------------------------------------------------------------------------
 # Entry assembly
 # ---------------------------------------------------------------------------
@@ -467,14 +493,15 @@ def _entry_body(
     clock = _clock(created_at)
 
     if kind is None:
+        html = render_markdown(comment.body)
         return Entry(
             kind="user",
             who="You",
             created_at=created_at,
             clock=clock,
-            html=render_markdown(comment.body),
+            html=html,
             markdown=comment.body,
-            files=chips_for(ticket_id, comment.files),
+            files=_file_chips(ticket_id, html, comment.files),
         )
 
     body = strip_footer(comment.body)
@@ -490,12 +517,13 @@ def _entry_body(
 
     if is_agent_kind(kind):
         markdown = body.strip()
+        html = render_markdown_sections(body, f"reply-{comment.id}")
         return Entry(
             kind="agent",
             who="Agent",
             created_at=created_at,
             clock=clock,
-            html=render_markdown_sections(body, f"reply-{comment.id}"),
+            html=html,
             markdown=markdown,
             # No body means there is nothing to read: an empty reply gets no
             # button, exactly as it gets no copy button.
@@ -506,6 +534,7 @@ def _entry_body(
             ),
             meta=_kind_meta(kind),
             model_dot=model_dot_for(_kind_model_id(kind), models or {}),
+            files=_file_chips(ticket_id, html, comment.files),
             anchor=f"reply-{comment.id}",
         )
 

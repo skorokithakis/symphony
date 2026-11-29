@@ -7,6 +7,7 @@ knowing whether it is talking to Linear, GitHub, or another issue tracker.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Mapping, Protocol, runtime_checkable
 
@@ -204,6 +205,26 @@ class TransitionTarget(str, Enum):
 
 
 # ---------------------------------------------------------------------------
+# Agent reply attachments
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReplyFiles:
+    """Where the daemon should collect files the agent attached to a reply.
+
+    ``host_dir`` is the host path of the outbox directory: the daemon reads it
+    itself, so it must never be the sandbox path.  ``link_prefix`` is the text
+    the agent was told to put in front of a file name in a Markdown link, and
+    is what the body rewriting matches.  Only the built-in tracker passes one;
+    the other backends have no place to put a file on a comment.
+    """
+
+    host_dir: str
+    link_prefix: str
+
+
+# ---------------------------------------------------------------------------
 # Tracker protocol
 # ---------------------------------------------------------------------------
 
@@ -243,12 +264,24 @@ class Tracker(Protocol):
         """
         ...
 
-    def post_comment(self, id: str, body: str, kind: str) -> Comment:
+    def post_comment(
+        self,
+        id: str,
+        body: str,
+        kind: str,
+        *,
+        reply_files: ReplyFiles | None = None,
+    ) -> Comment:
         """Post a new comment on issue *id* with the given Markdown *body*.
 
         *kind* is a user-facing label (e.g. ``"update"``, ``"serve"``)
         that is composed into a visible footer appended to the comment.
         Returns the created comment.
+
+        *reply_files* names the outbox to collect the final reply's
+        attachments from.  The orchestrator passes it only when
+        :attr:`reply_files_note` is not ``None``, so backends that do not
+        support reply attachments never receive one.
         """
         ...
 
@@ -331,6 +364,17 @@ class Tracker(Protocol):
         it sends the agent, so a backend whose humans read replies in a
         particular UI can ask for a format that UI understands.  Backends
         without such a requirement return ``None``.
+        """
+        ...
+
+    def reply_files_note(self, outbox_path: str) -> str | None:
+        """Return a note telling the agent where to save reply attachments.
+
+        *outbox_path* is the path the agent should use, already translated
+        for the sandbox.  The orchestrator appends the note to every message
+        and passes a :class:`ReplyFiles` to ``post_comment`` only when it is
+        not ``None``, so a backend that cannot attach files to a comment
+        returns ``None`` and its prompts and comments stay unchanged.
         """
         ...
 

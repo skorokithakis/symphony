@@ -19,12 +19,12 @@ from urllib.parse import urlencode
 import pytest
 
 from symphony_linear.local_tracker import (
+    MAX_UPLOAD_BYTES,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
     LocalTracker,
 )
 from symphony_linear.state import load_state
-from symphony_linear.webui.api import MAX_UPLOAD_BYTES
 from symphony_linear.webui.server import WebUIServer
 from tests.test_webui_server import (
     _basic,

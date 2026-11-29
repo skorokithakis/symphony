@@ -314,6 +314,18 @@ Only the four image types are ever served inline. Every other upload downloads
 as an attachment; an HTML or SVG file served inline from the UI's origin would
 run with your credentials.
 
+The agent can attach files to its own reply. Every turn is told to save them
+in the ticket's `tmp/symphony-outbox/` directory (the sandbox sees it at
+`/tmp/symphony-outbox/`), creating it if it is missing, and to link to each
+with its full path. When the final reply is posted, the daemon copies up to 20
+of those files into the ticket and rewrites the links to `/files/`, so an
+image shows inline and is not repeated as a chip. Only top-level, ordinary
+files of at most 50 MB are taken; a directory, a symbolic link, a hard link or
+a larger file is skipped and the reply gets one line saying why, as does a
+link to a file the agent never wrote. When more than 20 files are waiting, the
+reply says how many were left for the next one. Files left by a failed turn
+stay in the outbox and are picked up by the next final reply.
+
 ## Titles and summaries
 
 With `webui.anthropic_api_key` set, the editor hides the Title field. Start

@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import uuid
@@ -35,6 +36,7 @@ from symphony_linear.presence import TicketPresence
 from symphony_linear.state import StateManager
 from symphony_linear.tracker import (
     AttachmentDownloadError,
+    ReplyFiles,
     TrackerError,
     TrackerNotFoundError,
     TransitionTarget,
@@ -92,6 +94,18 @@ QUESTION_FORMAT_NOTE = (
     'recommended first and marked "(recommended)".'
 )
 
+#: Like the question-format note, this rides in the user message and is re-sent
+#: on every turn: compaction can drop a one-time instruction, and the agent
+#: has no other way to learn that the directory exists.  It names the path the
+#: agent can actually write to (``LocalTracker.reply_files_note`` fills it in),
+#: which is why this is not a plain protocol constant.
+REPLY_FILES_NOTE = (
+    "Save files to attach to this reply in {outbox}, creating the directory if "
+    "it is missing, using simple file names, and refer to each with a Markdown "
+    "link or image whose target is the full path, e.g. "
+    "![chart]({outbox}/chart.png)."
+)
+
 #: ``user_id`` reported for human comments, so the resume prompt names an
 #: author instead of "unknown".
 _HUMAN_USER_ID = "user"
@@ -129,6 +143,20 @@ _MAX_EXTENSION = 16
 #: The original name is display metadata and the link text only; cap it so a
 #: hostile query string cannot bloat the ticket JSON.
 _MAX_ORIGINAL_NAME = 255
+
+#: The upload route's own cap.  It lives here rather than in ``webui/api.py``
+#: because ``local_tracker`` must never import the web layer (the web layer
+#: imports this module), and the agent's reply outbox has to enforce exactly
+#: the same limit as a browser upload: one file, one limit, either path.
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+#: At most this many outbox files are attached to one reply, taken in name
+#: order.  The rest stay in the outbox for the next final reply, so a runaway
+#: turn cannot attach an unbounded number of files to one comment.
+MAX_OUTBOX_FILES = 20
+
+#: How much of an outbox file is read and written at a time.
+_OUTBOX_CHUNK = 64 * 1024
 
 #: Only these four types are ever served inline.  The decision is made from
 #: the stored name's extension, never from the file's bytes.
@@ -273,6 +301,190 @@ def body_with_file_refs(ticket_id: str, body: str, files: list["LocalFile"]) -> 
     if not body.strip():
         return refs
     return f"{body.rstrip()}\n\n{refs}"
+
+
+# ---------------------------------------------------------------------------
+# Agent reply outbox
+# ---------------------------------------------------------------------------
+
+
+class _OutboxTooLarge(Exception):
+    """An outbox file grew past ``MAX_UPLOAD_BYTES`` while it was copied."""
+
+
+@dataclass(frozen=True)
+class _OutboxCopy:
+    """One outbox entry that was copied into the ticket's file store.
+
+    ``source_name`` is the entry's name in the outbox and ``record`` is the
+    stored file.  The device and inode are the identity of the descriptor that
+    was copied; they are compared again before the outbox entry is deleted, so
+    a file a live QA serve swapped in meanwhile is left alone.
+    """
+
+    source_name: str
+    record: "LocalFile"
+    device: int
+    inode: int
+
+
+def _size_limit_text() -> str:
+    return f"larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
+
+
+def _open_outbox(outbox_dir: str) -> int | None:
+    """Open and pin the agent's outbox directory, or return ``None``.
+
+    The directory is agent-writable, so every later operation goes through
+    this one descriptor: ``O_NOFOLLOW`` refuses a symlinked outbox, and
+    ``O_DIRECTORY`` refuses anything that is not a directory.  Pinning it
+    closes the window in which a live process (the QA serve shares the same
+    ``/tmp``) could replace the directory between a check and a use.
+
+    An outbox that is missing, a symlink, or a regular file (``ENOENT``,
+    ``ELOOP`` or ``ENOTDIR``) is an empty outbox: the agent is told to create
+    the directory itself, and a reply must still be posted when it did not or
+    could not.  The reply's references to files then read as missing.
+    """
+    try:
+        return os.open(outbox_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        logger.warning(
+            "Treating outbox %s as empty: it is not a directory",
+            outbox_dir,
+            exc_info=True,
+        )
+        return None
+
+
+def _open_refusal_reason(directory_fd: int, name: str) -> str:
+    """Say why opening one outbox entry failed, without following a symlink."""
+    try:
+        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    except OSError:
+        return "unreadable"
+    return "a symbolic link" if stat.S_ISLNK(info.st_mode) else "unreadable"
+
+
+def _copy_from_descriptor(fd: int, destination: str) -> int:
+    """Copy an already-open outbox descriptor to *destination*, returning bytes.
+
+    The copy reads from the descriptor whose ``fstat`` was just checked, not
+    from the path, so a file swapped in after that check cannot change what is
+    copied.  The limit is enforced again on the bytes actually read: ``fstat``
+    sees a size that the copy would otherwise be allowed to exceed.
+    """
+    written = 0
+    out = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        while True:
+            chunk = os.read(fd, _OUTBOX_CHUNK)
+            if not chunk:
+                return written
+            written += len(chunk)
+            if written > MAX_UPLOAD_BYTES:
+                raise _OutboxTooLarge
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(out, view) :]
+    finally:
+        os.close(out)
+
+
+def _unlink_copied_outbox(outbox_fd: int, collected: list[_OutboxCopy]) -> None:
+    """Delete the outbox entries that were copied, if they are still ours.
+
+    A live process can replace an entry between the copy and this unlink (the
+    QA serve shares the outbox's ``/tmp``), so the name is stat'ed again
+    through the pinned directory and the entry is removed only while its
+    device and inode still match the descriptor that was copied.  Otherwise
+    the new file belongs to someone else and stays.
+    """
+    for item in collected:
+        try:
+            info = os.stat(item.source_name, dir_fd=outbox_fd, follow_symlinks=False)
+        except OSError:
+            continue
+        if (info.st_dev, info.st_ino) != (item.device, item.inode):
+            continue
+        try:
+            os.unlink(item.source_name, dir_fd=outbox_fd)
+        except OSError:
+            logger.warning(
+                "Could not delete outbox entry %s", item.source_name, exc_info=True
+            )
+
+
+def _rewrite_outbox_links(
+    body: str,
+    ticket_id: str,
+    collected: list[_OutboxCopy],
+    link_prefix: str,
+) -> str:
+    """Point each collected file's link at its ``/files/`` URL.
+
+    The match is an exact string on ``](<prefix>/<name>)``, not Markdown
+    parsing: markdown-it gives no inline character offsets, and a path merely
+    mentioned in prose or a code span carries no ``](`` before it.  Link text
+    is deliberately untouched.  Repeated occurrences are rewritten too, since
+    ``str.replace`` replaces every one.
+    """
+    for item in collected:
+        body = body.replace(
+            f"]({link_prefix}/{item.source_name})",
+            f"](/files/{ticket_id}/{item.record.name})",
+        )
+    return body
+
+
+def _with_outbox_notes(
+    body: str,
+    link_prefix: str,
+    skipped: list[tuple[str, str]],
+    left_in_outbox: list[str],
+) -> str:
+    """Append one plain line per refused, absent, or deferred file.
+
+    This runs after the rewrite, so every remaining ``](<prefix>/...)`` names
+    a file that was not collected.  A file that was refused is reported once,
+    with its reason, and its references are not reported again as missing.
+    Files past the per-reply cap are counted in one line and their references
+    are not reported as missing either: they were deferred, not lost.
+    """
+    lines = [f"- {markdown_link_text(name)}: {reason}" for name, reason in skipped]
+    refused = {name for name, _reason in skipped}
+    deferred = set(left_in_outbox)
+    missing: set[str] = set()
+    marker = f"]({link_prefix}/"
+    start = 0
+    while True:
+        index = body.find(marker, start)
+        if index == -1:
+            break
+        end = body.find(")", index + len(marker))
+        if end == -1:
+            break
+        name = body[index + len(marker) : end]
+        if (
+            name
+            and name not in refused
+            and name not in deferred
+            and name not in missing
+        ):
+            missing.add(name)
+            lines.append(f"- {markdown_link_text(name)}: missing attachment")
+        start = end + 1
+    if left_in_outbox:
+        count = len(left_in_outbox)
+        noun = "file" if count == 1 else "files"
+        lines.append(f"- {count} more {noun} left in the outbox for the next reply.")
+    if not lines:
+        return body
+    return f"{body.rstrip()}\n\n**Symphony: attachments not included**\n" + "\n".join(
+        lines
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1365,6 +1577,157 @@ class LocalTicketStore:
             self._tickets[ticket_id] = updated
             return comment.model_copy(deep=True)
 
+    def add_outbox_comment(
+        self,
+        ticket_id: str,
+        body: str,
+        *,
+        kind: str | None,
+        outbox_dir: str,
+        link_prefix: str,
+    ) -> LocalComment:
+        """Append an agent reply, attaching the files left in *outbox_dir*.
+
+        Only the final reply uses this: an error or notice comment has nothing
+        the agent prepared, and a failed turn's files stay in the outbox for
+        the next final reply.  Files are copied out of the outbox before the
+        store lock is taken, so a large reply does not block web threads; only
+        the comment's persist and registration hold it.  If the persist fails
+        the copies are deleted and the outbox is left untouched.  After a
+        successful persist, each copied entry is deleted only while it is
+        still the file that was copied.
+        """
+        directory = self._contained_ticket_dir(ticket_id, create=True)
+        outbox_fd = _open_outbox(outbox_dir)
+        collected: list[_OutboxCopy] = []
+        try:
+            skipped: list[tuple[str, str]] = []
+            left_in_outbox: list[str] = []
+            if outbox_fd is not None:
+                collected, skipped, left_in_outbox = self._copy_outbox(
+                    outbox_fd, directory
+                )
+            text = _rewrite_outbox_links(body, ticket_id, collected, link_prefix)
+            text = _with_outbox_notes(text, link_prefix, skipped, left_in_outbox)
+            if kind is not None:
+                text = f"{text}{_BOT_FOOTER.format(kind=kind)}"
+            comment = LocalComment(
+                id=f"c-{uuid.uuid4().hex}",
+                body=text,
+                kind=kind,
+                created_at=_iso_now(),
+                files=[item.record for item in collected],
+            )
+            try:
+                with self._lock:
+                    ticket = self._require(ticket_id)
+                    updated = ticket.model_copy(
+                        update={
+                            "comments": [*ticket.comments, comment],
+                            "updated_at": comment.created_at,
+                        }
+                    )
+                    self._persist(updated)
+                    self._tickets[ticket_id] = updated
+            except Exception:
+                # The files were copied but will never be referenced: delete
+                # them rather than leave orphaned bytes in the ticket dir.  The
+                # outbox is untouched, so a retry or the next final reply can
+                # copy them again.
+                for item in collected:
+                    self._unlink_quietly(directory / item.record.name)
+                raise
+            if outbox_fd is not None:
+                _unlink_copied_outbox(outbox_fd, collected)
+            return comment.model_copy(deep=True)
+        finally:
+            if outbox_fd is not None:
+                os.close(outbox_fd)
+
+    def _copy_outbox(
+        self, outbox_fd: int, directory: Path
+    ) -> tuple[list[_OutboxCopy], list[tuple[str, str]], list[str]]:
+        """Copy the acceptable entries from a pinned outbox into *directory*.
+
+        The outbox is agent-written input that the daemon reads on the host.
+        Every entry is opened relative to the pinned directory descriptor with
+        ``O_NOFOLLOW`` and judged from its own descriptor (``fstat``), never
+        from a second path lookup: a symbolic link or hard link to a file
+        outside the sandbox would otherwise let a turn post the contents of
+        ``config.yaml`` as a comment, and the non-blocking flag stops a FIFO
+        from hanging the posting worker.  Refused entries come back with a
+        human-readable reason, and entries past ``MAX_OUTBOX_FILES`` come back
+        as names for the "left in the outbox" line.
+        """
+        collected: list[_OutboxCopy] = []
+        skipped: list[tuple[str, str]] = []
+        try:
+            names = sorted(os.listdir(outbox_fd))
+        except OSError:
+            logger.warning("Cannot list the outbox", exc_info=True)
+            return collected, skipped, []
+
+        for index, name in enumerate(names):
+            if len(collected) >= MAX_OUTBOX_FILES:
+                return collected, skipped, names[index:]
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError:
+                # A lone surrogate from an undecodable file name would make the
+                # ticket JSON unwritable; it cannot be shown or linked anyway.
+                logger.warning("Skipping an outbox entry with an invalid file name")
+                continue
+            try:
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=outbox_fd,
+                )
+            except OSError:
+                skipped.append((name, _open_refusal_reason(outbox_fd, name)))
+                continue
+            try:
+                info = os.fstat(fd)
+                if stat.S_ISDIR(info.st_mode):
+                    skipped.append((name, "a directory"))
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    skipped.append((name, "not a regular file"))
+                    continue
+                if info.st_nlink != 1:
+                    skipped.append((name, "a hard link"))
+                    continue
+                if info.st_size > MAX_UPLOAD_BYTES:
+                    skipped.append((name, _size_limit_text()))
+                    continue
+                stored_name = self._unique_stored_name(directory, name)
+                destination = os.path.join(directory, stored_name)
+                try:
+                    written = _copy_from_descriptor(fd, destination)
+                except _OutboxTooLarge:
+                    self._unlink_quietly(Path(destination))
+                    skipped.append((name, _size_limit_text()))
+                    continue
+                except OSError:
+                    self._unlink_quietly(Path(destination))
+                    skipped.append((name, "could not be copied"))
+                    continue
+                collected.append(
+                    _OutboxCopy(
+                        source_name=name,
+                        record=LocalFile(
+                            name=stored_name,
+                            original_name=clean_original_name(name),
+                            size=written,
+                        ),
+                        device=info.st_dev,
+                        inode=info.st_ino,
+                    )
+                )
+            finally:
+                os.close(fd)
+        return collected, skipped, []
+
     def edit_comment(
         self, comment_id: str, body: str, *, kind: str | None
     ) -> LocalComment:
@@ -1821,10 +2184,26 @@ class LocalTracker:
         )
         return []
 
-    def post_comment(self, id: str, body: str, kind: str) -> Comment:
-        comment = self.store.add_comment(
-            id, body + _BOT_FOOTER.format(kind=kind), kind=kind
-        )
+    def post_comment(
+        self,
+        id: str,
+        body: str,
+        kind: str,
+        *,
+        reply_files: ReplyFiles | None = None,
+    ) -> Comment:
+        if reply_files is None:
+            comment = self.store.add_comment(
+                id, body + _BOT_FOOTER.format(kind=kind), kind=kind
+            )
+        else:
+            comment = self.store.add_outbox_comment(
+                id,
+                body,
+                kind=kind,
+                outbox_dir=reply_files.host_dir,
+                link_prefix=reply_files.link_prefix,
+            )
         # Only agent replies get a summary: an error, a workspace notice or a
         # QA notice has nothing to summarise for the human, and the home page
         # only looks at agent-kind comments anyway.  The hook is passed the
@@ -1933,6 +2312,9 @@ class LocalTracker:
     @property
     def question_format_note(self) -> str | None:
         return QUESTION_FORMAT_NOTE
+
+    def reply_files_note(self, outbox_path: str) -> str | None:
+        return REPLY_FILES_NOTE.format(outbox=outbox_path)
 
     def transition_name_for(self, target: TransitionTarget) -> str:
         state = _STATE_FOR_TARGET.get(target)

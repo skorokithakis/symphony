@@ -68,11 +68,6 @@ _NO_STORE = (("Cache-Control", "no-store"),)
 #: cap.  A note longer than this is a mistake, not a draft.
 _MAX_DRAFT_CHARS = 200_000
 
-#: The upload route's own cap.  The server refuses a declared length above
-#: this with 413 before reading a single body byte; the route streams the rest
-#: to disk, so the default 1 MiB buffered limit stays untouched.
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-
 #: How much of a streaming upload is held in memory at a time.
 _UPLOAD_CHUNK = 64 * 1024
 

@@ -30,6 +30,7 @@ from symphony_linear.project_config import (
 from symphony_linear.sandbox import is_sandboxed
 from symphony_linear.state import SessionRecord, StateManager, TicketState, TicketStatus
 from symphony_linear.tracker import (
+    ReplyFiles,
     Tracker,
     TrackerError,
     TrackerNotFoundError,
@@ -100,6 +101,12 @@ _STOPPED_TURN_LINE = "\n\nI also stopped the running agent turn."
 # rewritten to name this path, so it is only valid while a sandbox is in play.
 _SANDBOX_ATTACHMENTS_MOUNT = "/tmp/symphony-attachments"
 
+#: Name of the agent's reply-attachment outbox inside the ticket's ``tmp/``
+#: directory, and the path it presents inside the sandbox (which binds that
+#: tmp dir at ``/tmp``).
+_OUTBOX_DIR_NAME = "symphony-outbox"
+_SANDBOX_OUTBOX_MOUNT = "/tmp/symphony-outbox"
+
 # Delays between retries of a transient-prone pipeline tracker call.  Three
 # attempts total: the first immediately, then one after each delay.
 _TRANSIENT_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0)
@@ -128,6 +135,14 @@ def _attachment_mount(host_attachments_dir: str) -> str:
     if is_sandboxed():
         return _SANDBOX_ATTACHMENTS_MOUNT
     return host_attachments_dir
+
+
+def _reply_files_path(host_outbox_dir: str) -> str:
+    """Return the outbox path a prompt must name, for the same reason as
+    :func:`_attachment_mount`: only the sandbox path exists inside bwrap."""
+    if is_sandboxed():
+        return _SANDBOX_OUTBOX_MOUNT
+    return host_outbox_dir
 
 
 def _build_metadata_comment(workspace_path: str) -> str:
@@ -2217,6 +2232,30 @@ class Orchestrator:
             return text
         return f"{text}\n\n{note}"
 
+    def _with_reply_files_note(
+        self, text: str, tmp_path: str
+    ) -> tuple[str, ReplyFiles | None]:
+        """Append the tracker's reply-attachment note and build its collector.
+
+        Returns the message and the :class:`ReplyFiles` to pass to
+        ``post_comment``, or ``None`` when the tracker has no reply attachments
+        (Linear and GitHub).  Deciding both here is what guarantees the
+        orchestrator never hands those backends a collector, so their prompt
+        and their comment stay byte-identical.  The daemon never creates the
+        outbox: the agent is told to create it, so a stale path being a regular
+        file or symlink cannot fail the turn.  The note goes before the
+        question-format note, which stays the message's last text.
+        """
+        host_outbox_dir = os.path.join(tmp_path, _OUTBOX_DIR_NAME)
+        link_prefix = _reply_files_path(host_outbox_dir)
+        note = self._tracker.reply_files_note(link_prefix)
+        if note is None:
+            return text, None
+        return (
+            f"{text}\n\n{note}",
+            ReplyFiles(host_dir=host_outbox_dir, link_prefix=link_prefix),
+        )
+
     def _new_ticket_pipeline(
         self,
         issue: Issue,
@@ -2445,9 +2484,10 @@ class Orchestrator:
         if extra_context:
             prompt += f"\n\n---\n\n{extra_context}"
 
-        prompt = self._with_question_format_note(
-            _with_secrets_note(prompt, secrets_file)
+        prompt, reply_files = self._with_reply_files_note(
+            _with_secrets_note(prompt, secrets_file), tmp_path
         )
+        prompt = self._with_question_format_note(prompt)
 
         if self._is_cancelled(tid):
             return
@@ -2589,7 +2629,7 @@ class Orchestrator:
 
         # --- Post final message ---
         last_comment = self._post_final_message(
-            tid, final_message, _context_tokens, model
+            tid, final_message, _context_tokens, model, reply_files=reply_files
         )
         if last_comment is None:
             return  # state saved as failed inside _post_final_message
@@ -2805,9 +2845,10 @@ class Orchestrator:
                 self._state.upsert(ticket_state)
                 self._state.save()
 
-        rewritten_message = self._with_question_format_note(
-            _with_secrets_note(rewritten_message, secrets_file)
+        rewritten_message, reply_files = self._with_reply_files_note(
+            _with_secrets_note(rewritten_message, secrets_file), tmp_path
         )
+        rewritten_message = self._with_question_format_note(rewritten_message)
 
         if self._is_cancelled(tid):
             return
@@ -2932,7 +2973,7 @@ class Orchestrator:
             return
 
         last_comment = self._post_final_message(
-            tid, final_message, _context_tokens, model
+            tid, final_message, _context_tokens, model, reply_files=reply_files
         )
         if last_comment is None:
             return
@@ -3142,6 +3183,8 @@ class Orchestrator:
         final_message: str,
         context_tokens: int | None = None,
         model: str | None = None,
+        *,
+        reply_files: ReplyFiles | None = None,
     ) -> Comment | None:
         if self._is_cancelled(tid):
             return None
@@ -3154,11 +3197,20 @@ class Orchestrator:
             # Middle dot (U+00B7) separator, the same one the footer already
             # uses — keeps is_bot_comment detection working.
             kind += f" · model: {model}"
+        post = (
+            (lambda: self._tracker.post_comment(tid, body, kind))
+            if reply_files is None
+            else (
+                lambda: self._tracker.post_comment(
+                    tid, body, kind, reply_files=reply_files
+                )
+            )
+        )
         try:
             return self._retry_transient(
                 tid,
                 "posting the final reply",
-                lambda: self._tracker.post_comment(tid, body, kind),
+                post,
             )
         except Exception:
             if self._is_cancelled(tid):

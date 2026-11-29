@@ -32,6 +32,7 @@ from __future__ import annotations
 import re
 
 from symphony_linear.config import AppConfig
+from symphony_linear.local_tracker import MAX_UPLOAD_BYTES
 from symphony_linear.webui.agent_api import (
     api_models,
     api_repo_add,
@@ -49,7 +50,6 @@ from symphony_linear.webui.agent_api import (
     guide,
 )
 from symphony_linear.webui.api import (
-    MAX_UPLOAD_BYTES,
     api_archive,
     api_create_draft,
     api_delete_file,

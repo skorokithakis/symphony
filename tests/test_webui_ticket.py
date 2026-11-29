@@ -23,6 +23,8 @@ from symphony_linear.local_tracker import (
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
     STATE_QA,
+    LocalComment,
+    LocalFile,
     LocalTicket,
     LocalTicketStore,
     LocalTracker,
@@ -32,7 +34,7 @@ from symphony_linear.state import StateManager, TicketStatus, load_state
 from symphony_linear.tracker import TransitionTarget
 from symphony_linear.turn_activity import TurnActivity
 from symphony_linear.webui.server import WebUIServer
-from symphony_linear.webui.ticket import _kind_meta
+from symphony_linear.webui.ticket import _kind_meta, entry_for
 from tests.test_webui_server import (
     _config,
     _origin,
@@ -1141,3 +1143,68 @@ def test_a_reopened_ticket_accepts_a_reply_once_the_daemon_reaches_needs_input(
     assert stored is not None
     assert stored.state == STATE_NEEDS_INPUT
     assert [comment.body for comment in stored.comments] == ["please continue"]
+
+
+class TestAgentReplyFiles:
+    """An agent reply's attachments render inline or as a chip, never both."""
+
+    def test_a_linked_image_is_not_repeated_as_a_chip(self) -> None:
+        record = LocalFile(name="abc123-chart.png", original_name="chart.png", size=9)
+        comment = LocalComment(
+            id="c-1",
+            body=("![chart](/files/SYM-1/abc123-chart.png)\n\n*Symphony · final*"),
+            kind="final",
+            files=[record],
+        )
+
+        entry = entry_for(comment, ticket_id="SYM-1")
+
+        assert entry.kind == "agent"
+        assert entry.files == ()
+
+    def test_an_unmentioned_file_still_gets_a_chip(self) -> None:
+        record = LocalFile(name="abc123-notes.zip", original_name="notes.zip", size=9)
+        comment = LocalComment(
+            id="c-1",
+            body="See the archive.\n\n*Symphony · final*",
+            kind="final",
+            files=[record],
+        )
+
+        entry = entry_for(comment, ticket_id="SYM-1")
+
+        assert [chip.name for chip in entry.files] == ["notes.zip"]
+        assert [chip.url for chip in entry.files] == ["/files/SYM-1/abc123-notes.zip"]
+
+    def test_a_url_only_inside_a_code_fence_still_gets_a_chip(self) -> None:
+        record = LocalFile(name="abc123-chart.png", original_name="chart.png", size=9)
+        comment = LocalComment(
+            id="c-1",
+            body=(
+                "Example:\n\n```\n![chart](/files/SYM-1/abc123-chart.png)\n```"
+                "\n\n*Symphony · final*"
+            ),
+            kind="final",
+            files=[record],
+        )
+
+        entry = entry_for(comment, ticket_id="SYM-1")
+
+        assert [chip.name for chip in entry.files] == ["chart.png"]
+
+    def test_an_image_syntax_link_to_a_download_only_file_keeps_its_chip(
+        self,
+    ) -> None:
+        record = LocalFile(name="abc123-page.html", original_name="page.html", size=9)
+        comment = LocalComment(
+            id="c-1",
+            body=("![page](/files/SYM-1/abc123-page.html)\n\n*Symphony · final*"),
+            kind="final",
+            files=[record],
+        )
+
+        entry = entry_for(comment, ticket_id="SYM-1")
+
+        # The page serves .html as an attachment, so the image tag does not
+        # render it inline; the chip is the only way to reach the file.
+        assert [chip.name for chip in entry.files] == ["page.html"]

@@ -971,6 +971,50 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   inline HTML or SVG from this origin would run with the user's Basic
   credentials. The client's file name is display metadata only; the stored
   name is random-prefixed and sanitised by `stored_file_name`.
+- **The agent's reply outbox is read by the daemon on the host, and the open
+  flags are the security boundary.** On the web UI backend only, every turn is
+  told to save files for its final reply in `<ticket_dir>/tmp/symphony-outbox`
+  (the sandbox sees it at `/tmp/symphony-outbox`) through
+  `LocalTracker.reply_files_note`; the path rides in the user message,
+  re-sent every turn, and the question-format note stays last.
+  `Orchestrator._with_reply_files_note` returns the `ReplyFiles` only when
+  that note is not `None`, and `_post_final_message` passes it only then, so
+  Linear and GitHub prompts and comments stay byte-identical.  The daemon
+  never creates the outbox: the note tells the agent to create the directory
+  if it is missing, so an agent-made regular file or symlink at that path
+  cannot fail a turn.  The store pins the outbox directory with one
+  `os.open(..., O_RDONLY|O_DIRECTORY|O_NOFOLLOW)` descriptor and does every
+  later operation through it: `os.listdir(fd)` and `os.open(name, ...,
+  dir_fd=fd)`.  Pinning, rather than a path check followed by a path use,
+  matters because the QA serve shares the outbox's `/tmp` and can race the
+  daemon; the ticket dir and `tmp/` themselves are not agent-writable, so only
+  the outbox component needs it.  A missing outbox, and one that is not a
+  directory (`ENOENT`, `ENOTDIR` or `ELOOP` from that open), is treated as
+  empty.  Each top-level entry is opened with
+  `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` relative to
+  the pinned descriptor and judged with `fstat`: only `S_ISREG` with
+  `st_nlink == 1` and `size <= MAX_UPLOAD_BYTES` (50 MB, moved to
+  `local_tracker.py` so it must not import the web layer) are accepted.  A
+  symbolic link or hard link to `config.yaml` would otherwise post live tokens
+  as a comment, and `O_NONBLOCK` is what stops a FIFO hanging the posting
+  worker.  At most 20 files per reply, sorted by name; one line says how many
+  were left in the outbox, and a reference to a deferred file is not also
+  reported as missing.  Accepted files are copied into `files/<ticket>/` under
+  a `stored_file_name` *before* the store lock is taken, so a large reply does
+  not block web threads; only the comment's persist and registration hold the
+  lock.  If the persist fails, the copies are deleted and the outbox is left
+  untouched; after a successful persist each outbox entry is `os.stat`'ed
+  again through the pinned descriptor and unlinked only while its
+  `st_dev`/`st_ino` still match the descriptor that was copied, so a file a
+  live process swapped in meanwhile survives.  A crash between the persist and
+  the unlinks can attach a file twice later, which is accepted.  Links are
+  rewritten by exact text match on `](<prefix>/<name>)` to
+  `](/files/<ticket>/<stored-name>)`, never by Markdown parsing, and each
+  skipped file and each distinct unresolved name gets one plain line appended
+  (link text is left as written).  Only `_post_final_message` collects: error,
+  notice and QA comments never do, and a failed or stopped turn's files wait in
+  the outbox for the next final reply.  Do not loosen the pinned descriptor,
+  the open flags or the nlink check.
 - **The bot footer still marks a bot comment, and uploads cannot forge it.**
   `LocalTracker.post_comment` appends the same `\n\n*Symphony · <kind>*`
   footer as the Linear and GitHub adapters, so `is_bot_comment` and the

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +33,7 @@ from symphony_linear.local_tracker import (
 from symphony_linear.presence import ACTIVE_WINDOW_SECONDS, TicketPresence
 from symphony_linear.tracker import (
     AttachmentDownloadError,
+    ReplyFiles,
     TrackerError,
     TrackerNotFoundError,
     TransitionTarget,
@@ -1413,6 +1415,274 @@ class TestUploadedFiles:
         assert "\u2029" not in text
         assert "\u0085" not in text
         assert "*Symphony · " not in text
+
+
+# ---------------------------------------------------------------------------
+# Agent reply outbox
+# ---------------------------------------------------------------------------
+
+
+class TestReplyOutbox:
+    """Files the agent leaves in its outbox are attached to the final reply."""
+
+    def test_an_image_is_attached_and_its_link_rewritten(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        outbox = tmp_path / "outbox"
+        outbox.mkdir()
+        (outbox / "chart.png").write_bytes(b"\x89PNG\r\n")
+
+        comment = tracker.post_comment(
+            ticket.id,
+            "Here: ![chart](/tmp/symphony-outbox/chart.png)",
+            "final",
+            reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored_ticket = tracker.store.get(ticket.id)
+        assert stored_ticket is not None
+        stored_comment = stored_ticket.comments[-1]
+        assert comment.id == stored_comment.id
+        assert [item.original_name for item in stored_comment.files] == ["chart.png"]
+        [record] = stored_comment.files
+        assert stored_comment.body == (
+            f"Here: ![chart](/files/{ticket.id}/{record.name})\n\n*Symphony · final*"
+        )
+        # The stored bytes are served under the rewritten URL.
+        assert tracker.store.read_file(ticket.id, record.name) == b"\x89PNG\r\n"
+        # The accepted file was removed, so a later reply cannot attach it again.
+        assert list(outbox.iterdir()) == []
+
+    def test_symlinks_hard_links_directories_and_fifos_are_refused(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        secret = tmp_path / "secret.txt"
+        secret.write_text("live tokens")
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        outbox = tmp_path / "outbox"
+        outbox.mkdir()
+        os.symlink(secret, outbox / "link.png")
+        os.link(secret, outbox / "hard.png")
+        (outbox / "sub").mkdir()
+        os.mkfifo(outbox / "pipe.png")
+
+        comment = tracker.post_comment(
+            ticket.id,
+            "![link](/tmp/symphony-outbox/link.png)",
+            "final",
+            reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored_ticket = tracker.store.get(ticket.id)
+        assert stored_ticket is not None
+        stored_comment = stored_ticket.comments[-1]
+        assert comment.id == stored_comment.id
+        assert stored_comment.files == []
+        assert "secret.txt" not in stored_comment.body
+        assert "live tokens" not in stored_comment.body
+        for line in (
+            "link.png: a symbolic link",
+            "hard.png: a hard link",
+            "sub: a directory",
+            "pipe.png: not a regular file",
+        ):
+            assert line in stored_comment.body
+        # A refused file is reported once, not again as missing.
+        assert "link.png: missing attachment" not in stored_comment.body
+        # Refused entries stay in the outbox; nothing reads them later either.
+        assert (outbox / "link.png").is_symlink()
+        assert (outbox / "hard.png").exists()
+
+    def test_an_oversized_file_is_refused(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        outbox = tmp_path / "outbox"
+        outbox.mkdir()
+        (outbox / "big.bin").write_bytes(b"a" * (2 * 1024 * 1024))
+
+        with patch("symphony_linear.local_tracker.MAX_UPLOAD_BYTES", 1024 * 1024):
+            tracker.post_comment(
+                ticket.id,
+                "reply",
+                "final",
+                reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+            )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.comments[-1].files == []
+        assert "big.bin: larger than 1 MB" in stored.comments[-1].body
+        assert (outbox / "big.bin").exists()
+
+    def test_an_unwritten_reference_is_reported_missing(
+        self, tracker: LocalTracker
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+
+        comment = tracker.post_comment(
+            ticket.id,
+            "![gone](/tmp/symphony-outbox/gone.png) and again "
+            "![gone](/tmp/symphony-outbox/gone.png)",
+            "final",
+            reply_files=ReplyFiles("/does/not/exist", "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.comments[-1].files == []
+        assert stored.comments[-1].body.count("gone.png: missing attachment") == 1
+        assert comment.id == stored.comments[-1].id
+
+    def test_a_symlinked_outbox_directory_is_empty(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        secrets_dir = tmp_path / "secrets"
+        secrets_dir.mkdir()
+        (secrets_dir / "chart.png").write_bytes(b"\x89PNG\r\n")
+        outbox = tmp_path / "outbox"
+        os.symlink(secrets_dir, outbox)
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+
+        tracker.post_comment(
+            ticket.id,
+            "![chart](/tmp/symphony-outbox/chart.png)",
+            "final",
+            reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.comments[-1].files == []
+        assert "chart.png: missing attachment" in stored.comments[-1].body
+
+    def test_an_outbox_that_is_a_regular_file_is_empty(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        outbox = tmp_path / "outbox"
+        outbox.write_text("not a directory")
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+
+        tracker.post_comment(
+            ticket.id,
+            "![chart](/tmp/symphony-outbox/chart.png)",
+            "final",
+            reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.comments[-1].files == []
+        assert "chart.png: missing attachment" in stored.comments[-1].body
+        assert outbox.read_text() == "not a directory"
+
+    def test_a_replaced_outbox_entry_is_not_deleted(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        outbox = tmp_path / "outbox"
+        outbox.mkdir()
+        (outbox / "chart.png").write_bytes(b"old")
+
+        original_persist = tracker.store._persist
+        replacement = tmp_path / "replacement"
+
+        def replace_during_persist(stored: LocalTicket) -> None:
+            replacement.write_bytes(b"new")
+            os.replace(replacement, outbox / "chart.png")
+            original_persist(stored)
+
+        with patch.object(
+            tracker.store, "_persist", side_effect=replace_during_persist
+        ):
+            tracker.post_comment(
+                ticket.id,
+                "![chart](/tmp/symphony-outbox/chart.png)",
+                "final",
+                reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+            )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        [record] = stored.comments[-1].files
+        assert tracker.store.read_file(ticket.id, record.name) == b"old"
+        # The replacement appeared after the copy and belongs to someone else.
+        assert (outbox / "chart.png").read_bytes() == b"new"
+
+    def test_a_failed_persist_leaves_the_outbox_untouched(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        outbox = tmp_path / "outbox"
+        outbox.mkdir()
+        (outbox / "chart.png").write_bytes(b"\x89PNG\r\n")
+        directory = tracker.store.files_root / ticket.id
+
+        with (
+            patch.object(tracker.store, "_persist", side_effect=RuntimeError("boom")),
+            pytest.raises(RuntimeError),
+        ):
+            tracker.post_comment(
+                ticket.id,
+                "reply",
+                "final",
+                reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+            )
+
+        assert (outbox / "chart.png").exists()
+        assert list(directory.iterdir()) == []
+
+    def test_at_most_twenty_files_are_attached(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        outbox = tmp_path / "outbox"
+        outbox.mkdir()
+        for index in range(22):
+            (outbox / f"{index:02d}.txt").write_text("x")
+
+        comment = tracker.post_comment(
+            ticket.id,
+            "reply and [the last](/tmp/symphony-outbox/21.txt)",
+            "final",
+            reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        body = stored.comments[-1].body
+        assert len(stored.comments[-1].files) == 20
+        assert [item.original_name for item in stored.comments[-1].files] == [
+            f"{index:02d}.txt" for index in range(20)
+        ]
+        assert comment.id == stored.comments[-1].id
+        assert "2 more files left in the outbox for the next reply." in body
+        # A deferred file was not lost, so it is not also called missing.
+        assert "21.txt: missing attachment" not in body
+        # The two over the limit wait for the next reply.
+        assert sorted(path.name for path in outbox.iterdir()) == ["20.txt", "21.txt"]
+
+    def test_without_a_collector_the_tracker_behaves_as_before(
+        self, tracker: LocalTracker
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+
+        comment = tracker.post_comment(ticket.id, "hello", "final")
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.comments[-1].files == []
+        assert comment.body == "hello\n\n*Symphony · final*"
 
 
 # ---------------------------------------------------------------------------
