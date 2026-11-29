@@ -177,7 +177,7 @@ sandbox:
   # config.yaml becomes readable inside the sandbox. The daemon warns at
   # startup when that happens but does not stop you, because there are
   # legitimate reasons to want it.
-  # CAUTION: a shared absolute directory is used by up to 5 concurrent
+  # CAUTION: a shared absolute directory is used by up to 10 concurrent
   # ticket workers — not every tool tolerates that.
   # dir_map:
   #   ~/.config/npm: npm

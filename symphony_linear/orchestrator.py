@@ -285,7 +285,12 @@ class Orchestrator:
         # the on_output nor the on_step callback.
         self._turn_activity = turn_activity
 
-        self._executor = ThreadPoolExecutor(max_workers=5)
+        # The number of turns that run at the same time.  It was five until
+        # the owner asked for ten; neither value was measured.  README.md,
+        # docs/how-it-works.md and the sandbox.dir_map caution (in
+        # docs/configuration.md and config.yaml.example) name this number,
+        # so change them together.
+        self._executor = ThreadPoolExecutor(max_workers=10)
 
         # Subprocess tracking + cancellation flags (guarded by _subprocess_lock).
         self._subprocesses: dict[str, subprocess.Popen[bytes]] = {}

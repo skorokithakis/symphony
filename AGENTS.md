@@ -105,7 +105,7 @@ that workflow's `paths` filter.
 
 The flow worth knowing: `orchestrator._tick()` is called every
 `poll_interval_seconds`. It fans out work via `_schedule_task()` onto a
-5-worker `ThreadPoolExecutor`, with per-ticket serialization (a ticket only
+10-worker `ThreadPoolExecutor`, with per-ticket serialization (a ticket only
 gets one task in flight at a time). Subprocesses are tracked in
 `_subprocesses` so they can be killed when a ticket is cleaned up (daemon
 shutting down, or the ticket is no longer triggered — see `_is_still_triggered`).
@@ -201,7 +201,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the hide block so an explicit mapping punches through a broad hide:
   relative sources live under the per-ticket `mounts/` dir (deleted with the
   ticket), absolute sources are shared host dirs that survive cleanup and are
-  writable by up to 5 concurrent workers. Resolution, containment, and
+  writable by up to 10 concurrent workers. Resolution, containment, and
   `mkdir -p` of both sides happen in `workspace.ensure_dir_map` (bwrap cannot
   create mount points under the read-only root bind); `run_in_sandbox` only
   emits argv from the resolved pairs. `git clone` runs

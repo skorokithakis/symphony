@@ -218,7 +218,7 @@ sandbox:
   # shared host directories that survive ticket cleanup.  Both sides are
   # created on the host.  Binds apply after hide_paths, so an explicit
   # mapping can punch through a broad hide.
-  # CAUTION: a shared absolute directory is writable by up to 5 concurrent
+  # CAUTION: a shared absolute directory is writable by up to 10 concurrent
   # ticket workers — not every tool tolerates that.
   # dir_map:
   #   ~/.config/npm: npm

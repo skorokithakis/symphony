@@ -23,7 +23,7 @@ Tickets you've already replied to enter the **resume pipeline** instead:
 the daemon picks up the new human comments, resumes the configured agent's
 session, and posts the result.
 
-Up to five turns run in parallel across different tickets, with per-ticket
+Up to ten turns run in parallel across different tickets, with per-ticket
 serialisation so a single ticket never has two turns in flight. The agent
 and you only ever communicate through tracker comments; the daemon has no
 other channel.

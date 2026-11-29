@@ -32,7 +32,7 @@ For a quick tour with more screenshots, see
   ticket's own checkout and to your tool caches, and the rest of the machine
   is read-only. Your SSH keys, the usual cloud credential directories,
   Symphony's own config and every other ticket are hidden.
-- **Parallel work.** Up to five turns run at once, each in its own clone of
+- **Parallel work.** Up to ten turns run at once, each in its own clone of
   the repository and, by default, on its own branch.
 - **Your agent and your models.** Use OpenCode, OMP or pi. Give your models
   short names in the config and pick one per ticket from a dropdown.
