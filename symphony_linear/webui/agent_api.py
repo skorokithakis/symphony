@@ -513,6 +513,12 @@ def api_ticket_create(request: Request) -> Response:
     description = description or ""
     repo = (repo or "").strip()
     title = (title or "").strip()
+    if not editor.title_editable(request):
+        # A client cannot tell whether automatic titles are on, so it always
+        # sends one.  The editor has no title field in that mode and Start
+        # writes the title from the description, so the stored title stays
+        # empty and schedule_generation is free to fill it.
+        title = ""
 
     if not description.strip():
         return error_response(
@@ -588,7 +594,10 @@ def api_ticket_edit(request: Request) -> Response:
         return model_error
 
     changes: dict[str, str | None] = {}
-    if title is not None:
+    # With automatic titles on, the editor has no title field and keeps the
+    # stored title on Save.  A client cannot tell that, so it always sends
+    # one; ignore the key rather than overwrite the generated title.
+    if title is not None and editor.title_editable(request):
         changes["title"] = title
     if description is not None:
         if not description.strip():

@@ -282,8 +282,10 @@ Create a ticket. It is a Draft unless `start` is `true`.
 }
 ```
 
-`description` is required. `title` is optional (Symphony writes one from the
-description when automatic titles are configured; otherwise Start requires it).
+`description` is required. Always send `title`. When automatic titles are
+configured, Symphony ignores it and writes one from the description when the
+ticket starts. Otherwise Start requires it. You do not need to know which case
+applies.
 `model` is a configured alias; omit it for the agent's default. `repo` is a
 clone URL or an `owner/name` shorthand. `start` follows the editor's Start
 rules: description, repository and (when automatic titles are off) title are
@@ -352,7 +354,9 @@ detail object shown under "The ticket object".
 
 Edit a Draft. Any of `title`, `description`, `repo` and `model` may be sent;
 omitted fields keep their value. `null` clears a field, and `"model": null`
-returns to the agent's default. Editing a started ticket answers `409`.
+returns to the agent's default. When automatic titles are configured, `title`
+is ignored and the stored title is kept. Editing a started ticket answers
+`409`.
 
 ```bash
 curl -s -X PATCH "$BASE/api/v1/tickets/SYM-7" \
@@ -528,9 +532,9 @@ curl -s "$BASE/api/v1/models" -H "Authorization: Bearer $SYMPHONY_TOKEN"
 
 ## How to manage work
 
-1. **Create and start a ticket.** Send `title` unless you know the server has
-   automatic title generation (`webui.anthropic_api_key` set); without it,
-   Start rejects a ticket that has no title.
+1. **Create and start a ticket.** Always send a short `title`. When the server
+   has automatic title generation, it ignores your title and writes its own.
+   Without it, Start rejects a ticket that has no title.
 
    ```bash
    curl -s -X POST "$BASE/api/v1/tickets" \

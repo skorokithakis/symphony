@@ -338,6 +338,10 @@ stays.
 Without the key, the editor shows the Title field and Start refuses an empty
 one.
 
+The `/api/v1` agent API follows the same rule. With the key set, it ignores a
+`title` sent on create or edit, so a client can always send one without
+knowing whether automatic titles are on.
+
 The same key also turns on one-line summaries of agent replies. When the
 daemon posts a reply, a background request asks for a single line saying what
 the agent did and what it needs from you next, and that line appears under the

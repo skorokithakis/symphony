@@ -53,6 +53,7 @@ def _config(
     *,
     api_token: str | None = _TOKEN,
     models: dict[str, str] | None = None,
+    anthropic_api_key: str | None = None,
 ) -> AppConfig:
     block: dict[str, object] = {
         "port": 8080,
@@ -60,6 +61,8 @@ def _config(
     }
     if api_token is not None:
         block["api_token"] = api_token
+    if anthropic_api_key is not None:
+        block["anthropic_api_key"] = anthropic_api_key
     return AppConfig.model_validate({"webui": block, "models": models or {}})
 
 
@@ -69,6 +72,7 @@ def _server(
     *,
     api_token: str | None = _TOKEN,
     models: dict[str, str] | None = None,
+    anthropic_api_key: str | None = None,
 ) -> Iterator[tuple[int, LocalTracker, StateManager, Mock]]:
     tracker = LocalTracker(tmp_path)
     state = load_state(tmp_path)
@@ -76,7 +80,11 @@ def _server(
     server = WebUIServer(
         store=tracker.store,
         state=state,
-        config=_config(api_token=api_token, models=models),
+        config=_config(
+            api_token=api_token,
+            models=models,
+            anthropic_api_key=anthropic_api_key,
+        ),
         on_wake=wake,
         port=0,
     )
@@ -447,6 +455,66 @@ class TestTicketsWrite:
             ("acme/widgets", "acme/widgets")
         ]
         wake.assert_called_once()
+
+    def test_create_ignores_a_title_when_automatic_titles_are_on(
+        self, tmp_path: Path
+    ) -> None:
+        # A caller cannot tell that the editor has no title field, so it always
+        # sends one; the stored title must stay empty for the automatic title.
+        with _server(tmp_path, anthropic_api_key="test-key") as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            status, payload, _headers = _call(
+                port,
+                "POST",
+                "/api/v1/tickets",
+                {
+                    "description": "Do the thing.",
+                    "repo": "acme/widgets",
+                    "title": "A title",
+                },
+            )
+            stored = tracker.store.get(payload["id"])
+
+        assert status == 201
+        assert stored is not None
+        assert stored.title == ""
+
+    def test_patch_ignores_the_title_when_automatic_titles_are_on(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path, anthropic_api_key="test-key") as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            ticket = tracker.store.create_draft(
+                title="A title",
+                description="Do the thing.",
+                repo="acme/widgets",
+            )
+            renamed = _call(
+                port,
+                "PATCH",
+                f"/api/v1/tickets/{ticket.id}",
+                {"title": "Renamed"},
+            )
+            cleared = _call(
+                port,
+                "PATCH",
+                f"/api/v1/tickets/{ticket.id}",
+                {"title": None},
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert renamed[0] == 200
+        assert cleared[0] == 200
+        assert stored is not None
+        assert stored.title == "A title"
 
     def test_start_is_offered_only_when_the_draft_would_start(
         self, tmp_path: Path

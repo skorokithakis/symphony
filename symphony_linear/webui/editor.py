@@ -196,7 +196,7 @@ def _recent_repo_options(
     )
 
 
-def _title_editable(request: Request) -> bool:
+def title_editable(request: Request) -> bool:
     """True when the editor must ask for a title (no automatic-title key)."""
     webui = request.app.config.webui
     if webui is None:  # WebUIServer cannot be built without the block.
@@ -255,7 +255,7 @@ def _page(
         # A stored alias the configuration no longer defines reads as Default.
         model=model if model is not None and model in aliases else "",
         models=aliases,
-        has_title_field=_title_editable(request),
+        has_title_field=title_editable(request),
         save_action=save_action,
         start_action=start_action,
         discard_action=discard_action,
@@ -359,7 +359,7 @@ def editor_values(
     stored title is preserved rather than wiped: a later automatic title or a
     configuration change must not be undone by pressing Save.
     """
-    if _title_editable(request):
+    if title_editable(request):
         title = _field(form, "title").strip()
     else:
         title = ticket.title if ticket is not None else ""
@@ -392,7 +392,7 @@ def validation_errors(
     request: Request, title: str, description: str, repo: str
 ) -> dict[str, str]:
     errors: dict[str, str] = {}
-    if _title_editable(request) and not title.strip():
+    if title_editable(request) and not title.strip():
         errors["title"] = "Write a title."
     if not description.strip():
         errors["description"] = "Describe the task."
