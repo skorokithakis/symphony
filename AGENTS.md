@@ -87,9 +87,21 @@ symphony_linear/
   webhook.py        Optional webhook receiver; wakes poll loop on Linear updates. Absent config means polling only.
   logging.py        stderr logging setup
 docs/               End-user reference, one file per topic; docs/images/ holds the screenshots
-misc/screenshots.py Regenerates the four web UI screenshots in docs/images/ from fake tickets
+site/               Public project page: plain HTML and CSS, no build step, linking the fonts,
+                    icon and docs/images by symbolic link
+misc/screenshots.py Regenerates the ten web UI screenshots in docs/images/ from fake tickets:
+                    editor-desktop, steps-desktop and four phone demo frames join the four shots
+                    of the ticket list and a ticket
 tests/              pytest, mostly unit with mocks; integration tests marked `integration` (shell out to `bwrap`/`git` — they never call the real `opencode`, `omp`, or `pi` binary or any LLM)
 ```
+
+`site/` is the public project page at https://symphony.stavros.io. It is plain
+HTML and CSS with no build step, and it reaches the stylesheet fonts, the web
+UI icon and the documentation screenshots through symbolic links, which
+`upload-pages-artifact` dereferences when it builds the artifact.
+`.github/workflows/pages.yml` deploys it on a push to `master` that touches
+`site/` or one of those linked paths, so a new linked source must be added to
+that workflow's `paths` filter.
 
 The flow worth knowing: `orchestrator._tick()` is called every
 `poll_interval_seconds`. It fans out work via `_schedule_task()` onto a

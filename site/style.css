@@ -1,0 +1,876 @@
+/* Symphony project page
+   Hand-written, no build step and no external request. The colour tokens and
+   the two fonts are copied from symphony_linear/webui/static/symphony.css
+   (sections 1 to 3); the application stylesheet itself is not linked, because
+   it carries every component of the web UI and this page needs none of them.
+   The theme follows the system. */
+
+/* ---------- Fonts ---------- */
+
+/* Local files only: the page must make no request to another origin. */
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("fonts/atkinson-hyperlegible-next.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Mono";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("fonts/atkinson-hyperlegible-mono.woff2") format("woff2");
+}
+
+/* ---------- Tokens ---------- */
+
+:root {
+  /* Colour, light, from the web UI. */
+  --paper: #f3f3f9;
+  --surface: #fcfcfe;
+  --sunken: #e6e6f1;
+  --rule: #d6d6e4;
+  --rule-2: #b5b5c9;
+  --ink: #17172b;
+  --ink-2: #42425a;
+  --ink-3: #5b5b74;
+  --accent: #ff9838;
+  --on-accent: #1f1305;
+  --link: #4d38c7;
+  --focus: #4d38c7;
+  --shadow-1: 0 1px 2px rgb(23 23 43 / 0.07);
+  --shadow-2: 0 10px 30px -10px rgb(23 23 43 / 0.22), 0 2px 6px rgb(23 23 43 / 0.06);
+  color-scheme: light;
+
+  /* The phone frame and the push banner sit on a screenshot that is always
+     dark, in either page theme, so these are fixed rather than themed. */
+  --bezel: #0d0d18;
+  --screen: #0a0a15;
+  --push-bg: #262638;
+  --push-ink: #dfdfee;
+  --push-ink-2: #ababc2;
+
+  /* Type, from the web UI's scale, with two display sizes added. */
+  --font-text: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --t-xs: 12px;
+  --t-sm: 14px;
+  --t-md: 16px;
+  --t-h2: clamp(1.625rem, 2.6vw, 2.125rem);
+  --t-h1: clamp(2.125rem, 4vw, 3.25rem);
+  --lh-tight: 1.15;
+  --lh-text: 1.6;
+
+  /* Space, from the web UI. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+
+  /* Radius and motion, from the web UI. */
+  --r1: 6px;
+  --r2: 10px;
+  --r3: 16px;
+  --r-round: 999px;
+  --dur: 0.14s;
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+
+  --wrap: 1140px;
+  --gutter: 24px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #121222;
+    --surface: #1b1b30;
+    --sunken: #0a0a15;
+    --rule: #28283e;
+    --rule-2: #42425e;
+    --ink: #dfdfee;
+    --ink-2: #ababc2;
+    --ink-3: #8c8ca5;
+    --link: #b5a6ff;
+    --focus: #b5a6ff;
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-2: 0 12px 32px -10px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.3);
+    /* A black frame on the dark ground would lose its silhouette, so the
+       bezel lifts slightly above the page instead of sitting below it. */
+    --bezel: #1c1c2c;
+    color-scheme: dark;
+  }
+}
+
+/* ---------- Base ---------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 var(--t-md) / var(--lh-text) var(--font-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+figure,
+ol,
+ul {
+  margin: 0;
+}
+
+ol,
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+img {
+  max-width: 100%;
+}
+
+a {
+  color: var(--link);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.wrap {
+  width: 100%;
+  max-width: calc(var(--wrap) + 2 * var(--gutter));
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+
+h1,
+h2 {
+  font-weight: 600;
+  line-height: var(--lh-tight);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: var(--t-h1);
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+}
+
+h2 {
+  font-size: var(--t-h2);
+}
+
+/* ---------- Header ---------- */
+
+.site-header {
+  padding-top: var(--s2);
+}
+
+.head-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  min-height: 64px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.brand-icon {
+  display: block;
+  flex: none;
+  border-radius: 7px;
+}
+
+.brand-word {
+  font: 600 17px/1 var(--font-mono);
+  letter-spacing: -0.01em;
+}
+
+.site-nav,
+.foot-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--s5);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.site-nav a,
+.foot-nav a {
+  color: var(--ink-2);
+  text-decoration: none;
+}
+
+.site-nav a:hover,
+.foot-nav a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+/* ---------- Hero ---------- */
+
+.hero {
+  padding-top: var(--s5);
+  padding-bottom: var(--s7);
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s7);
+}
+
+.hero-copy {
+  max-width: 40rem;
+}
+
+.lede {
+  margin-top: var(--s5);
+  max-width: 34rem;
+  font-size: clamp(1.0625rem, 1.4vw, 1.1875rem);
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.cmd {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: var(--s5);
+  padding: 12px 18px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r2);
+  background: var(--sunken);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+/* The browser's default `code` rule names a generic monospace font, which
+   would otherwise replace the parent's Atkinson Hyperlegible Mono. */
+.cmd code {
+  font-family: inherit;
+}
+
+.note {
+  margin-top: var(--s3);
+  max-width: 34rem;
+  font-size: var(--t-sm);
+  line-height: 1.55;
+  color: var(--ink-3);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-top: var(--s5);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--rule-2);
+  border-radius: var(--r2);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-1);
+  font: 500 15px/1 var(--font-text);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+    transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+
+.btn:hover {
+  border-color: var(--ink-3);
+  background: var(--paper);
+}
+
+.btn:active {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+
+.btn-primary {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.btn-primary:hover {
+  border-color: var(--ink-2);
+  background: var(--ink-2);
+}
+
+/* The phone. The screenshots are all 780 x 1688, so the screen keeps that
+   ratio and the four frames stack absolutely inside it. */
+
+.hero-phone {
+  display: flex;
+  justify-content: center;
+}
+
+.phone-wrap {
+  width: min(100%, 320px);
+}
+
+.phone {
+  width: 100%;
+  padding: 10px;
+  border-radius: 46px;
+  background: var(--bezel);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.1),
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    0 32px 64px -28px rgb(0 0 0 / 0.55),
+    0 12px 24px -12px rgb(0 0 0 / 0.35);
+}
+
+/* The loop is longer than five seconds, so WCAG 2.2.2 asks for a way to stop
+   it. A real checkbox keeps it keyboard reachable and works with no script:
+   :has() lets the frames and the banner read its state. The control stays
+   small and muted so it does not compete with the phone. */
+.motion {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  color: var(--ink-3);
+}
+
+.motion-toggle {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ink-3);
+  cursor: pointer;
+}
+
+.motion-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.motion-label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  font: 400 var(--t-xs) / 1.4 var(--font-mono);
+  cursor: pointer;
+}
+
+.phone-wrap:has(.motion-toggle:checked) .frame,
+.phone-wrap:has(.motion-toggle:checked) .push {
+  animation-play-state: paused;
+}
+
+.screen {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 780 / 1688;
+  border-radius: 37px;
+  background: var(--screen);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+
+.frame {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+}
+
+/* A 9 s loop: three working frames for 1.5 s each, then the reply for 4.5 s.
+   steps(1, end) makes every change a hard cut, so the phone reads as one page
+   updating rather than a slideshow. */
+.frame-1 {
+  animation: frame-1 9s steps(1, end) infinite;
+}
+
+.frame-2 {
+  animation: frame-2 9s steps(1, end) infinite;
+}
+
+.frame-3 {
+  animation: frame-3 9s steps(1, end) infinite;
+}
+
+.frame-4 {
+  animation: frame-4 9s steps(1, end) infinite;
+}
+
+@keyframes frame-1 {
+  0% {
+    opacity: 1;
+  }
+  16.667%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes frame-2 {
+  0% {
+    opacity: 0;
+  }
+  16.667%,
+  33.333% {
+    opacity: 1;
+  }
+  33.334%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes frame-3 {
+  0%,
+  33.333% {
+    opacity: 0;
+  }
+  33.334%,
+  50% {
+    opacity: 1;
+  }
+  50.001%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes frame-4 {
+  0%,
+  50% {
+    opacity: 0;
+  }
+  50.001%,
+  100% {
+    opacity: 1;
+  }
+}
+
+/* The push banner, drawn rather than part of the screenshot. It slides down
+   once frame 4 is up (50%), stays 2.5 s, and leaves before the loop restarts.
+   The text is the real push payload for this demo ticket. */
+.push {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: var(--r3);
+  background: var(--push-bg);
+  color: var(--push-ink);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.45);
+  transform: translateY(calc(-100% - 16px));
+  animation: push 9s var(--ease) infinite;
+}
+
+.push-icon {
+  display: block;
+  flex: none;
+  border-radius: 8px;
+}
+
+.push-text {
+  min-width: 0;
+}
+
+.push-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.push-body {
+  color: var(--push-ink-2);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+@keyframes push {
+  0%,
+  50% {
+    transform: translateY(calc(-100% - 16px));
+  }
+  53.5%,
+  81.5% {
+    transform: translateY(0);
+  }
+  85%,
+  100% {
+    transform: translateY(calc(-100% - 16px));
+  }
+}
+
+/* ---------- Screenshots ---------- */
+
+.section {
+  padding-block: var(--s8);
+}
+
+.shot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.shot-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--r3);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+.shot-caption {
+  padding-left: var(--s1);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+}
+
+/* ---------- How it works ---------- */
+
+.section h2 {
+  margin-bottom: var(--s7);
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s7);
+}
+
+.step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s5);
+  align-items: center;
+}
+
+.step-text {
+  max-width: 22rem;
+}
+
+.step-n {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-bottom: var(--s3);
+  border: 1px solid var(--rule-2);
+  border-radius: var(--r-round);
+  color: var(--ink-2);
+  font: 600 13px/1 var(--font-mono);
+}
+
+.step h3 {
+  margin-bottom: var(--s2);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.step-text > p:last-child {
+  color: var(--ink-2);
+  font-size: 15.5px;
+}
+
+/* ---------- Features ---------- */
+
+.features {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s6);
+}
+
+.feature {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--rule);
+}
+
+.feature h3 {
+  margin-bottom: var(--s2);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.feature p {
+  color: var(--ink-2);
+  font-size: 15.5px;
+}
+
+/* ---------- On the phone ---------- */
+
+.band {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s6);
+  align-items: center;
+}
+
+.band-text {
+  max-width: 30rem;
+}
+
+.band-text h2 {
+  margin-bottom: var(--s4);
+}
+
+.band-text p {
+  color: var(--ink-2);
+}
+
+.phone-shots {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--s4);
+}
+
+.phone-shot {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 264px;
+  height: auto;
+  border: 1px solid var(--rule-2);
+  border-radius: 20px;
+  background: var(--sunken);
+  box-shadow: var(--shadow-2);
+}
+
+/* ---------- Other trackers ---------- */
+
+.trackers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s5);
+}
+
+.trackers-text p {
+  max-width: 60ch;
+  color: var(--ink-2);
+}
+
+.trackers h2 {
+  margin-bottom: var(--s4);
+}
+
+.trackers .actions {
+  margin-top: 0;
+}
+
+/* ---------- Closing call ---------- */
+
+.cta {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--s7) var(--s5);
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  text-align: center;
+}
+
+.cta h2 {
+  margin-bottom: 0;
+}
+
+.cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3) var(--s4);
+  margin-top: var(--s5);
+}
+
+.cta .cmd,
+.cta .actions {
+  margin-top: 0;
+}
+
+.cta .actions {
+  justify-content: center;
+}
+
+/* ---------- Footer ---------- */
+
+.site-footer {
+  margin-top: var(--s8);
+  padding-block: var(--s5) var(--s7);
+  border-top: 1px solid var(--rule);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+}
+
+.foot-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+}
+
+/* ---------- Narrow phones ---------- */
+/* At 360 px the browser's chrome leaves about 320 px of content. The brand
+   and the two header links only fit on one line at the smaller sizes. */
+@media (max-width: 480px) {
+  :root {
+    --gutter: 20px;
+  }
+
+  .brand-word {
+    font-size: 16px;
+  }
+
+  .site-nav,
+  .foot-nav {
+    gap: var(--s4);
+    font-size: 14.5px;
+  }
+}
+
+/* ---------- Wider layouts ---------- */
+
+@media (min-width: 800px) {
+  :root {
+    --gutter: 40px;
+  }
+
+  .hero {
+    padding-top: var(--s6);
+    padding-bottom: var(--s8);
+  }
+
+  .hero-grid {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: var(--s8);
+    align-items: center;
+  }
+
+  .hero-phone {
+    justify-content: flex-end;
+  }
+
+  .step {
+    grid-template-columns: 300px minmax(0, 1fr);
+    gap: var(--s7);
+  }
+
+  .features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s6) var(--s7);
+  }
+
+  .band {
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+    gap: var(--s7);
+  }
+
+  .trackers {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s7);
+    align-items: center;
+  }
+
+  .trackers-actions {
+    flex-wrap: nowrap;
+  }
+
+  .phone-shots {
+    gap: var(--s5);
+  }
+
+  .cta {
+    padding: var(--s7);
+  }
+}
+
+/* ---------- Reduced motion ---------- */
+
+/* No animation at all: the reply frame is the only one on screen, and the
+   banner never appears (its content is repeated in the alt text). */
+@media (prefers-reduced-motion: reduce) {
+  .frame {
+    animation: none;
+    opacity: 0;
+  }
+
+  .frame-4 {
+    opacity: 1;
+  }
+
+  .push {
+    display: none;
+  }
+
+  .motion {
+    display: none;
+  }
+
+  .btn {
+    transition: none;
+  }
+}

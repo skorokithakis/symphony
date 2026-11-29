@@ -9,20 +9,32 @@
 # [tool.uv.sources]
 # symphony-linear = { path = "..", editable = true }
 # ///
-"""Capture the README screenshots of the built-in web UI with fake data.
+"""Capture the project's web UI screenshots with fake data.
 
 The script builds a throwaway workspace in a temporary directory, seeds it
 with tickets, comments, repositories and daemon state, and serves it with the
 real :class:`WebUIServer`.  It never builds an Orchestrator: a fake In Progress
 ticket must not be able to start a clone or an agent turn.  The store is seeded
 through the normal tracker methods, so bot comments get their real footer.
+The live steps are seeded into a :class:`TurnActivity` directly, which is the
+same in-memory record the orchestrator writes while a turn runs.
+
+Ten PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
+ticket (desktop and phone), the ticket editor, a page showing a running turn's
+steps, and four phone frames of one ticket updating live.  Everything else is
+deleted with the temporary workspace.
+
+The four phone frames are a flipbook: the demo ticket's page is rendered at
+the same viewport in every frame, with the step list growing from frame to
+frame and the last frame showing the finished reply.  That is why the demo
+ticket is seeded only after the other captures (so it never reaches the list
+or the ticket shots), why its Details panel is collapsed (the whole page,
+static parts included, has to fit one phone screen), and why the steps are
+recorded into one TurnActivity between captures.
 
 The capture needs Google Chrome installed because it launches Playwright with
 ``channel="chrome"``, which is deliberate: Playwright then never downloads a
 browser.
-
-The images land in ``docs/images/``.  Only the four PNGs are written to the
-repository; everything else is deleted with the temporary workspace.
 
 Run it from the repository root:
 
@@ -33,6 +45,8 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,6 +58,7 @@ from symphony_linear.config import AppConfig
 from symphony_linear.linear import Comment
 from symphony_linear.local_tracker import (
     STATE_DONE,
+    STATE_DRAFT,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
     STATE_QA,
@@ -51,6 +66,7 @@ from symphony_linear.local_tracker import (
     LocalTracker,
 )
 from symphony_linear.state import StateManager, TicketState, TicketStatus
+from symphony_linear.turn_activity import AgentStep, TurnActivity
 from symphony_linear.webpush import WebPushStore
 from symphony_linear.webui.server import WebUIServer
 
@@ -213,6 +229,43 @@ _SUMMARY_ROUNDING = (
 _SUMMARY_WEBP = (
     "Converted 212 images and updated the templates. Asks if the old JPEG "
     "files can be deleted."
+)
+
+#: The live-demo ticket behind the phone flipbook and the steps shot.  It is
+#: seeded only after the other captures, so its short thread never reaches the
+#: list or the ticket screenshots.  The description and the reply are kept
+#: short on purpose: the whole page (header, title, ticket text, steps or
+#: reply, composer) has to fit one 390x844 screen, or the flipbook's static
+#: parts would move between frames.  There is deliberately no workspace
+#: notice: it costs a thread gap and a line, and the suggested demo content
+#: does not have one.
+_DEMO_TITLE = "Add a health check endpoint"
+#: The identifier the demo ticket must get.  The project page's hero banner
+#: names it in text (the phone frames themselves hide it behind the collapsed
+#: Details panel), so a seed change that shifts the counter must fail loudly
+#: here instead of shipping a banner that names a ticket the frames do not show.
+_DEMO_TICKET_ID = "SYM-19"
+_DEMO_DESCRIPTION = "Add `/healthz` to the API."
+_DEMO_REPLY = """\
+Added `GET /healthz` and a test. It answers 503 when the database is \
+unreachable.
+
+> [!QUESTION] Should the endpoint also check Redis?
+> - Database only. (recommended)
+> - Yes, check Redis too."""
+
+#: The running turn's steps.  Slices of this list are recorded between phone
+#: captures: after the page's tool-run collapse, the first two show two lines,
+#: the first four show four (the edit survives on its own), and all six show
+#: five (the edit is followed by the test run, so it drops).  That is what
+#: makes the list visibly grow from frame to frame.
+_DEMO_STEPS: tuple[AgentStep, ...] = (
+    AgentStep(kind="text", text="Looking at how the routes are registered."),
+    AgentStep(kind="tool", text="shop_api/routes.py", tool="read"),
+    AgentStep(kind="text", text="Adding the endpoint and a test."),
+    AgentStep(kind="tool", text="shop_api/health.py", tool="edit"),
+    AgentStep(kind="tool", text="pytest tests/test_health.py", tool="bash"),
+    AgentStep(kind="text", text="The health check passes against a stubbed database."),
 )
 
 
@@ -458,6 +511,34 @@ after the fix.""",
     )
 
 
+def _seed_demo(tracker: LocalTracker) -> str:
+    """Create the live demo ticket and return its id.
+
+    Called after the other captures, so the demo thread is not in the list or
+    the ticket screenshots.  The reply is posted later, between captures, so
+    the flipbook's last frame shows it as the ticket's newest, unread entry.
+    """
+    ticket = tracker.store.create_started_draft(
+        title=_DEMO_TITLE,
+        description=_DEMO_DESCRIPTION,
+        repo=_SHOP_API,
+    )
+    if ticket.id != _DEMO_TICKET_ID:
+        raise RuntimeError(
+            f"The demo ticket is {ticket.id}, but the project page names "
+            f"{_DEMO_TICKET_ID} in its hero banner"
+        )
+    return ticket.id
+
+
+def _record_steps(
+    activity: TurnActivity, ticket_id: str, steps: tuple[AgentStep, ...]
+) -> None:
+    """Append *steps* to the ticket's running turn, as the adapter would."""
+    for step in steps:
+        activity.record_step(ticket_id, step)
+
+
 # ---------------------------------------------------------------------------
 # Timestamps
 # ---------------------------------------------------------------------------
@@ -498,7 +579,7 @@ def _apply_timelines(workspace: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _config() -> AppConfig:
+def _config(*, automatic_titles: bool = True) -> AppConfig:
     """The fake installation's configuration.
 
     The two API keys are dummy values that only switch UI features on: the
@@ -506,23 +587,32 @@ def _config() -> AppConfig:
     (Anthropic).  Neither is contacted while a page renders.  The summaries the
     home page shows are seeded as if a previous reply had already been
     summarised.
+
+    ``automatic_titles`` is off for the editor capture alone: with the key
+    set, the editor knows titles are written from the ticket text and replaces
+    the title field with a note, which would leave a filled-in draft without a
+    visible title.
     """
-    return AppConfig.model_validate(
-        {
-            "webui": {
-                "port": 8765,
-                "host": "127.0.0.1",
-                "password": _PASSWORD,
-                "soniox_api_key": "demo-soniox-key",
-                "anthropic_api_key": "demo-anthropic-key",
-            },
-            "models": _MODELS,
-        }
-    )
+    webui: dict[str, object] = {
+        "port": 8765,
+        "host": "127.0.0.1",
+        "password": _PASSWORD,
+        "soniox_api_key": "demo-soniox-key",
+    }
+    if automatic_titles:
+        webui["anthropic_api_key"] = "demo-anthropic-key"
+    return AppConfig.model_validate({"webui": webui, "models": _MODELS})
 
 
-def _build_server(workspace: Path) -> WebUIServer:
-    store = LocalTicketStore(workspace / "tickets")
+def _build_server(
+    workspace: Path,
+    *,
+    store: LocalTicketStore | None = None,
+    config: AppConfig | None = None,
+    turn_activity: TurnActivity | None = None,
+    demo_ticket_id: str | None = None,
+) -> WebUIServer:
+    store = store if store is not None else LocalTicketStore(workspace / "tickets")
     ticket = store.get(_TICKET_ID)
     if ticket is None:
         raise RuntimeError(f"The fake store is missing {_TICKET_ID}")
@@ -542,14 +632,32 @@ def _build_server(workspace: Path) -> WebUIServer:
             status=TicketStatus.needs_input,
         )
     )
+    if demo_ticket_id is not None:
+        demo = store.get(demo_ticket_id)
+        if demo is None:
+            raise RuntimeError(f"The fake store is missing {demo_ticket_id}")
+        demo_last = demo.comments[-1].id if demo.comments else None
+        state.upsert(
+            TicketState(
+                ticket_id=demo_ticket_id,
+                ticket_identifier=demo_ticket_id,
+                repo_url=_SHOP_API,
+                workspace_path=f"/srv/symphony/{demo_ticket_id}/repo",
+                branch=f"symphony/{demo_ticket_id.lower()}",
+                session_id="ses_01j9y8n2p4r6s8t0u2v4",
+                last_seen_comment_id=demo_last,
+                status=TicketStatus.working,
+            )
+        )
     state.save()
 
     return WebUIServer(
         store=store,
         state=state,
-        config=_config(),
+        config=config if config is not None else _config(),
         on_wake=lambda: None,
         port=0,
+        turn_activity=turn_activity,
         webpush=WebPushStore(workspace),
     )
 
@@ -617,7 +725,19 @@ def _capture(
     height: int,
     color_scheme: Literal["light", "dark"],
     align_human: bool | None = None,
+    collapse_details: bool = False,
+    steps_expected: int | None = None,
 ) -> None:
+    """Capture one page.
+
+    ``collapse_details`` closes the ticket header's Details disclosure before
+    the shot.  The phone flipbook needs the whole page, static parts included,
+    to fit one screen, and the open panel is the largest thing that can go.
+
+    ``steps_expected`` waits until the page's first poll has drawn at least
+    that many running-turn steps.  The steps exist only in the poll response,
+    so a capture that raced it would show an empty block.
+    """
     context = browser.new_context(
         viewport={"width": width, "height": height},
         device_scale_factor=2,
@@ -628,11 +748,32 @@ def _capture(
         page = context.new_page()
         page.goto(url, wait_until="load")
         _settle(page)
+        if collapse_details:
+            page.evaluate("document.querySelector('.tmeta').open = false")
+            page.wait_for_timeout(50)
+        if steps_expected is not None:
+            page.wait_for_function(
+                "count => document.querySelectorAll('#steps-list li').length >= count",
+                arg=steps_expected,
+            )
         if align_human is not None:
             _scroll_ticket(page, align_human=align_human)
         page.screenshot(path=str(path), type="png", animations="disabled")
     finally:
         context.close()
+
+
+@contextmanager
+def _serving(server: WebUIServer) -> Iterator[str]:
+    """Run *server* for the duration of the block and yield its base URL."""
+    server.start()
+    try:
+        port = server.bound_port
+        if port is None:
+            raise RuntimeError("The web UI server did not bind a port")
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.stop()
 
 
 def main() -> None:
@@ -643,24 +784,28 @@ def main() -> None:
         _seed(workspace)
         _apply_timelines(workspace)
 
-        server = _build_server(workspace)
-        server.start()
-        try:
-            port = server.bound_port
-            if port is None:
-                raise RuntimeError("The web UI server did not bind a port")
-            base = f"http://127.0.0.1:{port}"
-            ticket_url = f"{base}/tickets/{_TICKET_ID}"
+        # One store instance is shared by every server and by the demo
+        # seeding, so a change between captures is visible to the running page
+        # without a reload.  The demo ticket is still seeded late: a store is
+        # loaded once, so anything written before a server starts is in it,
+        # and the other captures must not see the demo ticket in the list.
+        tracker = LocalTracker(workspace)
+        store = tracker.store
+        draft_id = next(
+            ticket.id for ticket in store.list_tickets() if ticket.state == STATE_DRAFT
+        )
 
-            with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(
-                    channel="chrome",
-                    # Chrome cannot start its own sandbox inside bwrap.  The
-                    # flag is only for this throwaway capture process, never
-                    # for the daemon's own sandboxing.
-                    args=["--no-sandbox"],
-                )
-                try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                channel="chrome",
+                # Chrome cannot start its own sandbox inside bwrap.  The
+                # flag is only for this throwaway capture process, never
+                # for the daemon's own sandboxing.
+                args=["--no-sandbox"],
+            )
+            try:
+                with _serving(_build_server(workspace, store=store)) as base:
+                    ticket_url = f"{base}/tickets/{_TICKET_ID}"
                     _capture(
                         browser,
                         base + "/",
@@ -698,10 +843,115 @@ def main() -> None:
                         color_scheme="dark",
                         align_human=False,
                     )
-                finally:
-                    browser.close()
-        finally:
-            server.stop()
+
+                # The editor capture alone runs without automatic titles, so
+                # the filled-in draft shows its title as an editable field.
+                with _serving(
+                    _build_server(
+                        workspace,
+                        store=store,
+                        config=_config(automatic_titles=False),
+                    )
+                ) as editor_base:
+                    _capture(
+                        browser,
+                        f"{editor_base}/tickets/{draft_id}/edit",
+                        _IMAGES / "editor-desktop.png",
+                        width=1280,
+                        height=800,
+                        color_scheme="light",
+                    )
+
+                demo_tracker = LocalTracker(workspace)
+                demo_id = _seed_demo(demo_tracker)
+                activity = TurnActivity()
+                with _serving(
+                    _build_server(
+                        workspace,
+                        store=demo_tracker.store,
+                        turn_activity=activity,
+                        demo_ticket_id=demo_id,
+                    )
+                ) as demo_base:
+                    demo_url = f"{demo_base}/tickets/{demo_id}"
+                    # The step list has to grow between frames.  Record a slice,
+                    # capture, then record the next slice; the page's own poll
+                    # renders the whole turn each time, as a live page would.
+                    _record_steps(activity, demo_id, _DEMO_STEPS[:2])
+                    activity.record_output(demo_id)
+                    _capture(
+                        browser,
+                        demo_url,
+                        _IMAGES / "demo-phone-1.png",
+                        width=390,
+                        height=844,
+                        color_scheme="dark",
+                        align_human=False,
+                        collapse_details=True,
+                        steps_expected=2,
+                    )
+                    _record_steps(activity, demo_id, _DEMO_STEPS[2:4])
+                    activity.record_output(demo_id)
+                    _capture(
+                        browser,
+                        demo_url,
+                        _IMAGES / "demo-phone-2.png",
+                        width=390,
+                        height=844,
+                        color_scheme="dark",
+                        align_human=False,
+                        collapse_details=True,
+                        steps_expected=4,
+                    )
+                    _record_steps(activity, demo_id, _DEMO_STEPS[4:])
+                    activity.record_output(demo_id)
+                    _capture(
+                        browser,
+                        demo_url,
+                        _IMAGES / "demo-phone-3.png",
+                        width=390,
+                        height=844,
+                        color_scheme="dark",
+                        align_human=False,
+                        collapse_details=True,
+                        steps_expected=5,
+                    )
+                    activity.record_output(demo_id)
+                    _capture(
+                        browser,
+                        demo_url,
+                        _IMAGES / "steps-desktop.png",
+                        width=1280,
+                        height=800,
+                        color_scheme="light",
+                        align_human=False,
+                        steps_expected=5,
+                    )
+
+                    # The turn ends: the ticket reaches Needs Input and the
+                    # agent's reply is the newest, unread entry.  The activity
+                    # is cleared the way the orchestrator clears it when a task
+                    # ends, so the finished page shows no stale steps.
+                    demo_tracker.store.set_state(demo_id, STATE_NEEDS_INPUT)
+                    _agent_reply(
+                        demo_tracker,
+                        demo_id,
+                        _DEMO_REPLY,
+                        kind="context: 12,684 tokens",
+                    )
+                    activity.clear(demo_id)
+                    _capture(
+                        browser,
+                        demo_url,
+                        _IMAGES / "demo-phone-4.png",
+                        width=390,
+                        height=844,
+                        color_scheme="dark",
+                        align_human=False,
+                        collapse_details=True,
+                    )
+            finally:
+                browser.close()
 
 
 if __name__ == "__main__":

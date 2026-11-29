@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Symphony: run your coding agent on tickets, in a sandbox</title>
+  <meta name="description" content="A self-hosted web UI that runs OpenCode, OMP or pi on tickets, in a sandbox, on your own machine.">
+  <link rel="icon" href="icon.png" type="image/png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Symphony: run your coding agent on tickets, in a sandbox">
+  <meta property="og:description" content="A self-hosted web UI that runs OpenCode, OMP or pi on tickets, in a sandbox, on your own machine.">
+  <meta property="og:url" content="https://symphony.stavros.io/">
+  <meta property="og:image" content="https://symphony.stavros.io/images/home-desktop.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Symphony: run your coding agent on tickets, in a sandbox">
+  <meta name="twitter:description" content="A self-hosted web UI that runs OpenCode, OMP or pi on tickets, in a sandbox, on your own machine.">
+  <meta name="twitter:image" content="https://symphony.stavros.io/images/home-desktop.png">
+
+  <link rel="preload" href="fonts/atkinson-hyperlegible-next.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/atkinson-hyperlegible-mono.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap head-inner">
+      <a class="brand" href="./">
+        <img class="brand-icon" src="icon.png" alt="" width="32" height="32">
+        <span class="brand-word">symphony</span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="https://github.com/skorokithakis/symphony#documentation">Documentation</a>
+        <a href="https://github.com/skorokithakis/symphony">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <h1>Run your coding agent on tickets, in a sandbox, on your own machine.</h1>
+          <p class="lede">Write a ticket, press Start, and walk away. Symphony clones the repository, runs OpenCode, OMP or pi on it in a sandbox, and posts the reply on the ticket. Answer when you have a moment, from your desk or your phone.</p>
+          <p class="cmd"><code>uvx symphony-linear</code></p>
+          <p class="note">Needs Linux, git, bubblewrap and one coding agent that is already logged in. The first run prints the address and a password.</p>
+          <p class="actions">
+            <a class="btn btn-primary" href="https://github.com/skorokithakis/symphony#setup">Get started</a>
+            <a class="btn" href="https://github.com/skorokithakis/symphony">View on GitHub</a>
+          </p>
+        </div>
+
+        <div class="hero-phone">
+          <div class="phone-wrap">
+            <div class="phone">
+              <div class="screen">
+                <img class="frame frame-1" src="images/demo-phone-1.png" alt="" aria-hidden="true" width="780" height="1688" decoding="async">
+                <img class="frame frame-2" src="images/demo-phone-2.png" alt="" aria-hidden="true" width="780" height="1688" decoding="async">
+                <img class="frame frame-3" src="images/demo-phone-3.png" alt="" aria-hidden="true" width="780" height="1688" decoding="async">
+                <img class="frame frame-4" src="images/demo-phone-4.png" alt="The Symphony ticket page on a phone: the agent works, then its reply arrives and a notification says the ticket needs input" width="780" height="1688" decoding="async">
+                <div class="push" aria-hidden="true">
+                  <img class="push-icon" src="icon.png" alt="" width="36" height="36">
+                  <div class="push-text">
+                    <p class="push-title">Needs Input</p>
+                    <p class="push-body">SYM-19: Add a health check endpoint</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="motion">
+              <input class="motion-toggle" type="checkbox" id="pause-animation">
+              <label class="motion-label" for="pause-animation">Pause animation</label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap">
+        <figure class="shot">
+          <img class="shot-img" src="images/home-desktop.png" alt="The Symphony ticket list on a desktop, in the light theme, with sections for Needs Input, In Progress, QA and Draft" width="2560" height="1600" loading="lazy" decoding="async">
+          <figcaption class="shot-caption">Every ticket in one list. Orange means it is your turn.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="how">
+      <div class="wrap">
+        <h2 id="how">How it works</h2>
+        <ol class="steps">
+          <li class="step">
+            <div class="step-text">
+              <p class="step-n">1</p>
+              <h3>Write a ticket.</h3>
+              <p>Choose a repository, describe the task, and press Start. The ticket text is the prompt.</p>
+            </div>
+            <figure class="shot">
+              <img class="shot-img" src="images/editor-desktop.png" alt="The new ticket page: a repository, a model and a ticket text, with a Start button" width="2560" height="1600" loading="lazy" decoding="async">
+            </figure>
+          </li>
+          <li class="step">
+            <div class="step-text">
+              <p class="step-n">2</p>
+              <h3>The agent works.</h3>
+              <p>Symphony clones the repository and runs your agent in a bubblewrap sandbox. The ticket page shows the agent's steps while the turn runs.</p>
+            </div>
+            <figure class="shot">
+              <img class="shot-img" src="images/steps-desktop.png" alt="A ticket page while the agent works, listing the tools it calls" width="2560" height="1600" loading="lazy" decoding="async">
+            </figure>
+          </li>
+          <li class="step">
+            <div class="step-text">
+              <p class="step-n">3</p>
+              <h3>You answer.</h3>
+              <p>The reply arrives as a comment, and its questions are cards that you answer with a tap. Your reply resumes the same agent session with its full context.</p>
+            </div>
+            <figure class="shot">
+              <img class="shot-img" src="images/ticket-desktop.png" alt="A ticket page with an agent reply and its questions as cards, above a reply composer" width="2560" height="1600" loading="lazy" decoding="async">
+            </figure>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="features">
+      <div class="wrap">
+        <h2 id="features">What you get</h2>
+        <ul class="features">
+          <li class="feature">
+            <h3>Sandboxed turns.</h3>
+            <p>Each turn runs in bubblewrap. It can write to its own checkout and to your tool caches. The rest of the machine is read-only, and your SSH keys, the usual cloud credential directories and every other ticket are hidden. <a href="https://github.com/skorokithakis/symphony/blob/master/docs/how-it-works.md">What is and is not hidden</a></p>
+          </li>
+          <li class="feature">
+            <h3>Parallel tickets.</h3>
+            <p>Up to five turns run at once, each in its own clone of the repository and, by default, on its own branch.</p>
+          </li>
+          <li class="feature">
+            <h3>Your agent, your models.</h3>
+            <p>Use OpenCode, OMP or pi, with the login it already has. Give your models short names and pick one for each ticket.</p>
+          </li>
+          <li class="feature">
+            <h3>Questions as cards.</h3>
+            <p>The agent's questions show as cards with options. Tap an answer, or write your own.</p>
+          </li>
+          <li class="feature">
+            <h3>Live steps.</h3>
+            <p>While a turn runs, the ticket page shows what the agent says and which tools it calls.</p>
+          </li>
+          <li class="feature">
+            <h3>Made for the phone.</h3>
+            <p>The layout fits a small screen, the UI installs as an app, and once you turn notifications on, a push notification tells you when a ticket needs you.</p>
+          </li>
+          <li class="feature">
+            <h3>Speak and listen.</h3>
+            <p>Dictate a ticket or a reply, and listen to a spoken summary of the agent's reply. Both are optional and need API keys.</p>
+          </li>
+          <li class="feature">
+            <h3>No database, no cloud.</h3>
+            <p>One small Python daemon. A ticket is a JSON file in a directory you choose. There is no account and no hosted service.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="phone">
+      <div class="wrap band">
+        <div class="band-text">
+          <h2 id="phone">Start at your desk, finish on your phone</h2>
+          <p>Drafts and half-written replies are saved on the server as you type, so you can start on one device and finish on another.</p>
+        </div>
+        <div class="phone-shots">
+          <img class="phone-shot" src="images/home-mobile.png" alt="The ticket list on a phone, in the dark theme" width="780" height="1800" loading="lazy" decoding="async">
+          <img class="phone-shot" src="images/ticket-mobile.png" alt="A ticket on a phone, with the agent's questions as cards above the reply composer" width="780" height="1688" loading="lazy" decoding="async">
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="trackers">
+      <div class="wrap trackers">
+        <div class="trackers-text">
+          <h2 id="trackers">Already use Linear or GitHub Projects?</h2>
+          <p>Symphony also works without its own UI. Label a Linear issue, or set a field on a GitHub Projects item, and move it to In Progress. The same conversation then happens in the issue's comments. One daemon uses one tracker.</p>
+        </div>
+        <p class="actions trackers-actions">
+          <a class="btn" href="https://github.com/skorokithakis/symphony/blob/master/docs/linear.md">Linear setup</a>
+          <a class="btn" href="https://github.com/skorokithakis/symphony/blob/master/docs/github.md">GitHub setup</a>
+        </p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap">
+        <div class="cta">
+          <h2>Try it</h2>
+          <div class="cta-row">
+            <p class="cmd"><code>uvx symphony-linear</code></p>
+            <p class="actions">
+              <a class="btn btn-primary" href="https://github.com/skorokithakis/symphony#setup">Get started</a>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap foot-inner">
+      <p>Free software under AGPL-3.0-only.</p>
+      <nav class="foot-nav" aria-label="Elsewhere">
+        <a href="https://github.com/skorokithakis/symphony">GitHub</a>
+        <a href="https://github.com/skorokithakis/symphony#documentation">Documentation</a>
+        <a href="https://pypi.org/project/symphony-linear/">PyPI</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
