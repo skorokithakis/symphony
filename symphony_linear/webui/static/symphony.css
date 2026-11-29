@@ -603,9 +603,12 @@ body.sym { min-height: 100dvh; }
    the 30 px tap areas clear of each other. */
 .entry-tools .link-btn + .link-btn { margin-left: -10px; }
 .entry-tools .link-btn + .icon-btn { margin-left: -12px; }
-/* The two icon buttons keep touching (28 px centre to centre), never the row
-   gap as well, so the 20 px glyphs end up about one icon width apart. */
-.entry-tools .icon-btn + .icon-btn { margin-left: calc(-1 * var(--s4)); }
+/* The owner wants the drawn glyphs about 20 px apart (one 20 px icon), the
+   same as the composing icons.  The copy glyph's ink ends about 16.8 px into
+   its box and the speak glyph's starts about 3.2 px in, so the boxes sit 6 px
+   apart (34 px centre to centre): the -10 px margin takes the 16 px row gap
+   down to that. */
+.entry-tools .icon-btn + .icon-btn { margin-left: -10px; }
 .new {
   display: inline-flex; align-items: center; height: 18px; padding: 0 var(--s2);
   background: var(--accent); color: var(--on-accent); border-radius: var(--r-round);
@@ -1068,7 +1071,8 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
    32 px wide, var(--tap) high tap area on the phone and the desktop, and the
    Change state button takes the same width rather than the full tap area.
    The drawn icons are about 12 to 13 px wide, so at 32 px centre to centre
-   the measured gaps are about 19 px.  This is deliberately no longer the
+   the measured gaps are about 19 to 21 px: the owner's one-icon (20 px) gap,
+   which the message header's icons match.  This is deliberately no longer the
    message header's 28 px: those buttons sit on a caption line, while these
    are the row a thumb aims at.  The 20 px glyph sits 6 px inside the 32 px
    button where 28 px put it 4 px in (12 px for the old 44 px phone button,
