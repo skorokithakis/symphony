@@ -19,10 +19,11 @@ through the normal tracker methods, so bot comments get their real footer.
 The live steps are seeded into a :class:`TurnActivity` directly, which is the
 same in-memory record the orchestrator writes while a turn runs.
 
-Ten PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
-ticket (desktop and phone), the ticket editor, a page showing a running turn's
-steps, and four phone frames of one ticket updating live.  Everything else is
-deleted with the temporary workspace.
+Eleven PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
+ticket (desktop and phone), the ticket editor, a ticket whose text and agent
+reply both carry a screenshot, a page showing a running turn's steps, and four
+phone frames of one ticket updating live.  Everything else is deleted with the
+temporary workspace.
 
 The four phone frames are a flipbook: the demo ticket's page is rendered at
 the same viewport in every frame, with the step list growing from frame to
@@ -31,6 +32,13 @@ ticket is seeded only after the other captures (so it never reaches the list
 or the ticket shots), why its Details panel is collapsed (the whole page,
 static parts included, has to fit one phone screen), and why the steps are
 recorded into one TurnActivity between captures.
+
+The images shot is the one ticket that shows attachments: its text carries a
+screenshot of a brand-new account's empty dashboard and its agent reply carries
+one of the same dashboard with an onboarding checklist.  Both are drawn by the
+script as a throwaway HTML page, so the repository needs no image fixture files;
+the browser therefore starts before the store is seeded, because the ticket's
+upload and its reply outbox are written from those PNGs.
 
 The capture needs Google Chrome installed because it launches Playwright with
 ``channel="chrome"``, which is deliberate: Playwright then never downloads a
@@ -62,10 +70,12 @@ from symphony_linear.local_tracker import (
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
     STATE_QA,
+    TARGET_DESCRIPTION,
     LocalTicketStore,
     LocalTracker,
 )
 from symphony_linear.state import StateManager, TicketState, TicketStatus
+from symphony_linear.tracker import ReplyFiles
 from symphony_linear.turn_activity import AgentStep, TurnActivity
 from symphony_linear.webpush import WebPushStore
 from symphony_linear.webui.server import WebUIServer
@@ -79,6 +89,21 @@ _PASSWORD = "demo-symphony"
 
 #: The ticket page under the camera.
 _TICKET_ID = "SYM-12"
+
+#: The QA ticket whose text and agent reply both carry an image.
+_IMAGES_TICKET_ID = "SYM-11"
+
+#: The sandbox path the agent writes reply attachments to.  Only the prefix
+#: matters here, because ``post_comment`` rewrites links that start with it to
+#: the stored ``/files/`` URL, exactly as it does for a real turn.
+_OUTBOX_LINK_PREFIX = "/tmp/symphony-outbox"
+
+#: The fake dashboard is a stand-alone page, drawn at this size and rendered at
+#: the same two-times scale as every other shot.  It is wide and short on
+#: purpose: both copies are full-width previews in one 800 px frame, beside the
+#: ticket text and the reply's first paragraph.
+_DASHBOARD_WIDTH = 720
+_DASHBOARD_HEIGHT = 200
 
 _SHOP_API = "git@github.com:acme/shop-api.git"
 _STOREFRONT = "git@github.com:acme/storefront.git"
@@ -140,6 +165,162 @@ _TIMELINES: dict[str, _Timeline] = {
     "SYM-17": _Timeline(_minutes(32), _minutes(32), _minutes(32)),
     "SYM-18": _Timeline(_days(22), _days(14), _days(14)),
 }
+
+
+# ---------------------------------------------------------------------------
+# The fake dashboard behind the images ticket
+# ---------------------------------------------------------------------------
+
+#: Deliberately not Symphony's palette or layout: the screenshots have to show
+#: that any picture works in a ticket, and a second copy of the web UI's own
+#: look would read as a rendering mistake rather than as a customer's app.
+_DASHBOARD_HEAD = """\
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{overflow:hidden;background:#f6f7f9;color:#1e2533;
+     font:400 13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.top{display:flex;align-items:center;gap:18px;height:40px;padding:0 16px;
+     background:#fff;border-bottom:1px solid #e6e8ec}
+.brand{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:700;letter-spacing:-.01em}
+.logo{display:grid;place-items:center;width:20px;height:20px;border-radius:5px;
+      background:#4f46e5;color:#fff;font-size:11px;font-weight:800}
+nav{display:flex;gap:14px;font-size:13px;color:#687083;font-weight:500}
+nav .on{color:#1e2533;font-weight:600}
+.right{margin-left:auto;display:flex;align-items:center;gap:10px;color:#687083}
+.range{padding:3px 7px;background:#fff;border:1px solid #e6e8ec;border-radius:6px;font-size:12px}
+.avatar{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;
+        background:#fde68a;color:#92400e;font-size:10px;font-weight:700}
+main{padding:10px 16px}
+.head{display:flex;align-items:baseline;justify-content:space-between;height:22px;margin-bottom:8px}
+h1{margin:0;font-size:16px;font-weight:700;letter-spacing:-.015em}
+.sub{margin:0;font-size:12px;color:#687083}
+.grid{display:grid;grid-template-columns:150px 130px minmax(0,1fr);gap:10px;height:110px}
+.card{min-width:0;overflow:hidden;padding:8px 10px;background:#fff;
+      border:1px solid #e6e8ec;border-radius:8px}
+.card.stat{position:relative;padding-bottom:20px}
+.label{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8a92a6}
+.value{margin-top:1px;font-size:20px;font-weight:700;letter-spacing:-.02em}
+.foot{margin-top:2px;font-size:11px;color:#8a92a6}
+.spark{position:absolute;left:10px;right:10px;bottom:7px;
+       display:flex;align-items:flex-end;gap:3px;height:16px}
+.spark i{flex:1;border-radius:2px 2px 0 0;background:#e0e4ff}
+.spark i:nth-child(1){height:35%}.spark i:nth-child(2){height:55%}
+.spark i:nth-child(3){height:40%}.spark i:nth-child(4){height:70%}
+.spark i:nth-child(5){height:50%}.spark i:nth-child(6){height:80%}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;
+       gap:3px;border-style:dashed;background:#fbfbfd;color:#687083;text-align:center}
+.empty-t{font-size:13px;font-weight:600;color:#3d4557}
+.empty-s{font-size:11px}
+.empty-btn{margin-top:4px;padding:3px 8px;border:1px solid #cfd4de;border-radius:6px;
+           background:#fff;color:#4f46e5;font-size:11px;font-weight:600}
+.check{display:flex;flex-direction:column}
+.check-h{display:flex;align-items:baseline;justify-content:space-between}
+.check-t{font-size:14px;font-weight:700}
+.check-n{font-size:11px;color:#8a92a6}
+.steps{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;margin-top:6px}
+.step{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;color:#3d4557}
+.dot{flex:none;display:grid;place-items:center;width:14px;height:14px;
+     border:1.5px solid #cfd4de;border-radius:50%;color:#fff;font-size:10px;line-height:1}
+.step.done .dot{background:#059669;border-color:#059669}
+.step.done .lbl{color:#8a92a6;text-decoration:line-through}
+.lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.check-bar{margin-top:auto;height:5px;border-radius:3px;background:#eef0f4;overflow:hidden}
+.check-bar i{display:block;height:100%;border-radius:3px;background:#059669}
+</style></head><body>"""
+
+_DASHBOARD_TAIL = """\
+</body></html>"""
+
+_DASHBOARD_TOP = """\
+<header class="top">
+  <span class="brand"><span class="logo">S</span>Storefront</span>
+  <nav><span class="on">Overview</span><span>Orders</span><span>Products</span><span>Customers</span></nav>
+  <span class="right"><span class="range">Last 30 days</span><span class="avatar">AM</span></span>
+</header>
+<main>
+  <div class="head"><h1>Overview</h1><p class="sub">Monday, 14 April</p></div>
+  <div class="grid">
+"""
+
+_DASHBOARD_STATS = """\
+    <section class="card stat">
+      <span class="label">Revenue</span>
+      <div class="value">£0.00</div>
+      <div class="foot">No sales yet</div>
+      <div class="spark"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </section>
+    <section class="card stat">
+      <span class="label">Orders</span>
+      <div class="value">0</div>
+      <div class="foot">Last 30 days</div>
+    </section>
+"""
+
+_DASHBOARD_EMPTY_CARD = """\
+    <section class="card empty">
+      <span class="empty-t">No orders yet</span>
+      <span class="empty-s">New orders will appear here.</span>
+      <span class="empty-btn">Add your first product</span>
+    </section>
+"""
+
+#: The four steps the onboarding ticket added, in the order its reply names
+#: them.  One is complete so the progress count is not a wall of empty circles.
+_DASHBOARD_STEPS: tuple[tuple[str, bool], ...] = (
+    ("Create your first product", True),
+    ("Connect a payment method", False),
+    ("Choose a theme", False),
+    ("Invite a teammate", False),
+)
+
+
+def _dashboard_checklist_card() -> str:
+    done = sum(1 for _label, complete in _DASHBOARD_STEPS if complete)
+    total = len(_DASHBOARD_STEPS)
+    steps = "\n".join(
+        f'      <div class="step{" done" if complete else ""}">'
+        f'<span class="dot">{"✓" if complete else ""}</span>'
+        f'<span class="lbl">{label}</span></div>'
+        for label, complete in _DASHBOARD_STEPS
+    )
+    return f"""\
+    <section class="card check">
+      <div class="check-h"><span class="check-t">Get started</span><span class="check-n">{done} of {total}</span></div>
+      <div class="steps">
+{steps}
+      </div>
+      <div class="check-bar"><i style="width:{done * 100 // total}%"></i></div>
+    </section>
+"""
+
+
+def _dashboard_html(*, checklist: bool) -> str:
+    card = _dashboard_checklist_card() if checklist else _DASHBOARD_EMPTY_CARD
+    return (
+        _DASHBOARD_HEAD
+        + _DASHBOARD_TOP
+        + _DASHBOARD_STATS
+        + card
+        + "  </div>\n</main>\n"
+        + _DASHBOARD_TAIL
+    )
+
+
+def _render_dashboard(browser: Browser, path: Path, *, checklist: bool) -> None:
+    """Draw the fake dashboard into *path* with the capture's Chrome."""
+    context = browser.new_context(
+        viewport={"width": _DASHBOARD_WIDTH, "height": _DASHBOARD_HEIGHT},
+        device_scale_factor=2,
+        color_scheme="light",
+    )
+    try:
+        page = context.new_page()
+        page.set_content(_dashboard_html(checklist=checklist), wait_until="load")
+        page.screenshot(path=str(path), type="png", animations="disabled")
+    finally:
+        context.close()
 
 
 # ---------------------------------------------------------------------------
@@ -217,6 +398,20 @@ All 14 tests pass.
 > [!QUESTION] Should the same limit cover the password reset endpoint?
 > - No, a separate budget. (recommended)
 > - Yes, the same budget."""
+
+#: The images ticket's agent reply.  The image link uses the outbox prefix the
+#: daemon rewrites, because the picture is posted the way a real turn posts its
+#: attachments, thumbnail row and all.
+_ONBOARDING_REPLY = f"""\
+The checklist is on the dashboard and remembers a dismissed state per account.
+
+![The dashboard with the onboarding checklist]({_OUTBOX_LINK_PREFIX}/dashboard-checklist.png)
+
+- `dashboard/onboarding.py`: the four steps and their completion checks.
+- `templates/dashboard.html`: the checklist panel.
+
+All 9 tests pass. The "Invite a teammate" step still needs a real email \
+address to complete, so I left it as a follow-up."""
 
 _SUMMARY_RATE_LIMIT = (
     "Added a limit of 5 attempts per minute per address, with tests. Asks if a "
@@ -301,16 +496,21 @@ def _agent_reply(
     # label from the screenshots.
     kind: str = "context: 21,408 tokens",
     summary: str | None = None,
+    reply_files: ReplyFiles | None = None,
 ) -> Comment:
     """Post an agent reply through the normal path, footer included."""
-    comment = tracker.post_comment(ticket_id, body, kind)
+    comment = tracker.post_comment(ticket_id, body, kind, reply_files=reply_files)
     if summary is not None:
         tracker.store.set_comment_summary(ticket_id, comment.id, summary)
     return comment
 
 
-def _seed(workspace: Path) -> None:
-    """Write the fake tickets, comments and repositories."""
+def _seed(workspace: Path, *, dashboard_empty: Path, dashboard_checklist: Path) -> None:
+    """Write the fake tickets, comments and repositories.
+
+    The two dashboard PNGs must already exist: the images ticket's upload and
+    its reply outbox are written from them here.
+    """
     tickets_dir = workspace / "tickets"
     tickets_dir.mkdir(parents=True, exist_ok=True)
     # The store allocates ids from the counter, and the fake history needs
@@ -371,9 +571,7 @@ want to keep them until the next release?""",
         description="Deploy every merge to master to staging.",
     )
 
-    onboarding_id = _started(
-        store,
-        state=STATE_QA,
+    onboarding = store.create_draft(
         title="Onboarding checklist on the dashboard",
         repo=_STOREFRONT,
         description=(
@@ -381,18 +579,29 @@ want to keep them until the next release?""",
             "start. Add a short checklist that disappears once each step is done."
         ),
     )
+    # A description file can be written only while the ticket is a Draft, so
+    # the upload comes before the move to QA.  It goes through the same
+    # reserve, stream and register path as the browser's uploader, which is
+    # what gives the preview its stored name and /files/ URL.
+    upload = store.new_upload(
+        onboarding.id, "dashboard-empty.png", target=TARGET_DESCRIPTION
+    )
+    upload.path.write_bytes(dashboard_empty.read_bytes())
+    store.register_file(upload, upload.path.stat().st_size)
+    store.set_state(onboarding.id, STATE_QA)
+
+    # The reply's picture goes through the daemon's outbox path, so the link in
+    # the body is rewritten to the stored file's URL and the comment carries
+    # the real attachment record.
+    outbox = workspace / "outbox"
+    outbox.mkdir()
+    (outbox / "dashboard-checklist.png").write_bytes(dashboard_checklist.read_bytes())
     _agent_reply(
         tracker,
-        onboarding_id,
-        """\
-The checklist is on the dashboard and remembers a dismissed state per account.
-
-- `dashboard/onboarding.py`: the four steps and their completion checks.
-- `templates/dashboard.html`: the checklist panel.
-
-All 9 tests pass. The "Invite a teammate" step still needs a real email \
-address to complete, so I left it as a follow-up.""",
+        onboarding.id,
+        _ONBOARDING_REPLY,
         kind="context: 16,905 tokens",
+        reply_files=ReplyFiles(host_dir=str(outbox), link_prefix=_OUTBOX_LINK_PREFIX),
     )
 
     rate_limit_id = _started(
@@ -604,6 +813,37 @@ def _config(*, automatic_titles: bool = True) -> AppConfig:
     return AppConfig.model_validate({"webui": webui, "models": _MODELS})
 
 
+def _add_state_entry(
+    state: StateManager,
+    store: LocalTicketStore,
+    ticket_id: str,
+    *,
+    repo_url: str,
+    session_id: str,
+    status: TicketStatus,
+) -> None:
+    """Upsert the daemon state entry a real turn would have left behind.
+
+    The ticket page reads the branch, workspace and session out of this record,
+    so a ticket without one shows dashes in its Details panel.
+    """
+    ticket = store.get(ticket_id)
+    if ticket is None:
+        raise RuntimeError(f"The fake store is missing {ticket_id}")
+    state.upsert(
+        TicketState(
+            ticket_id=ticket_id,
+            ticket_identifier=ticket_id,
+            repo_url=repo_url,
+            workspace_path=f"/srv/symphony/{ticket_id}/repo",
+            branch=f"symphony/{ticket_id.lower()}",
+            session_id=session_id,
+            last_seen_comment_id=ticket.comments[-1].id if ticket.comments else None,
+            status=status,
+        )
+    )
+
+
 def _build_server(
     workspace: Path,
     *,
@@ -613,41 +853,33 @@ def _build_server(
     demo_ticket_id: str | None = None,
 ) -> WebUIServer:
     store = store if store is not None else LocalTicketStore(workspace / "tickets")
-    ticket = store.get(_TICKET_ID)
-    if ticket is None:
-        raise RuntimeError(f"The fake store is missing {_TICKET_ID}")
-    last_comment = ticket.comments[-1].id if ticket.comments else None
 
     state = StateManager(workspace / "state.json")
     state.load()
-    state.upsert(
-        TicketState(
-            ticket_id=_TICKET_ID,
-            ticket_identifier=_TICKET_ID,
-            repo_url=_SHOP_API,
-            workspace_path=f"/srv/symphony/{_TICKET_ID}/repo",
-            branch=f"symphony/{_TICKET_ID.lower()}",
-            session_id="ses_01j9x2k4m6q8r0t2v4w6",
-            last_seen_comment_id=last_comment,
-            status=TicketStatus.needs_input,
-        )
+    _add_state_entry(
+        state,
+        store,
+        _TICKET_ID,
+        repo_url=_SHOP_API,
+        session_id="ses_01j9x2k4m6q8r0t2v4w6",
+        status=TicketStatus.needs_input,
+    )
+    _add_state_entry(
+        state,
+        store,
+        _IMAGES_TICKET_ID,
+        repo_url=_STOREFRONT,
+        session_id="ses_01j9x2m4q6s8u0w2y4a6c",
+        status=TicketStatus.needs_input,
     )
     if demo_ticket_id is not None:
-        demo = store.get(demo_ticket_id)
-        if demo is None:
-            raise RuntimeError(f"The fake store is missing {demo_ticket_id}")
-        demo_last = demo.comments[-1].id if demo.comments else None
-        state.upsert(
-            TicketState(
-                ticket_id=demo_ticket_id,
-                ticket_identifier=demo_ticket_id,
-                repo_url=_SHOP_API,
-                workspace_path=f"/srv/symphony/{demo_ticket_id}/repo",
-                branch=f"symphony/{demo_ticket_id.lower()}",
-                session_id="ses_01j9y8n2p4r6s8t0u2v4",
-                last_seen_comment_id=demo_last,
-                status=TicketStatus.working,
-            )
+        _add_state_entry(
+            state,
+            store,
+            demo_ticket_id,
+            repo_url=_SHOP_API,
+            session_id="ses_01j9y8n2p4r6s8t0u2v4",
+            status=TicketStatus.working,
         )
     state.save()
 
@@ -673,37 +905,41 @@ def _settle(page: Page) -> None:
     page.wait_for_timeout(300)
 
 
-def _scroll_ticket(page: Page, *, align_human: bool) -> None:
-    """Frame the ticket page on its last human reply or on the end of the thread.
+def _scroll_ticket(page: Page, *, mode: Literal["human", "end", "text"]) -> None:
+    """Frame the ticket page on a human reply, the end of the thread, or its text.
 
     The desktop layout has room to show the human reply, the agent's follow-up
     and the composer together, and anchoring the human reply keeps the clipped
     earlier messages out of the picture.  The phone is shorter, so it scrolls
     to the end: the latest agent reply then sits just above the composer.
+    ``text`` anchors the first human entry instead, which is where the images
+    ticket's description preview sits; scrolling to the end there would leave
+    its picture above the frame.
 
     A small offset after ``scrollIntoView`` supplies the top margin the thread
     padding would otherwise lose, without pulling the previous entry back into
     view.
     """
     page.evaluate(
-        """alignHuman => {
+        """mode => {
           const main = document.getElementById('ticket');
           const style = window.getComputedStyle(main);
           const scroller =
             style.overflowY === 'auto' || style.overflowY === 'scroll'
               ? main
               : document.scrollingElement || document.documentElement;
-          if (alignHuman) {
-            const users = document.querySelectorAll('.entry--user');
-            users[users.length - 1].scrollIntoView({ block: 'start' });
-            scroller.scrollTop = Math.max(0, scroller.scrollTop - 12);
-          } else {
+          if (mode === 'end') {
             scroller.scrollTop = scroller.scrollHeight;
+          } else {
+            const users = document.querySelectorAll('.entry--user');
+            users[mode === 'human' ? users.length - 1 : 0]
+              .scrollIntoView({ block: 'start' });
+            scroller.scrollTop = Math.max(0, scroller.scrollTop - 12);
           }
         }""",
-        align_human,
+        mode,
     )
-    if not align_human:
+    if mode == "end":
         # The phone layout reveals a fixed compact header on a scroll up.  A
         # late layout change (the composer settling after fonts load) can clamp
         # the page upward and look like one, leaving that bar over the agent's
@@ -713,6 +949,18 @@ def _scroll_ticket(page: Page, *, align_human: bool) -> None:
         page.evaluate("window.scrollTo(0, window.scrollY - 2)")
         page.wait_for_timeout(50)
         page.evaluate("window.scrollTo(0, window.scrollY + 2)")
+    elif mode == "text":
+        # Ticket images are lazy, so one can still be blank right after the
+        # scroll that brought it into view.  The wait is bounded by the local
+        # files, and without it the images shot could catch an empty box.  It
+        # is limited to this mode because the other ticket shots can hold
+        # lazy images below the frame that never load.  The lightbox's
+        # placeholder img has no src at all, so it is skipped.
+        page.wait_for_function(
+            "() => Array.from(document.images).every("
+            "image => !image.getAttribute('src') || "
+            "(image.complete && image.naturalWidth > 0))"
+        )
     page.wait_for_timeout(250)
 
 
@@ -724,11 +972,13 @@ def _capture(
     width: int,
     height: int,
     color_scheme: Literal["light", "dark"],
-    align_human: bool | None = None,
+    scroll: Literal["human", "end", "text"] | None = None,
     collapse_details: bool = False,
     steps_expected: int | None = None,
 ) -> None:
     """Capture one page.
+
+    ``scroll`` frames the ticket thread; see :func:`_scroll_ticket`.
 
     ``collapse_details`` closes the ticket header's Details disclosure before
     the shot.  The phone flipbook needs the whole page, static parts included,
@@ -756,8 +1006,8 @@ def _capture(
                 "count => document.querySelectorAll('#steps-list li').length >= count",
                 arg=steps_expected,
             )
-        if align_human is not None:
-            _scroll_ticket(page, align_human=align_human)
+        if scroll is not None:
+            _scroll_ticket(page, mode=scroll)
         page.screenshot(path=str(path), type="png", animations="disabled")
     finally:
         context.close()
@@ -781,19 +1031,6 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="symphony-screenshots-") as tmp:
         workspace = Path(tmp)
-        _seed(workspace)
-        _apply_timelines(workspace)
-
-        # One store instance is shared by every server and by the demo
-        # seeding, so a change between captures is visible to the running page
-        # without a reload.  The demo ticket is still seeded late: a store is
-        # loaded once, so anything written before a server starts is in it,
-        # and the other captures must not see the demo ticket in the list.
-        tracker = LocalTracker(workspace)
-        store = tracker.store
-        draft_id = next(
-            ticket.id for ticket in store.list_tickets() if ticket.state == STATE_DRAFT
-        )
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
@@ -804,6 +1041,38 @@ def main() -> None:
                 args=["--no-sandbox"],
             )
             try:
+                # The images ticket's two pictures are drawn before the store
+                # is seeded: its description upload and its reply outbox are
+                # written from these files, and the seed has to finish before
+                # any server starts, because every server shares one store.
+                drawings = workspace / "drawings"
+                drawings.mkdir()
+                dashboard_empty = drawings / "dashboard-empty.png"
+                dashboard_checklist = drawings / "dashboard-checklist.png"
+                _render_dashboard(browser, dashboard_empty, checklist=False)
+                _render_dashboard(browser, dashboard_checklist, checklist=True)
+
+                _seed(
+                    workspace,
+                    dashboard_empty=dashboard_empty,
+                    dashboard_checklist=dashboard_checklist,
+                )
+                _apply_timelines(workspace)
+
+                # One store instance is shared by every server and by the demo
+                # seeding, so a change between captures is visible to the
+                # running page without a reload.  The demo ticket is still
+                # seeded late: a store is loaded once, so anything written
+                # before a server starts is in it, and the other captures must
+                # not see the demo ticket in the list.
+                tracker = LocalTracker(workspace)
+                store = tracker.store
+                draft_id = next(
+                    ticket.id
+                    for ticket in store.list_tickets()
+                    if ticket.state == STATE_DRAFT
+                )
+
                 with _serving(_build_server(workspace, store=store)) as base:
                     ticket_url = f"{base}/tickets/{_TICKET_ID}"
                     _capture(
@@ -832,7 +1101,7 @@ def main() -> None:
                         width=1280,
                         height=800,
                         color_scheme="light",
-                        align_human=True,
+                        scroll="human",
                     )
                     _capture(
                         browser,
@@ -841,7 +1110,16 @@ def main() -> None:
                         width=390,
                         height=844,
                         color_scheme="dark",
-                        align_human=False,
+                        scroll="end",
+                    )
+                    _capture(
+                        browser,
+                        f"{base}/tickets/{_IMAGES_TICKET_ID}",
+                        _IMAGES / "images-desktop.png",
+                        width=1280,
+                        height=800,
+                        color_scheme="light",
+                        scroll="text",
                     )
 
                 # The editor capture alone runs without automatic titles, so
@@ -886,7 +1164,7 @@ def main() -> None:
                         width=390,
                         height=844,
                         color_scheme="dark",
-                        align_human=False,
+                        scroll="end",
                         collapse_details=True,
                         steps_expected=2,
                     )
@@ -899,7 +1177,7 @@ def main() -> None:
                         width=390,
                         height=844,
                         color_scheme="dark",
-                        align_human=False,
+                        scroll="end",
                         collapse_details=True,
                         steps_expected=4,
                     )
@@ -912,7 +1190,7 @@ def main() -> None:
                         width=390,
                         height=844,
                         color_scheme="dark",
-                        align_human=False,
+                        scroll="end",
                         collapse_details=True,
                         steps_expected=5,
                     )
@@ -924,7 +1202,7 @@ def main() -> None:
                         width=1280,
                         height=800,
                         color_scheme="light",
-                        align_human=False,
+                        scroll="end",
                         steps_expected=5,
                     )
 
@@ -947,7 +1225,7 @@ def main() -> None:
                         width=390,
                         height=844,
                         color_scheme="dark",
-                        align_human=False,
+                        scroll="end",
                         collapse_details=True,
                     )
             finally:

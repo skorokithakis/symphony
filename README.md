@@ -106,6 +106,10 @@ moves to Needs Input and shows the reply. Reply to continue, or press **Done**.
   <img src="https://raw.githubusercontent.com/skorokithakis/symphony/master/docs/images/ticket-desktop.png" alt="A ticket thread, with the agent's reply in Markdown and the reply box below it" width="800">
 </p>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/skorokithakis/symphony/master/docs/images/images-desktop.png" alt="A ticket with a screenshot attached, and the agent's reply with an updated screenshot shown inline" width="800">
+</p>
+
 Some things to know:
 
 - Symphony clones with your own git credentials, outside the sandbox. If

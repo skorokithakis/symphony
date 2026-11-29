@@ -92,9 +92,9 @@ symphony_linear/
 docs/               End-user reference, one file per topic; docs/images/ holds the screenshots
 site/               Public project page: plain HTML and CSS, no build step, linking the fonts,
                     icon and docs/images by symbolic link
-misc/screenshots.py Regenerates the ten web UI screenshots in docs/images/ from fake tickets:
-                    editor-desktop, steps-desktop and four phone demo frames join the four shots
-                    of the ticket list and a ticket
+misc/screenshots.py Regenerates the eleven web UI screenshots in docs/images/ from fake tickets:
+                    editor-desktop, images-desktop, steps-desktop and four phone demo frames join
+                    the four shots of the ticket list and a ticket
 tests/              pytest, mostly unit with mocks; integration tests marked `integration` (shell out to `bwrap`/`git` — they never call the real `opencode`, `omp`, or `pi` binary or any LLM)
 ```
 
