@@ -291,10 +291,12 @@ sandbox's workspace masking keeps it out of the agent's reach.
 
 ## Settings
 
-The header of the ticket list, the archive and the Repositories page has a
-settings icon that opens `/settings`. The page edits `config.yaml` from the
-browser; it is the only page that changes the daemon's own configuration, and
-only the built-in backend has it.
+On a wide screen every page's dock has a Settings link (shortcut `g s`) that
+opens `/settings`. On a phone the dock hides that link and a gear in the page
+header takes its place; the ticket page and editor hide their headers and
+docks on a phone, so they reach settings by going back to a list first. The
+page edits `config.yaml` from the browser; it is the only page that changes the
+daemon's own configuration, and only the built-in backend has it.
 
 It edits a fixed set of keys:
 

@@ -239,11 +239,12 @@
    not subscribed yet.  The VAPID public key rides in a data attribute because
    the script has to hand it to pushManager.subscribe, and the CSP forbids
    inline script. #}
-{# The settings link, in the header of the list pages.  The ticket page and
-   the editor keep their own narrower headers (and no dock on a phone), so they
-   reach settings by going back to a list first. #}
-{% macro settings_link() -%}
-<a class="icon-btn" href="/settings" aria-label="Settings" title="Settings"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.5"></circle><path d="M10 3.5v2M10 14.5v2M3.5 10h2M14.5 10h2M5.4 5.4l1.4 1.4M13.2 13.2l1.4 1.4M14.6 5.4l-1.4 1.4M6.8 13.2l-1.4 1.4"></path></svg></a>
+{# The phone settings control: a gear in the header, beside the push bell.  The
+   stylesheet hides it from 800 px up, where the dock carries a Settings link
+   instead.  ``current`` marks the settings page so the stylesheet can hide the
+   link to the page being read, the way the dock hides its own link. #}
+{% macro settings_gear(current="") -%}
+<a class="icon-btn settings-gear" href="/settings" aria-label="Settings" title="Settings"{% if current == "settings" %} aria-current="page"{% endif %}><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.08 7.9L16.89 8.78L16.89 11.22L15.08 12.1L15.73 14.02L14.02 15.73L12.1 15.08L11.22 16.89L8.78 16.89L7.9 15.08L5.98 15.73L4.27 14.02L4.92 12.1L3.11 11.22L3.11 8.78L4.92 7.9L4.27 5.98L5.98 4.27L7.9 4.92L8.78 3.11L11.22 3.11L12.1 4.92L14.02 4.27L15.73 5.98Z"></path><circle cx="10" cy="10" r="2.5"></circle></svg></a>
 {%- endmacro %}
 
 {% macro push_bell(public_key) -%}
@@ -275,6 +276,7 @@
     <a class="dock-link" data-shortcut="gt" data-shortcut-key="t" title="Tickets (g t)" href="/"{% if current == "tickets" %} aria-current="page"{% endif %}>Tickets{{ needs_input_dot(needs_input_count) }}</a>
     <a class="dock-link" data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)" href="/archive"{% if current == "archive" %} aria-current="page"{% endif %}>Archive</a>
     <a class="dock-link" data-shortcut="gr" data-shortcut-key="r" title="Repositories (g r)" href="/repos"{% if current == "repos" %} aria-current="page"{% endif %}>Repositories</a>
+    <a class="dock-link dock-link--settings" data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)" href="/settings"{% if current == "settings" %} aria-current="page"{% endif %}>Settings</a>
   </div>
 </nav>
 {%- endmacro %}

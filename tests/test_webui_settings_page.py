@@ -130,6 +130,12 @@ class TestSettingsPage:
         assert 'value="${FAST_MODEL}" readonly' in text
         # No restart callbacks: the page still renders and shows no banner.
         assert "Restart pending" not in text
+        # Both settings links are rendered and the page marks its own, so the
+        # stylesheet can hide the duplicate on the phone and highlight the dock
+        # link on the desktop.
+        assert 'class="icon-btn settings-gear" href="/settings"' in text
+        assert 'class="dock-link dock-link--settings"' in text
+        assert 'href="/settings" aria-current="page">Settings</a>' in text
         assert (tmp_path / "config.yaml").read_bytes() == before
 
     def test_get_shows_a_quoted_boolean_as_checked(self, tmp_path: Path) -> None:

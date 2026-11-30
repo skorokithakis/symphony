@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import dock, push_bell %}
+{% from "_macros.html" import dock, push_bell, settings_gear %}
 
 {% block title %}Settings · Symphony{% endblock %}
 
@@ -24,7 +24,10 @@
 {% block content %}
 <header class="bar">
   <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
-  {{ push_bell(push_public_key) }}
+  <div class="bar-actions">
+    {{ settings_gear("settings") }}
+    {{ push_bell(push_public_key) }}
+  </div>
 </header>
 <main class="home">
   <h1 class="page-t">Settings</h1>
@@ -122,5 +125,5 @@
   </form>
   {% endif %}
 </main>
-{{ dock("", needs_input_count) }}
+{{ dock("settings", needs_input_count) }}
 {% endblock %}

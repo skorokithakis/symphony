@@ -243,6 +243,11 @@ body.sym { min-height: 100dvh; }
 }
 .dock-link:hover { background: var(--sunken); color: var(--ink); }
 .dock-link[aria-current="page"] { display: none; }
+/* Settings takes two forms: a dock link from 800 px up, and a gear in the phone
+   header, where the dock is the thumb zone and the header is what a phone
+   sees.  Both are always rendered; these two rules pick one. */
+.dock-link--settings { display: none; }
+.settings-gear[aria-current="page"] { display: none; }
 /* The Needs Input count badge beside the Tickets links: in the dock, and on
    the ticket page's back link, which is the only Tickets link a phone can
    see there because the phone layout hides that page's dock.  It uses the
@@ -297,6 +302,7 @@ body.sym { min-height: 100dvh; }
   .dock > .btn { flex: none; order: 0; min-height: 40px; }
   .dock-links { flex-direction: column; gap: 2px; }
   .dock-link { min-height: 36px; }
+  .dock-link--settings { display: inline-flex; }
   .dock-link[aria-current="page"] {
     display: inline-flex; background: var(--surface); color: var(--ink); font-weight: 600;
     box-shadow: var(--shadow-1);
@@ -1586,6 +1592,9 @@ dialog.confirm:not([open]) { display: none; }
 @container sym (min-width: 800px) {
   .bar-actions { display: contents; }
   .bar .conn { order: 1; flex-basis: 100%; }
+  /* The dock carries Settings on this layout, so the phone's gear goes.  The
+     selector needs the extra class to beat .icon-btn, which comes later. */
+  .bar .settings-gear { display: none; }
 }
 
 /* The saved indicator is quiet until it has something to say.  Its two icons

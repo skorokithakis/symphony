@@ -731,6 +731,7 @@ class TestDock:
             'data-shortcut="gr" data-shortcut-key="r" title="Repositories (g r)"'
             in text
         )
+        assert 'data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)"' in text
 
 
 # ---------------------------------------------------------------------------

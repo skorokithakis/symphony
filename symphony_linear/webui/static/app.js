@@ -505,7 +505,7 @@
      case-insensitively, as it always was. */
   var PREFIX_SHORTCUTS = {
     s: { n: "sn", q: "sq", d: "sd" },
-    g: { t: "gt", a: "ga", r: "gr", n: "gn" },
+    g: { t: "gt", a: "ga", r: "gr", s: "gs", n: "gn" },
   };
   var PREFIX_SEQUENCE_MS = 1500;
   var pendingReplyText = "";
