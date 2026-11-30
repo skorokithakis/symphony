@@ -631,8 +631,9 @@ What an agent can do:
   the files on its comments). The files the agent sees are Markdown links
   appended to the description, so create the Draft, upload, then start it:
   `start: true` cannot carry files.
-- **Repositories:** list, add, rename (the name only, never the URL) and
-  remove.
+- **Projects:** list them at `/api/v1/projects`, add, rename (the name only,
+  never the URL) and remove. `/api/v1/repos` is an older alias that still
+  works.
 - **Models:** list the aliases configured under `models:`.
 
 The API is built to be used by an agent that has read nothing but the guide:

@@ -363,8 +363,8 @@ class _WebUIHandler(BaseHTTPRequestHandler):
         except Exception:
             logger.exception("webui: view failed for %s %s", self.command, path)
             if agent_api:
-                if path.startswith("/api/v1/repos"):
-                    read_back = "GET /api/v1/repos"
+                if path.startswith(("/api/v1/repos", "/api/v1/projects")):
+                    read_back = "GET /api/v1/projects"
                 elif path.startswith("/api/v1/tickets"):
                     read_back = (
                         "GET /api/v1/tickets, or GET /api/v1/tickets/{ticket_id}"

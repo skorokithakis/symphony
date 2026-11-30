@@ -40,6 +40,7 @@ from symphony_linear.webui.agent_api import (
     api_repo_delete,
     api_repo_rename,
     api_repos,
+    api_projects,
     api_ticket_action,
     api_ticket_comment,
     api_ticket_create,
@@ -138,6 +139,7 @@ _API_V1_TICKET_FILE = re.compile(
     r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/files/(?P<name>[^/]+)$"
 )
 _API_V1_REPOS = re.compile(r"^/api/v1/repos$")
+_API_V1_PROJECTS = re.compile(r"^/api/v1/projects$")
 _API_V1_MODELS = re.compile(r"^/api/v1/models$")
 
 ROUTES: tuple[Route, ...] = (
@@ -207,6 +209,13 @@ ROUTES: tuple[Route, ...] = (
     # Basic credentials, which this caller does not have.
     Route("GET", _API_V1_TICKET_FILE, api_ticket_file),
     Route("DELETE", _API_V1_TICKET_FILE, api_ticket_delete_file),
+    # "projects" is the preferred name for the same list; "repos" is the
+    # older alias and stays registered so its callers keep working.  The
+    # write handlers are shared, and the GET only changes its top-level key.
+    Route("GET", _API_V1_PROJECTS, api_projects),
+    Route("POST", _API_V1_PROJECTS, api_repo_add),
+    Route("PATCH", _API_V1_PROJECTS, api_repo_rename),
+    Route("DELETE", _API_V1_PROJECTS, api_repo_delete),
     Route("GET", _API_V1_REPOS, api_repos),
     Route("POST", _API_V1_REPOS, api_repo_add),
     Route("PATCH", _API_V1_REPOS, api_repo_rename),

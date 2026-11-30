@@ -559,32 +559,35 @@ curl -s -X DELETE \
 An unknown name answers `404`, and a ticket that is no longer a Draft answers
 `409`. Files attached to a comment are not deleted by this call.
 
-### `GET /api/v1/repos`
+### `GET /api/v1/projects`
 
-List the managed repositories. Tickets store their own repository string, so
-this list is a convenience, not a constraint. The web UI calls these entries
-projects; the API keeps `repos` so callers do not break.
+List the managed projects. Tickets store their own repository string, so this
+list is a convenience, not a constraint. `GET /api/v1/repos` is an older alias
+that still works and answers with the same entries under the key `repos`.
+`POST /api/v1/repos`, `PATCH /api/v1/repos` and `DELETE /api/v1/repos` are
+older aliases too, and they answer exactly as their `/api/v1/projects`
+counterparts do.
 
 ```bash
-curl -s "$BASE/api/v1/repos" -H "Authorization: Bearer $SYMPHONY_TOKEN"
+curl -s "$BASE/api/v1/projects" -H "Authorization: Bearer $SYMPHONY_TOKEN"
 ```
 
 ```json
 {
-  "repos": [
+  "projects": [
     {"url": "acme/widgets", "name": "Widgets"},
     {"url": "https://github.com/acme/gadgets.git", "name": "Gadgets"}
   ]
 }
 ```
 
-### `POST /api/v1/repos`
+### `POST /api/v1/projects`
 
-Add a repository. An empty name is derived from the URL. Adding an existing URL
+Add a project. An empty name is derived from the URL. Adding an existing URL
 is a no-op that keeps the original name.
 
 ```bash
-curl -s -X POST "$BASE/api/v1/repos" \
+curl -s -X POST "$BASE/api/v1/projects" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url": "acme/widgets", "name": "Widgets"}'
@@ -596,13 +599,13 @@ curl -s -X POST "$BASE/api/v1/repos" \
 {"url": "acme/widgets", "name": "Widgets"}
 ```
 
-### `PATCH /api/v1/repos`
+### `PATCH /api/v1/projects`
 
-Rename a managed repository's label. The URL identifies the entry and never
+Rename a managed project's label. The URL identifies the entry and never
 changes, and tickets that already use it are not touched.
 
 ```bash
-curl -s -X PATCH "$BASE/api/v1/repos" \
+curl -s -X PATCH "$BASE/api/v1/projects" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url": "acme/widgets", "name": "Widgets monorepo"}'
@@ -616,13 +619,13 @@ Returns the renamed entry:
 
 An unknown URL answers `404`.
 
-### `DELETE /api/v1/repos`
+### `DELETE /api/v1/projects`
 
-Remove a repository from the managed list. Tickets are never changed, and an
+Remove a project from the managed list. Tickets are never changed, and an
 unknown URL is a no-op.
 
 ```bash
-curl -s -X DELETE "$BASE/api/v1/repos?url=acme/widgets" \
+curl -s -X DELETE "$BASE/api/v1/projects?url=acme/widgets" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN"
 ```
 

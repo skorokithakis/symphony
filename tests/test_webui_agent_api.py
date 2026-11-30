@@ -1027,6 +1027,34 @@ class TestReposAndModels:
         assert tracker.store.list_repos() == []
         assert stored is not None and stored.repo == "acme/widgets"
 
+    def test_projects_path_lists_and_writes_the_same_entries(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            added = _call(
+                port,
+                "POST",
+                "/api/v1/projects",
+                {"url": "acme/widgets", "name": "Widgets"},
+            )
+            listed = _call(port, "GET", "/api/v1/projects")
+            aliased = _call(port, "GET", "/api/v1/repos")
+            renamed = _call(
+                port,
+                "PATCH",
+                "/api/v1/projects",
+                {"url": "acme/widgets", "name": "Widgets monorepo"},
+            )
+            deleted = _call(port, "DELETE", "/api/v1/projects?url=acme%2Fwidgets")
+
+        assert added[0] == 201
+        assert added[1] == {"url": "acme/widgets", "name": "Widgets"}
+        assert listed[1] == {"projects": [{"url": "acme/widgets", "name": "Widgets"}]}
+        assert aliased[1] == {"repos": [{"url": "acme/widgets", "name": "Widgets"}]}
+        assert renamed[1] == {"url": "acme/widgets", "name": "Widgets monorepo"}
+        assert deleted[0] == 200
+        assert tracker.store.list_repos() == []
+
     def test_models_lists_the_configured_aliases_in_order(self, tmp_path: Path) -> None:
         models = {
             "strong": "anthropic/claude-opus-5",
@@ -1063,6 +1091,10 @@ class TestAuthOnEveryRoute:
             ("POST", "/api/v1/repos"),
             ("PATCH", "/api/v1/repos"),
             ("DELETE", "/api/v1/repos?url=x"),
+            ("GET", "/api/v1/projects"),
+            ("POST", "/api/v1/projects"),
+            ("PATCH", "/api/v1/projects"),
+            ("DELETE", "/api/v1/projects?url=x"),
             ("GET", "/api/v1/models"),
         ],
     )

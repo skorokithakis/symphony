@@ -968,11 +968,26 @@ def _repo_json(entry: RepoEntry) -> dict[str, Any]:
     return {"url": entry.url, "name": entry.name}
 
 
-def api_repos(request: Request) -> Response:
-    """List the managed repository entries."""
+def _repos_list(request: Request, key: str) -> Response:
+    """List the managed entries under ``key``.
+
+    ``/api/v1/repos`` and ``/api/v1/projects`` are the same list under two
+    names.  Only the top-level key differs, so the older path keeps answering
+    exactly what its callers already read.
+    """
     return json_response(
-        {"repos": [_repo_json(entry) for entry in request.app.store.list_repos()]}
+        {key: [_repo_json(entry) for entry in request.app.store.list_repos()]}
     )
+
+
+def api_repos(request: Request) -> Response:
+    """List the managed entries under the older ``repos`` key."""
+    return _repos_list(request, "repos")
+
+
+def api_projects(request: Request) -> Response:
+    """List the managed entries under the preferred ``projects`` key."""
+    return _repos_list(request, "projects")
 
 
 def api_repo_add(request: Request) -> Response:
@@ -1005,7 +1020,7 @@ def api_repo_rename(request: Request) -> Response:
         return error_response(
             "A repository URL is required.",
             'Send {"url": "the stored URL", "name": "the new label"}. '
-            "GET /api/v1/repos lists the stored URLs.",
+            "GET /api/v1/projects lists the stored URLs.",
             status=400,
         )
     if name is None:
@@ -1015,7 +1030,7 @@ def api_repo_rename(request: Request) -> Response:
     except TrackerNotFoundError:
         return error_response(
             f"No managed repository for {url}.",
-            "GET /api/v1/repos lists the stored URLs; POST /api/v1/repos "
+            "GET /api/v1/projects lists the stored URLs; POST /api/v1/projects "
             "adds a missing one. Tickets are never renamed by this call.",
             status=404,
         )
@@ -1028,8 +1043,8 @@ def api_repo_delete(request: Request) -> Response:
     if not url:
         return error_response(
             "A repository URL is required.",
-            "Send DELETE /api/v1/repos?url=<stored URL>. GET /api/v1/repos "
-            "lists the stored URLs.",
+            "Send DELETE /api/v1/projects?url=<stored URL>. "
+            "GET /api/v1/projects lists the stored URLs.",
             status=400,
         )
     request.app.store.remove_repo(url)
