@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.12.0](https://github.com/skorokithakis/symphony/compare/v0.11.0...v0.12.0) (2026-11-30)
+
+
+### Features
+
+* Add a settings page that edits config.yaml and restarts the daemon ([f2019c0](https://github.com/skorokithakis/symphony/commit/f2019c0f048920aae583ba5f0f8706ac6b306dc5))
+* Add file upload, download and delete to the agent API ([848e224](https://github.com/skorokithakis/symphony/commit/848e22452856aa9f651e9cfe5a4cf4b98de0b8aa))
+* Ignore the API title when automatic titles are on ([aaede67](https://github.com/skorokithakis/symphony/commit/aaede67e54306b34445033df0729ec6e14fdd6e0))
+* Let the agent attach files to web UI replies ([0cc5c4f](https://github.com/skorokithakis/symphony/commit/0cc5c4ff95f1e031a8e7839bdedf92008eb00eb0))
+* Show the state menu while an s shortcut sequence is armed ([417b9eb](https://github.com/skorokithakis/symphony/commit/417b9eb55d09ebb431bd52750cef81a40d426e6c))
+
+
+### Bug Fixes
+
+* Capitalise Symphony in the wordmark and page titles ([cc8b044](https://github.com/skorokithakis/symphony/commit/cc8b04490d0d01565ce18386734582e4ea11ed42))
+* Show the settings link in the dock on desktop and as a gear on phones ([dcc90b1](https://github.com/skorokithakis/symphony/commit/dcc90b10bdd633cb7e70bb085e928b3dddd32a68))
+* Use one font size for all live update steps ([f43375d](https://github.com/skorokithakis/symphony/commit/f43375d5ebf26d95b17d73b253a32a02af5fc5fe))
+
+
+### Documentation
+
+* Add a screenshot of inline images in tickets ([bb60589](https://github.com/skorokithakis/symphony/commit/bb60589dfa4f06cfd5e2401dadbc9cfa2425ab89))
+
 ## [0.11.0](https://github.com/skorokithakis/symphony/compare/v0.10.0...v0.11.0) (2026-11-29)
 
 
