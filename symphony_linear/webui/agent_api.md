@@ -114,8 +114,11 @@ A summary, returned by the list endpoint:
 
 `repo_url` is the ticket's project: a clone URL or an `owner/name` shorthand.
 `repo` is a deprecated alias: input may use either name, and every ticket
-object returns both with the same value. `repo` goes away at the end of
-January 2027, after which only `repo_url` remains.
+object returns both with the same value. Sending both with different values
+answers `400`; the same rule applies to `repo_url` and `url` on project
+writes. On a Draft edit, `null` or an empty string clears the repo URL.
+`repo` goes away at the end of January 2027, after which only `repo_url`
+remains.
 
 `title` falls back to the first line of the description while an automatic
 title is pending. `model` is the configured alias, or `null` for the agent's
@@ -370,6 +373,7 @@ curl -s -X POST "$BASE/api/v1/tickets" \
   "state_changed_at": "2026-11-25T09:00:00+00:00",
   "allowed_actions": ["stop"],
   "description": "Add a --dry-run flag to the importer and a test.",
+  "files": [],
   "agent_status": null,
   "comments": []
 }
@@ -491,6 +495,7 @@ curl -s -X POST "$BASE/api/v1/tickets/SYM-7/comments" \
   "kind": null,
   "body": "Please also cover the CSV path.",
   "questions": [],
+  "files": [],
   "created_at": "2026-11-25T09:45:00+00:00"
 }
 ```

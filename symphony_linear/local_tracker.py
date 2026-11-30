@@ -853,7 +853,7 @@ class LocalTicketStore:
         """Return copies of the managed repositories, A to Z by name.
 
         Sorting on read, not on write, keeps ``repos.json`` in insertion order
-        and gives every caller (the projects page, ``/api/v1/repos``) the
+        and gives every caller (the projects page, ``/api/v1/projects``) the
         same order as the editor's dropdown without each one re-sorting.
         """
         with self._lock:
