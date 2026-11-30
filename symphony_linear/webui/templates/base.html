@@ -2,9 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-{# viewport-fit=cover lets the page draw behind the Android gesture bar, which
-   Chrome otherwise paints itself (light, from the manifest, even in dark mode).
-   The dock pads itself with env(safe-area-inset-bottom), which is 0 without it.
+{# viewport-fit=cover lets the page draw behind the Android gesture bar in a
+   normal Chrome tab.  The dock pads itself with env(safe-area-inset-bottom),
+   which is 0 without it.  An installed app (WebAPK) does not get this: Chrome
+   155+ fills the area behind the gesture bar with the manifest's
+   background_color (crbug 575053132), and older versions with its theme_color.
+   That is one colour fixed at install, with no dark-mode variant on Android, so
+   manifest.webmanifest sets both to the dark --paper colour (#121222): dark
+   mode matches, and light mode shows a dark strip and a dark splash screen.
+   The theme-color tags below only colour the status bar.
    interactive-widget=resizes-content makes Chrome and Firefox on Android shrink
    the page when the keyboard opens.  Their default since Chrome 108 only shrinks
    the visual viewport, so the sticky reply composer stayed at the bottom of the
