@@ -34,8 +34,9 @@ the built-in backend and the optional Linear webhook receiver.
 - Python 3.11+, packaged with `hatchling` (see `pyproject.toml`).
 - `uv` for dependency management (`uv.lock` is committed). The venv is at
   `.venv/` — use `.venv/bin/python` and `.venv/bin/pytest` directly.
-- Runtime deps: `pyyaml`, `pydantic` v2, `httpx`, `jinja2` and
-  `markdown-it-py` (the last two only for the built-in backend's web UI).
+- Runtime deps: `pyyaml`, `pydantic` v2, `httpx`, plus `jinja2`,
+  `markdown-it-py` and `ruamel-yaml` (the last three only for the built-in
+  backend's web UI).
 - Dev deps: `pytest`.
 - External binaries required at runtime: `bwrap`, `git`, and the selected
   coding-agent CLI (`opencode`, `omp`, or `pi`). `bwrap` is optional in one
@@ -76,8 +77,10 @@ symphony_linear/
                     ticket.py (list, editor and ticket pages), files.py (uploaded-file serving),
                     markdown.py (safe Markdown), title.py (optional Anthropic
                     titles), summary.py (optional one-line reply summaries),
-                    agent_api.py + agent_api.md (the bearer-authenticated /api/v1
-                    API and its guide), templates/ and static/
+                    settings.py / settings_page.py (the config.yaml editor and
+                    its page), agent_api.py + agent_api.md (the
+                    bearer-authenticated /api/v1 API and its guide),
+                    templates/ and static/
   sandbox.py        run_in_sandbox() → builds the bwrap argv and returns a Popen; also the process-wide
                     switch that makes it start the command directly when the trial run has no bwrap
   agent_runner.py   Shared sandbox process runner; drains pipes and enforces turn watchdogs
@@ -318,38 +321,67 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   forbids it). Attachment paths in prompts name the host attachments dir
   instead of `/tmp/symphony-attachments` (`_attachment_mount` in
   `orchestrator.py`), because that mount exists only inside bwrap.
-- **The daemon workspace root is masked from the sandbox**, except the current
-  ticket's own dir. Because `run_in_sandbox` binds the whole host filesystem
-  read-only at `/` and the agent's cwd is `<workspace_root>/<ticket>/repo`,
-  `config.yaml` (live Linear/GitHub tokens), `state.json` and every sibling
-  ticket dir were readable with a plain `cat ../../config.yaml`.
-  `Orchestrator._sandbox_hide_paths_for` appends every workspace-root entry
-  except this ticket's to the configured `sandbox.hide_paths`, and all four
-  sandbox launch points use it (initial turn, resume turn, `.symphony/setup`,
-  QA serve). It is one rule rather than a list of known-sensitive names, so a
-  file added to that dir later is masked by default. Three details are
-  load-bearing. The list is rebuilt per call, because the set of ticket dirs
-  changes between turns. The exclusion compares `os.path.realpath` against
-  `compute_ticket_dir`, not directory names, because `sandbox.py` resolves
-  hide paths before mounting and a root-level symlink to the current ticket
-  would otherwise tmpfs over the ticket's own repo. An unlistable root raises
-  `WorkspaceError` and aborts the launch rather than falling back to the
-  configured paths: a dir can be unlistable while `config.yaml` stays readable
-  by name, so failing open is worst-case behaviour. Note that
-  `DEFAULT_HIDE_PATHS` deliberately does **not** cover this; masking is
-  computed, not configured. An absolute `dir_map` value can still punch
-  through, by design and without a containment check, so mapping the
-  workspace root — or any ancestor of it, which is the likelier accident —
-  re-exposes `config.yaml`. `_warn_if_dir_map_exposes_config` logs that once
-  from `run()` at startup. It warns rather than blocks on purpose: exposing
-  the workspace has legitimate uses, such as running Symphony on Symphony
-  where the agent needs a real `state.json`.
+- **The daemon workspace root is masked from the sandbox**, with only the
+  current ticket's own dir bound back. Because `run_in_sandbox` binds the whole
+  host filesystem read-only at `/` and the agent's cwd is
+  `<workspace_root>/<ticket>/repo`, `config.yaml` (live Linear/GitHub tokens),
+  `state.json`, `tickets/` and every sibling ticket dir were readable with a
+  plain `cat ../../config.yaml`.
+  `Orchestrator._sandbox_hide_paths_for` appends the workspace root itself to
+  the configured `sandbox.hide_paths`, and all four sandbox launch points use
+  it (initial turn, resume turn, `.symphony/setup`, QA serve), as does
+  `workspace._run_git_in_sandbox` and every other `run_in_sandbox` caller that
+  passes that list. A hide path that strictly contains the checkout's ticket
+  directory is treated by `run_in_sandbox` as a whole-subtree mask: one
+  `--tmpfs <path>`, then `--ro-bind <ticket_dir> <ticket_dir>`, and only then
+  the checkout's read-write bind.
+  The whole-subtree mask, rather than a mount per root entry, is load-bearing:
+  a file hidden with `--ro-bind /dev/null` becomes readable again once the host
+  replaces it with `os.replace` (the kernel detaches the mount — the settings
+  page now rewrites `config.yaml` while turns run), and an entry created in the
+  root after launch is visible through the read-only root bind. A `tmpfs` over
+  the directory has neither hole. The ticket directory is bound back read-only
+  (not read-write) because it holds `secrets.env`, `attachments/` and the
+  dir_map sources in `mounts/`; only `repo/` and the `/tmp` mount are writable.
+  Position in the argv is load-bearing too: the mask comes after the `/tmp`
+  bind (so a workspace root under the host `/tmp` is not shadowed by it) and
+  after the tool-state and `extra_rw_paths` binds (so neither can re-expose a
+  root that lives under one of them); the ticket-dir rebind comes before the
+  repo's read-write bind so the repo stays writable; and only `dir_map`'s
+  explicit binds follow it. Hiding the ticket directory itself fails closed
+  with `WorkspaceError`: only an ancestor mask emits the rebind, so masking the
+  ticket dir would start a sandbox whose cwd, `secrets.env` and `tmp/` are
+  gone; a hide path *inside* the checkout (`repo/.git`, say) is still an
+  ordinary mask, because it does not take the checkout with it.
+  `_sandbox_hide_paths_for` lists the root, and a root it cannot list raises
+  `WorkspaceError` and aborts the launch rather than masking without the
+  symlink targets. It lists the root for one reason only: a top-level
+  entry that is a symbolic link is hidden by the root `tmpfs`, but its
+  *target* is not, so the resolved target of every top-level symlink whose
+  target lies outside the root is appended to the hide list as well (the
+  per-entry mask this replaced resolved each entry and so covered the target —
+  `config.yaml` or `secrets/` symlinked out of the root would otherwise stay
+  readable at the target's real path; note the daemon refuses to write through
+  a symlinked `config.yaml` on the settings page, but a terminal can create
+  one). A target inside the root needs nothing, because the root mask covers
+  it. `DEFAULT_HIDE_PATHS` deliberately does **not**
+  cover the root, because masking is computed, not configured. An absolute
+  `dir_map` value can still punch through, by design and without a containment
+  check, so mapping the workspace root — or any ancestor of it, which is the
+  likelier accident — re-exposes `config.yaml`. `_warn_if_dir_map_exposes_config`
+  logs that once from `run()` at startup. It warns rather than blocks on
+  purpose: exposing the workspace has legitimate uses, such as running Symphony
+  on Symphony where the agent needs a real `state.json`.
 - **Per-repo secrets are copied, not mounted.** Before each of the four
   sandbox launches, `workspace.ensure_secrets_file` maps the repo URL to
   `<secrets_dir>/<host>/<path>.env` (default `<workspace>/secrets`) and copies
   it to `<ticket_dir>/secrets.env` (0600), or deletes a stale copy; the path
-  is passed as `SYMPHONY_SECRETS_FILE`. The values are never parsed or put
-  into the env. When a file was installed, both pipelines append
+  is passed as `SYMPHONY_SECRETS_FILE`. That path is built from the
+  *canonical* ticket directory (`os.path.realpath`), because the sandbox masks
+  the workspace root and binds the ticket directory back at its canonical
+  path: a path built from a workspace root reached through a symlink would
+  name an alias that is gone inside the sandbox. The values are never parsed
+  or put into the env. When a file was installed, both pipelines append
   `SECRETS_FILE_NOTE` (`orchestrator.py`) to the turn's message, before the
   question-format note, because nothing else tells the agent the file exists
   and the base prompt warns it away from secret files. A file bind was
@@ -488,6 +520,33 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   running QA serve never blocks a restart; it is relaunched after. Uncommitted
   edits do not move `HEAD`, so they never trigger it, and `execv` lives in
   `cli.py` (not the orchestrator) to keep the latter testable.
+- **A restart can also be asked for, and then it is not detection.** Another
+  thread (the web UI's settings page, after it has written and validated
+  `config.yaml`) calls `Orchestrator.request_restart()`, which sets a
+  `threading.Event` and calls `wake()` so the sleeping loop notices at once.
+  `run()` checks `_requested_restart_due()` before `_checkout_restart_due()` on
+  each iteration and breaks with the same empty-`_active_tasks` rule, returning
+  True so `cli.main` re-execs; a request deferred by in-flight tasks logs one
+  INFO line per request, not one per tick, and `is_restart_pending()` stays
+  True (that is the settings page's banner) until the request is acted on. The
+  request path does not skip checkout validation unconditionally: the caller
+  validated the config it saved, but if the package checkout's `HEAD` differs
+  from the `HEAD` `run()` recorded at startup, `_requested_restart_checkout_ok`
+  runs the same `validate_checkout` a checkout change runs, at most once per
+  new `HEAD` (`_restart_validation_failed_head`), because a failure leaves the
+  request pending and re-running a one-minute subprocess every tick would be
+  pointless. That memo is cleared by `request_restart` itself, so a *new*
+  request (another save on the settings page, even with an unchanged form)
+  validates the same `HEAD` again: the earlier failure may have been fixed, and
+  the human is explicitly asking for the restart. A failed or re-moved checkout
+  logs an error and keeps the old process running with the request pending; a
+  disabled watcher means there is no checkout to check. Note the comparison is
+  against the startup `HEAD`, not
+  `CheckoutWatcher.head`: the watcher advances its baseline even after a failed
+  validation, and restarting into the revision validation refused is the one
+  outcome this guard exists to prevent. The settings page asks for the restart
+  after every successful save, even one whose text did not change, which is why
+  its button says Save and restart.
 - **The `~/symphony` default workspace is created by an interactive run only.**
   `cli._resolve_workspace` keeps an explicit `--workspace` and a current
   directory holding `config.yaml` first (neither is ever created), and only
@@ -664,9 +723,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `LocalTicketStore`, which keeps one JSON file per ticket plus `counter.json`
   and `files/` under `<workspace>/tickets/`, loaded into memory at startup and
   written atomically. That directory deliberately lives in the workspace root:
-  the computed workspace-root masking (`_sandbox_hide_paths_for` hides every
-  entry except the current ticket's dir) then covers it. Move it and agents can
-  read other tickets.
+  the computed workspace-root masking (one `tmpfs` over the whole root in
+  `run_in_sandbox`) then covers it. Move it and agents can read other tickets.
 - **The web layer reads the orchestrator's state but never writes it.**
   Handlers receive the shared `StateManager` and copy `state.tickets` for
   lookups; they never call `save`/`upsert`/`remove` and never write
@@ -685,8 +743,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   is `<workspace>/webpush.json` (`webpush.py`), holding a VAPID P-256 key pair
   generated on first use and the subscriptions' endpoint + `p256dh` + `auth`.
   It must stay in the workspace root: the computed sandbox masking already
-  hides every root entry except the current ticket's dir, so agents cannot
-  read the subscriptions or the signing key. Writes are atomic
+  hides the whole root with one `tmpfs`, so agents cannot read the
+  subscriptions or the signing key. Writes are atomic
   (tempfile + `os.replace`) under one `threading.RLock`, because the web
   server thread adds subscriptions while the orchestrator thread removes
   them. `cli._create_tracker` builds the single store and exposes it as
@@ -969,6 +1027,49 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   APIs share one upload implementation and one inline/attachment rule. Files
   cannot be attached to an API comment, and `start: true` cannot carry them;
   the guide says to create a Draft, upload, then start.
+- **The settings page is the only web UI path that writes `config.yaml`.**
+  `webui/settings.py` is the core (reading, checking, saving) and
+  `webui/settings_page.py` the `GET /settings` and `POST /settings` handlers;
+  the editable set is fixed in `_FIELD_SPECS`, and `webui.port` and
+  `webui.host` are deliberately absent, because a wrong port removes the page
+  that would fix it. Writing uses ruamel.yaml's round-trip loader, so a save
+  rewrites only the fields whose typed value differs from what the form
+  displayed: comments, quoting, key order and every untouched key survive, and
+  an unchanged form writes nothing. What the form displays and compares comes
+  from pyyaml (`_startup_document`), the parser `load_config` itself uses, not
+  the round-trip loader's YAML 1.2 view, and booleans are shown with the
+  coercion pydantic then applies: `auto_branch: yes` shows as on, and so does
+  the *quoted* `auto_branch: "yes"` (a string to pyyaml, `True` to the model),
+  so editing another field cannot rewrite either to `false`. A new string is
+  emitted as a `DoubleQuotedScalarString` when pyyaml would read the plain
+  scalar as a boolean, null or number (`yes`, `on`, `null`, `0123`), so a
+  password typed that way survives the restart the save triggers. A field the
+  file holds as `${VAR}` is rendered read-only with its variable names and
+  ignores any submitted value, for the same reason the daemon, not the browser,
+  expands references; a `models:` id that is a reference is kept whatever the
+  POST says (removed, replaced, or submitted with a blank id), and the map is
+  updated entry by entry so untouched entries keep their comments and quoting.
+  `config.yaml` must be a regular file and is opened with `O_NOFOLLOW`: a
+  symbolic link or any non-regular file is refused with a `SettingsFileError`,
+  because the page replaces the file rather than writing through it. The form
+  carries the sha256 of the text it was built from and a mismatched
+  fingerprint is a 409 rather than an overwrite of an edit made meanwhile
+  (another tab, or a terminal); one process-wide lock serialises saves. A
+  save checks the whole result with `config.parse_config_text`, the function
+  `load_config` itself runs, plus `sandbox_path.agent_binary_error`, so the
+  page cannot store a config the daemon would refuse to start with — including
+  one whose referenced variable is unset and expands to an empty required
+  value; on failure it lists `ConfigError.errors` and leaves both files
+  alone. The same checks run when the submit changed nothing, before the
+  restart is requested, because an unchanged form can still hold a value that
+  no longer loads. A successful save writes the replaced text to
+  `config.yaml.previous` through a temp file and `os.replace` (0600), then
+  replaces `config.yaml` the same way, both files mode 0600, and then calls
+  `Orchestrator.request_restart` (see the restart-request invariant) and
+  answers 303 to `/settings`. The GET writes nothing, every rendered response
+  is `Cache-Control: no-store` (it shows live secrets, behind the password
+  inputs' Show toggle), the page sits behind the ordinary Basic auth with the
+  same-origin check on its POST, and it is not a `/api/v1` route.
 - **Only registered uploads are readable, and only four image types are
   inline.** `LocalTicketStore.read_file` serves a name only when it appears in
   the ticket's `files`, its `pending_files` or a comment's `files`;

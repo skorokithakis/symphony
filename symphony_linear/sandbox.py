@@ -91,6 +91,18 @@ def _expand(path: str) -> str:
     return os.path.realpath(expanded)
 
 
+def is_strict_ancestor(ancestor: str, path: str) -> bool:
+    """Return whether the directory *path* lies strictly inside *ancestor*.
+
+    Both arguments must already be resolved.  The ``endswith`` guard covers
+    ``/``: its prefix is ``/`` itself, never ``//``.  Public because the
+    orchestrator uses it on the resolved target of a workspace-root symlink,
+    to decide whether the root mask already covers that target.
+    """
+    prefix = ancestor if ancestor.endswith(os.sep) else ancestor + os.sep
+    return path != ancestor and path.startswith(prefix)
+
+
 def _run_unsandboxed(
     cmd: list[str],
     workspace_path: str,
@@ -167,7 +179,15 @@ def run_in_sandbox(
         hide_paths: List of host paths to conceal inside the sandbox.
             Directories are overlaid with an empty ``tmpfs``; files (including
             sockets) are replaced with ``/dev/null``.  ``~`` and symlinks are
-            expanded.
+            expanded.  A directory that strictly contains the checkout's
+            ticket directory is masked as a whole and the ticket directory is
+            bound back read-only, with the checkout itself still read-write:
+            that is how the daemon hides its workspace root (``config.yaml``,
+            ``state.json``, sibling ticket dirs), including entries created or
+            replaced after the sandbox starts.  Hiding the ticket directory
+            itself raises :class:`~symphony_linear.workspace.WorkspaceError`,
+            because only an ancestor mask binds the ticket directory back; a
+            path below it stays an ordinary hide.
         env: Environment variables to set for the sandboxed process.  The
             host environment is **not** inherited (``--clearenv`` is used).
             If *env* does not contain ``"PATH"``, the PATH is resolved in
@@ -232,6 +252,11 @@ def run_in_sandbox(
     local_share_dir = str(Path("~/.local/share").expanduser())
     expanded_workspace = _expand(workspace_path)
     expanded_tmp = _expand(tmp_path)
+    # The checkout always lives in ``<ticket_dir>/repo``, so its parent is the
+    # per-ticket directory that holds ``secrets.env``, ``attachments/`` and
+    # ``mounts/`` as well.  It is the unit bound back when a hide path masks a
+    # whole subtree (see step 5).
+    ticket_dir = os.path.dirname(expanded_workspace)
 
     # ------------------------------------------------------------------
     # Build bwrap argument list
@@ -253,17 +278,7 @@ def run_in_sandbox(
     #    caller must ensure the dir exists (--bind is fatal otherwise).
     bwrap_args.extend(["--bind", expanded_tmp, "/tmp"])
 
-    # 3. Read-write bind for the workspace
-    bwrap_args.extend(["--bind", expanded_workspace, expanded_workspace])
-
-    # 3a. Read-only bind for the per-ticket attachments directory (if any).
-    if attachments_path is not None:
-        expanded_attachments = _expand(attachments_path)
-        bwrap_args.extend(
-            ["--ro-bind", expanded_attachments, "/tmp/symphony-attachments"]
-        )
-
-    # 4. Read-write binds for tool caches and state (OpenCode, pip, etc.).
+    # 3. Read-write binds for tool caches and state (OpenCode, pip, etc.).
     #    Using --bind-try so missing dirs don't cause a fatal error.
     bwrap_args.extend(["--bind-try", cache_dir, cache_dir])
     bwrap_args.extend(["--bind-try", local_share_dir, local_share_dir])
@@ -292,15 +307,73 @@ def run_in_sandbox(
     bwrap_args.extend(["--bind-try", omp_dir, omp_dir])
     bwrap_args.extend(["--bind-try", pi_dir, pi_dir])
 
-    # 5. Extra read-write paths (applied before hide_paths so hide wins on
+    # 4. Extra read-write paths (applied before hide_paths so hide wins on
     #    collision — later bwrap mounts override earlier ones).
     if extra_rw_paths:
         for raw_path in extra_rw_paths:
             path = _expand(raw_path)
             bwrap_args.extend(["--bind", path, path])
 
-    # 6. Conceal sensitive paths
+    # 5. Mask every hide path that strictly contains the checkout's ticket
+    #    directory — in practice the daemon's workspace root — and bind the
+    #    ticket directory back.  Overlaying a tmpfs on just the root's entries
+    #    was not enough: a file hidden with ``--ro-bind /dev/null`` becomes
+    #    readable again once the host replaces it with ``os.replace`` (the
+    #    kernel detaches the mount; see the settings page rewriting
+    #    config.yaml), and entries created after launch are visible through
+    #    the read-only root bind.  A tmpfs over the directory has neither hole.
+    #    This sits after the tool-state and extra_rw binds so those cannot
+    #    re-expose a workspace root that lives under one of them, but before
+    #    dir_map, which is the one deliberate way to punch through a hide.
+    #    The ticket directory is bound back read-only because the agent's cwd
+    #    and ``secrets.env`` live under it; the checkout's own read-write bind
+    #    follows, so the repo stays writable.  Mounts are emitted shallowest
+    #    first so a nested ancestor cannot hide an earlier one's rebind.
+    ancestors: list[str] = []
+    concealed: list[str] = []
     for raw_path in hide_paths:
+        path = _expand(raw_path)
+        if os.path.isdir(path) and is_strict_ancestor(path, ticket_dir):
+            ancestors.append(path)
+            continue
+        # A hide path that *is* the ticket directory cannot be masked and
+        # bound back: only an ancestor mask emits the ``--ro-bind ticket_dir``
+        # below, so this one would start a sandbox whose cwd, ``secrets.env``
+        # and ``tmp/`` are gone.  Fail closed instead of building those mounts;
+        # a hide path inside the checkout (``repo/.git``, say) stays an
+        # ordinary mask, because it does not take the checkout with it.
+        # Imported at call time because ``workspace`` imports this module at
+        # the top, which would otherwise make the two unimportable in either
+        # order.
+        if path == ticket_dir:
+            from symphony_linear.workspace import WorkspaceError
+
+            raise WorkspaceError(
+                f"Hide path {path!r} is the ticket directory of the checkout "
+                f"{expanded_workspace!r}; masking it would hide the checkout "
+                f"itself. Remove it from sandbox.hide_paths."
+            )
+        concealed.append(raw_path)
+    for path in sorted(ancestors, key=len):
+        bwrap_args.extend(["--tmpfs", path])
+    if ancestors:
+        bwrap_args.extend(["--ro-bind", ticket_dir, ticket_dir])
+
+    # 5a. Read-write bind for the workspace (the checkout inside the ticket
+    #     directory), on top of the ticket directory's read-only bind.
+    bwrap_args.extend(["--bind", expanded_workspace, expanded_workspace])
+
+    # 5b. Read-only bind for the per-ticket attachments directory (if any).
+    if attachments_path is not None:
+        expanded_attachments = _expand(attachments_path)
+        bwrap_args.extend(
+            ["--ro-bind", expanded_attachments, "/tmp/symphony-attachments"]
+        )
+
+    # 6. Conceal sensitive paths.  Paths that strictly contain the ticket
+    #    directory were already handled as whole-subtree masks in step 5, so
+    #    they are not emitted again here.
+    for raw_path in concealed:
         path = _expand(raw_path)
         if os.path.isdir(path):
             # --tmpfs successfully overlays an existing directory, even under

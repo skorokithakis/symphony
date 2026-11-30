@@ -239,6 +239,13 @@
    not subscribed yet.  The VAPID public key rides in a data attribute because
    the script has to hand it to pushManager.subscribe, and the CSP forbids
    inline script. #}
+{# The settings link, in the header of the list pages.  The ticket page and
+   the editor keep their own narrower headers (and no dock on a phone), so they
+   reach settings by going back to a list first. #}
+{% macro settings_link() -%}
+<a class="icon-btn" href="/settings" aria-label="Settings" title="Settings"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.5"></circle><path d="M10 3.5v2M10 14.5v2M3.5 10h2M14.5 10h2M5.4 5.4l1.4 1.4M13.2 13.2l1.4 1.4M14.6 5.4l-1.4 1.4M6.8 13.2l-1.4 1.4"></path></svg></a>
+{%- endmacro %}
+
 {% macro push_bell(public_key) -%}
 {% if public_key %}
 <button class="icon-btn push-bell" type="button" id="push-bell" data-push-public-key="{{ public_key }}" aria-label="Enable notifications" title="Enable notifications" hidden>

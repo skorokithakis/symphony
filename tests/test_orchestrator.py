@@ -568,7 +568,10 @@ class TestNewTicketPipeline:
         # B3: verify hide_paths passed to run_initial
         mock_run_initial.assert_called_once()
         _, kwargs = mock_run_initial.call_args
-        assert kwargs.get("hide_paths") == ["/fake/secret"]
+        assert kwargs.get("hide_paths") == [
+            "/fake/secret",
+            str(orchestrator._workspace),
+        ]
 
         # Verify timeout_seconds defaults to global when project config has no override.
         assert kwargs.get("timeout_seconds") == 30
@@ -3594,7 +3597,10 @@ class TestTick:
         # The dirty check ran against the identifier-derived directory (not "").
         dirty_summary.assert_called_once()
         call_args = dirty_summary.call_args
-        assert call_args.args == (str(ws_dir), ["/fake/secret"])
+        assert call_args.args == (
+            str(ws_dir),
+            ["/fake/secret", str(orchestrator._workspace)],
+        )
         assert call_args.kwargs["tmp_path"] == str(ws_root / "TEAM-1" / "tmp")
         # First cleanup refused: state entry kept, dirty directory kept.
         ts = orchestrator._state.get("ticket-1")
@@ -5661,7 +5667,10 @@ class TestHidePaths:
             ):
                 orchestrator._resume_pipeline(ts)
         _, kwargs = launch.call_args
-        assert kwargs.get("hide_paths") == ["/fake/secret"]
+        assert kwargs.get("hide_paths") == [
+            "/fake/secret",
+            str(orchestrator._workspace),
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -5709,95 +5718,136 @@ class TestWorkspaceRootMasking:
         (root / "state.json").write_text('{"secret": true}')
         (root / "stray-file.txt").write_text("not a ticket dir")
 
-    def test_computed_list_masks_root_but_not_current_ticket(
+    def test_hide_list_masks_the_whole_workspace_root(
         self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
     ) -> None:
+        """The root is one hide path, not one per entry.
+
+        A per-entry mask could not cover a root entry created after launch, and
+        a file hidden with ``--ro-bind /dev/null`` became readable again when
+        the daemon replaced it with ``os.replace``.  ``run_in_sandbox`` tmpfs-es
+        the whole root and binds the current ticket dir back.
+        """
         orch = self._make_orchestrator(tmp_path, state_mgr, linear)
         root = orch._workspace
         self._populate_workspace_root(root)
 
         hide = orch._sandbox_hide_paths_for("TEAM-1")
 
-        # Configured hide paths are preserved first.
-        assert hide[0] == "/fake/secret"
-        # The current ticket dir stays visible...
+        # Configured hide paths are preserved first, then the root.
+        assert hide == ["/fake/secret", str(root)]
+        # Nothing inside the root is masked per entry: the root mask covers it
+        # and the current ticket dir is bound back by run_in_sandbox.
+        assert str(root / "TEAM-2") not in hide
+        assert str(root / "config.yaml") not in hide
         assert str(root / "TEAM-1") not in hide
-        # ...everything else in the root is masked: other tickets, secrets,
-        # and unknown entries (no allowlisting by name).
-        assert str(root / "TEAM-2") in hide
-        assert str(root / "config.yaml") in hide
-        assert str(root / "state.json") in hide
-        assert str(root / "stray-file.txt") in hide
 
-    def test_list_is_recomputed_per_call(
+    def test_hide_list_ignores_identifier_and_root_contents(
         self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
     ) -> None:
-        orch = self._make_orchestrator(tmp_path, state_mgr, linear)
-        root = orch._workspace
-        self._populate_workspace_root(root)
-        assert str(root / "TEAM-3") not in orch._sandbox_hide_paths_for("TEAM-1")
-
-        (root / "TEAM-3").mkdir()
-
-        assert str(root / "TEAM-3") in orch._sandbox_hide_paths_for("TEAM-1")
-
-    def test_exclusion_uses_canonical_ticket_dir(
-        self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
-    ) -> None:
-        """The exclusion is the ``compute_ticket_dir`` path, so the sanitized
-        name matches even when the raw identifier is not a valid dir name."""
+        """The mask no longer depends on the identifier's sanitized dir name or
+        on which entries exist yet; the sandbox derives the dir to bind back
+        from the mounted checkout instead."""
         orch = self._make_orchestrator(tmp_path, state_mgr, linear)
         root = orch._workspace
         root.mkdir()
         (root / "TEAM_1").mkdir()
-        (root / "TEAM-2").mkdir()
 
-        hide = orch._sandbox_hide_paths_for("TEAM/1")
+        assert orch._sandbox_hide_paths_for("TEAM/1") == [
+            "/fake/secret",
+            str(root),
+        ]
+        (root / "TEAM-3").mkdir()
+        assert orch._sandbox_hide_paths_for("TEAM-1") == [
+            "/fake/secret",
+            str(root),
+        ]
 
-        assert str(root / "TEAM_1") not in hide
-        assert str(root / "TEAM-2") in hide
-
-    def test_root_symlink_to_current_ticket_is_not_masked(
+    def test_root_symlink_to_current_ticket_does_not_create_a_second_mask(
         self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
     ) -> None:
-        """A root-level symlink resolving to the current ticket dir must not be
-        hidden: ``run_in_sandbox`` resolves hide paths, so masking it would
-        tmpfs the ticket's own repo."""
+        """A root-level symlink resolving to the current ticket dir is inside
+        the masked root like any other entry; the ticket dir is bound back from
+        the root mask, so the symlink never becomes a tmpfs over the repo."""
         orch = self._make_orchestrator(tmp_path, state_mgr, linear)
         root = orch._workspace
         root.mkdir()
         (root / "TEAM-1").mkdir()
-        (root / "TEAM-2").mkdir()
         os.symlink("TEAM-1", root / "alias")
 
         hide = orch._sandbox_hide_paths_for("TEAM-1")
 
         assert str(root / "alias") not in hide
-        assert str(root / "TEAM-1") not in hide
-        assert str(root / "TEAM-2") in hide
+        assert hide == ["/fake/secret", str(root)]
+
+    def test_root_symlinks_pointing_outside_the_root_are_masked_at_target(
+        self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
+    ) -> None:
+        """A link inside the root is hidden by the root's tmpfs, but its target
+        is not.  The per-entry mask this replaced resolved every entry and so
+        covered the target; a whole-root mask hides only the link, so the
+        resolved targets are appended explicitly."""
+        orch = self._make_orchestrator(tmp_path, state_mgr, linear)
+        root = orch._workspace
+        root.mkdir()
+        (root / "TEAM-1").mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        config = outside / "config.yaml"
+        config.write_text("api_key: super-secret\n")
+        secrets = outside / "secrets"
+        secrets.mkdir()
+        os.symlink(config, root / "config.yaml")
+        os.symlink(secrets, root / "secrets")
+
+        hide = orch._sandbox_hide_paths_for("TEAM-1")
+
+        assert hide[:2] == ["/fake/secret", str(root)]
+        assert set(hide[2:]) == {
+            os.path.realpath(config),
+            os.path.realpath(secrets),
+        }
+
+    @pytest.mark.skipif(
+        os.geteuid() == 0, reason="root bypasses directory permission checks"
+    )
+    def test_unlistable_workspace_root_fails_closed(
+        self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
+    ) -> None:
+        """The root is listed to find symlinks, so a root the daemon cannot
+        read is a launch failure rather than a mask with missing targets."""
+        orch = self._make_orchestrator(tmp_path, state_mgr, linear)
+        root = orch._workspace
+        root.mkdir()
+        root.chmod(0o300)
+        try:
+            with pytest.raises(WorkspaceError):
+                orch._sandbox_hide_paths_for("TEAM-1")
+        finally:
+            root.chmod(0o700)
 
     def test_custom_secrets_dir_outside_workspace_is_hidden(
         self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
     ) -> None:
         """A secrets_dir outside the workspace root is masked explicitly; the
-        root loop alone would leave it readable by the agent."""
+        root mask alone would leave it readable by the agent."""
         secrets = tmp_path / "custom-secrets"
         secrets.mkdir()
         orch = self._make_orchestrator(
             tmp_path, state_mgr, linear, secrets_dir=str(secrets)
         )
-        self._populate_workspace_root(orch._workspace)
+        root = orch._workspace
+        self._populate_workspace_root(root)
 
         hide = orch._sandbox_hide_paths_for("TEAM-1")
 
-        assert str(secrets) in hide
-        assert hide[0] == "/fake/secret"
+        assert hide == ["/fake/secret", str(root), str(secrets)]
 
     def test_default_secrets_dir_adds_nothing_extra(
         self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
     ) -> None:
-        """With no custom secrets_dir, <workspace>/secrets is masked once by
-        the root loop and not appended a second time."""
+        """With no custom secrets_dir, <workspace>/secrets is masked by the
+        root mask and not appended a second time."""
         orch = self._make_orchestrator(tmp_path, state_mgr, linear)
         root = orch._workspace
         self._populate_workspace_root(root)
@@ -5805,7 +5855,8 @@ class TestWorkspaceRootMasking:
 
         hide = orch._sandbox_hide_paths_for("TEAM-1")
 
-        assert hide.count(str(root / "secrets")) == 1
+        assert hide == ["/fake/secret", str(root)]
+        assert str(root / "secrets") not in hide
 
     def test_secrets_dir_ancestor_of_ticket_dir_fails_closed(
         self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
@@ -5835,72 +5886,6 @@ class TestWorkspaceRootMasking:
         with pytest.raises(WorkspaceError):
             orch._sandbox_hide_paths_for("TEAM-1")
 
-    @pytest.mark.skipif(
-        os.geteuid() == 0, reason="root bypasses directory permission checks"
-    )
-    def test_unlistable_workspace_root_raises_workspace_error(
-        self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
-    ) -> None:
-        """Fail closed: an unlistable root must raise rather than silently
-        dropping the workspace-root mask."""
-        orch = self._make_orchestrator(tmp_path, state_mgr, linear)
-        root = orch._workspace
-        root.mkdir()
-        root.chmod(0o300)  # write+execute, no read: iterdir raises PermissionError
-        try:
-            with pytest.raises(WorkspaceError):
-                orch._sandbox_hide_paths_for("TEAM-1")
-        finally:
-            root.chmod(0o700)
-
-    @pytest.mark.skipif(
-        os.geteuid() == 0, reason="root bypasses directory permission checks"
-    )
-    def test_unlistable_workspace_root_launches_no_sandbox(
-        self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
-    ) -> None:
-        """When the root cannot be listed, the pipeline aborts before setup or
-        the agent turn, so no sandbox is launched without the mask."""
-        orch = self._make_orchestrator(tmp_path, state_mgr, linear)
-        root = orch._workspace
-        root.mkdir()
-        root.chmod(0o300)
-        linear.set_response(
-            "get_project",
-            Project(
-                id="proj-1",
-                name="Test",
-                links=[
-                    ProjectLink(label="Repo", url="https://github.com/org/repo.git")
-                ],
-            ),
-        )
-        linear.set_response("get_issue", _make_issue(description="Fix"))
-        try:
-            with (
-                mock.patch(
-                    "symphony_linear.orchestrator.clone_workspace",
-                    return_value="/tmp/ws/TEAM-1",
-                ),
-                mock.patch(
-                    "symphony_linear.orchestrator.finalize_workspace",
-                ) as m_finalize,
-                mock.patch(
-                    "symphony_linear.orchestrator.load_project_config",
-                    return_value=ProjectConfig(),
-                ),
-                mock.patch(
-                    "symphony_linear.orchestrator.run_initial",
-                ) as m_oc,
-            ):
-                orch._new_ticket_pipeline(_make_issue())
-            # ensure_tmp_dir succeeded, so the abort came from the mask helper.
-            assert (root / "TEAM-1" / "tmp").is_dir()
-        finally:
-            root.chmod(0o700)
-        m_finalize.assert_not_called()
-        m_oc.assert_not_called()
-
     @pytest.mark.parametrize("launch_point", ["initial", "resume", "serve"])
     def test_root_masked_at_every_launch_point(
         self,
@@ -5909,20 +5894,17 @@ class TestWorkspaceRootMasking:
         linear: FakeLinearClient,
         launch_point: Literal["initial", "resume", "serve"],
     ) -> None:
-        """Every sandbox launch hides the workspace root's secrets and siblings."""
+        """Every sandbox launch masks the whole workspace root."""
         orch = self._make_orchestrator(
             tmp_path, state_mgr, linear, qa=launch_point == "serve"
         )
         root = orch._workspace
         root.mkdir()
         (root / "TEAM-2").mkdir()
+        (root / "config.yaml").write_text("api_key: super-secret\n")
         if launch_point == "resume":
             (root / "TEAM-1").mkdir()
             (root / "state.json").write_text('{"secret": true}')
-            secret = root / "state.json"
-        else:
-            (root / "config.yaml").write_text("api_key: super-secret\n")
-            secret = root / "config.yaml"
 
         if launch_point == "serve":
             _add_ticket_state(orch, workspace_path=str(root / "TEAM-1" / "repo"))
@@ -5994,24 +5976,18 @@ class TestWorkspaceRootMasking:
             hide = m_finalize.call_args.kwargs["sandbox_hide_paths"]
             initial_hide = m_initial.call_args.kwargs["hide_paths"]
             # The setup sandbox and the agent turn get the same mask, which
-            # includes the configured hide paths.
-            assert "/fake/secret" in hide
-            assert "/fake/secret" in initial_hide
-            assert str(root / "TEAM-2") in initial_hide
-            assert str(secret) in initial_hide
-            assert str(root / "TEAM-1") not in initial_hide
+            # includes the configured hide paths and the whole workspace root.
+            assert initial_hide == hide
 
-        assert "/fake/secret" in hide
-        assert str(root / "TEAM-2") in hide
-        assert str(secret) in hide
-        assert str(root / "TEAM-1") not in hide
+        assert hide == ["/fake/secret", str(root)]
 
-    def test_start_serve_excludes_checkout_when_identifier_changed(
+    def test_start_serve_masks_the_root_for_a_renamed_checkout(
         self, tmp_path: Path, state_mgr: StateManager, linear: FakeLinearClient
     ) -> None:
-        """An old-format state entry is not masked when the tracker now reports
-        a new-format identifier: the exclusion follows the mounted workspace
-        path, not today's identifier."""
+        """An old-format state entry is handled by the same root mask when the
+        tracker now reports a new-format identifier: the sandbox derives the
+        directory to bind back from the mounted checkout, not from the
+        identifier, so no per-entry exclusion is needed."""
         orch = self._make_orchestrator(tmp_path, state_mgr, linear, qa=True)
         root = orch._workspace
         root.mkdir()
@@ -6039,11 +6015,9 @@ class TestWorkspaceRootMasking:
 
         m_serve.assert_called_once()
         _, kwargs = m_serve.call_args
-        hide = kwargs["hide_paths"]
-        # The real checkout stays visible; everything else is masked.
-        assert str(old_ticket_dir) not in hide
-        assert str(root / "other-ticket") in hide
-        assert str(root / "config.yaml") in hide
+        # The whole root is masked, whichever directory name the checkout uses;
+        # the sandbox binds the mounted ticket dir back out of that mask.
+        assert kwargs["hide_paths"] == ["/fake/secret", str(root)]
 
 
 def _workspace_base_outside_tmp() -> Path:
@@ -6084,12 +6058,18 @@ class TestWorkspaceRootMaskingIntegration:
         script = (
             f'echo "CONFIG=[$(cat "{root}/config.yaml" 2>/dev/null)]"; '
             f'echo "SIBLING=[$(cat "{sibling}/repo/secret.txt" 2>/dev/null)]"; '
+            f'echo "ROOTLS=[$(ls -A "{root}" 2>/dev/null | tr "\\n" ",")]"; '
             f'echo "REPO=[$(cat "{repo}/repo-marker.txt" 2>/dev/null)]"; '
             f'echo "TMP=[$(cat /tmp/tmp-marker.txt 2>/dev/null)]"; '
             f'echo "ATT=[$(cat /tmp/symphony-attachments/att-marker.txt 2>/dev/null)]"; '
             f'echo "MOUNTS=[$(cat "{ticket}/mounts/mount-marker.txt" 2>/dev/null)]"; '
             f'echo "REPO_WRITE=$(touch "{repo}/wrote-inside.txt" 2>/dev/null '
-            f'&& echo ok || echo no)"'
+            f'&& echo ok || echo no)"; '
+            # The ticket dir itself is bound back read-only, so nothing outside
+            # repo/ and the /tmp mount (which is <ticket>/tmp on the host) is
+            # writable.
+            f'echo "TICKET_WRITE=$(touch "{ticket}/wrote-outside-repo.txt" '
+            f'2>/dev/null && echo ok || echo no)"'
         )
         proc = run_in_sandbox(
             cmd=["bash", "-c", script],
@@ -6176,19 +6156,187 @@ class TestWorkspaceRootMaskingIntegration:
                 sibling=sibling,
                 hide_paths=orch._sandbox_hide_paths_for("TEAM-1"),
             )
-            # config.yaml and state.json read as empty (the file branch binds
-            # /dev/null); the sibling ticket dir is empty and no secret leaks.
+            # The whole root is one tmpfs, so config.yaml, state.json, the
+            # sibling ticket dir and the root-level alias are simply absent.
             assert "CONFIG=[]" in masked, masked
             assert "SIBLING=[]" in masked, masked
+            assert "ROOTLS=[TEAM-1,]" in masked, masked
             assert "super-secret" not in masked, masked
             assert "sibling-secret" not in masked, masked
             # The current ticket's own dir is unaffected: repo (and repo write),
-            # tmp, attachments and mounts all stay reachable.
+            # tmp, attachments and mounts all stay reachable.  The ticket dir
+            # itself is read-only, so only repo/ and the /tmp mount accept writes.
             assert "REPO=[repo-visible]" in masked, masked
             assert "TMP=[tmp-visible]" in masked, masked
             assert "ATT=[att-visible]" in masked, masked
             assert "MOUNTS=[mount-visible]" in masked, masked
             assert "REPO_WRITE=ok" in masked, masked
+            assert "TICKET_WRITE=no" in masked, masked
+
+    def test_root_entries_created_or_replaced_after_launch_stay_hidden(
+        self, tmp_path: Path
+    ) -> None:
+        """The exposure this layout exists for: the sandbox is started first,
+        then the host creates a root entry and atomically replaces config.yaml
+        (as the settings page does) while the turn is running.  A per-entry
+        mask became readable again in both cases; a tmpfs over the root cannot.
+        """
+        if shutil.which("bwrap") is None:
+            pytest.skip("bwrap not available")
+
+        with tempfile.TemporaryDirectory(
+            prefix=".symphony-mask-", dir=str(_workspace_base_outside_tmp())
+        ) as tmp:
+            root = Path(tmp) / "workspaces"
+            ticket = root / "TEAM-1"
+            repo = ticket / "repo"
+            for path in (repo, ticket / "tmp"):
+                path.mkdir(parents=True)
+            (root / "config.yaml").write_text("api_key: old-secret\n")
+            (root / "state.json").write_text('{"secret": true}')
+
+            config = _make_config(
+                tmp_path, sandbox={"hide_paths": [], "extra_rw_paths": []}
+            )
+            state = StateManager(tmp_path / "state.json")
+            state.load()
+            orch = Orchestrator(
+                config=config,
+                state=state,
+                tracker=LinearTracker(  # type: ignore[arg-type]
+                    linear=FakeLinearClient(), config=config.linear
+                ),
+                workspace=root,
+            )
+
+            # <ticket>/tmp is /tmp inside the sandbox, so these are the handshake
+            # files: the sandbox signals it has started and waits for the host
+            # to finish mutating the root.
+            launched = ticket / "tmp" / "launched"
+            go = ticket / "tmp" / "go"
+            script = (
+                "touch /tmp/launched; "
+                "while [ ! -f /tmp/go ]; do sleep 0.05; done; "
+                f'echo "CONFIG=[$(cat "{root}/config.yaml" 2>/dev/null)]"; '
+                f'echo "STATE=[$(cat "{root}/state.json" 2>/dev/null)]"; '
+                f'echo "NEW=[$(cat "{root}/new-file.txt" 2>/dev/null)]"; '
+                f'echo "ROOTLS=[$(ls -A "{root}" 2>/dev/null | tr "\\n" ",")]"; '
+                f'echo "REPO=[$(cat "{repo}/repo-marker.txt" 2>/dev/null)]"; '
+                f'echo "REPO_WRITE=$(touch "{repo}/wrote-inside.txt" 2>/dev/null '
+                f'&& echo ok || echo no)"'
+            )
+            (repo / "repo-marker.txt").write_text("repo-visible")
+
+            proc = run_in_sandbox(
+                cmd=["bash", "-c", script],
+                workspace_path=str(repo),
+                tmp_path=str(ticket / "tmp"),
+                hide_paths=orch._sandbox_hide_paths_for("TEAM-1"),
+                env={"HOME": str(Path.home())},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            deadline = time.monotonic() + 60
+            while not launched.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert launched.exists(), "sandbox never signalled it had started"
+
+            # Mutate the host root exactly as the settings page does: atomic
+            # replacement of config.yaml, plus a brand-new entry.
+            replacement = root / ".config.yaml.new"
+            replacement.write_text("api_key: new-secret\n")
+            os.replace(replacement, root / "config.yaml")
+            (root / "new-file.txt").write_text("brand-new-secret")
+            go.write_text("go")
+
+            stdout, stderr = proc.communicate(timeout=120)
+            output = stdout.decode(errors="replace")
+            assert proc.returncode == 0, (
+                f"Sandbox failed with exit code {proc.returncode}\n"
+                f"stderr:\n{stderr.decode(errors='replace')}"
+            )
+            assert "CONFIG=[]" in output, output
+            assert "STATE=[]" in output, output
+            assert "NEW=[]" in output, output
+            assert "ROOTLS=[TEAM-1,]" in output, output
+            assert "new-secret" not in output, output
+            assert "brand-new-secret" not in output, output
+            assert "REPO=[repo-visible]" in output, output
+            assert "REPO_WRITE=ok" in output, output
+
+    def test_symlinked_config_outside_the_root_is_masked_at_its_target(
+        self, tmp_path: Path
+    ) -> None:
+        """A root-level symlink is hidden by the root tmpfs, its target is not.
+
+        This is the case the per-entry mask covered and the whole-root mask
+        does not: ``config.yaml`` linked out of the root would stay readable at
+        the target's own path, so ``_sandbox_hide_paths_for`` appends resolved
+        targets and this proves the sandbox honours them.
+        """
+        if shutil.which("bwrap") is None:
+            pytest.skip("bwrap not available")
+
+        with tempfile.TemporaryDirectory(
+            prefix=".symphony-mask-", dir=str(_workspace_base_outside_tmp())
+        ) as tmp:
+            root = Path(tmp) / "workspaces"
+            ticket = root / "TEAM-1"
+            repo = ticket / "repo"
+            outside = Path(tmp) / "outside"
+            for path in (repo, ticket / "tmp", outside):
+                path.mkdir(parents=True)
+            target = outside / "config.yaml"
+            target.write_text("api_key: symlink-secret\n")
+            os.symlink(target, root / "config.yaml")
+
+            config = _make_config(
+                tmp_path, sandbox={"hide_paths": [], "extra_rw_paths": []}
+            )
+            state = StateManager(tmp_path / "state.json")
+            state.load()
+            orch = Orchestrator(
+                config=config,
+                state=state,
+                tracker=LinearTracker(  # type: ignore[arg-type]
+                    linear=FakeLinearClient(), config=config.linear
+                ),
+                workspace=root,
+            )
+            script = (
+                f'echo "LINK=[$(cat "{root}/config.yaml" 2>/dev/null)]"; '
+                f'echo "TARGET=[$(cat "{target}" 2>/dev/null)]"; '
+                f'echo "REPO=[$(cat "{repo}/repo-marker.txt" 2>/dev/null)]"'
+            )
+            (repo / "repo-marker.txt").write_text("repo-visible")
+
+            def probe(hide_paths: list[str]) -> str:
+                proc = run_in_sandbox(
+                    cmd=["bash", "-c", script],
+                    workspace_path=str(repo),
+                    tmp_path=str(ticket / "tmp"),
+                    hide_paths=hide_paths,
+                    env={"HOME": str(Path.home())},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                stdout, stderr = proc.communicate(timeout=60)
+                assert proc.returncode == 0, (
+                    f"Sandbox failed with exit code {proc.returncode}\n"
+                    f"stderr:\n{stderr.decode(errors='replace')}"
+                )
+                return stdout.decode(errors="replace")
+
+            control = probe([])
+            assert "LINK=[api_key: symlink-secret]" in control, control
+            assert "TARGET=[api_key: symlink-secret]" in control, control
+
+            masked = probe(orch._sandbox_hide_paths_for("TEAM-1"))
+            assert "LINK=[]" in masked, masked
+            assert "TARGET=[]" in masked, masked
+            assert "symlink-secret" not in masked, masked
+            assert "REPO=[repo-visible]" in masked, masked
 
 
 # ---------------------------------------------------------------------------
@@ -8913,6 +9061,142 @@ class TestCheckoutRestart:
             "symphony_linear.orchestrator.validate_checkout", return_value=True
         ):
             assert orchestrator.run() is False
+
+
+# ---------------------------------------------------------------------------
+# Restart on request (the web UI's settings page)
+# ---------------------------------------------------------------------------
+
+
+class TestRequestedRestart:
+    def test_request_wakes_the_loop_and_reports_pending(
+        self, orchestrator: Orchestrator
+    ) -> None:
+        assert orchestrator.is_restart_pending() is False
+
+        orchestrator.request_restart()
+
+        assert orchestrator.is_restart_pending() is True
+        # Otherwise the request waits in _wake.wait() for a whole poll
+        # interval after the human pressed the button.
+        assert orchestrator._wake.is_set()
+
+    def test_deferred_while_task_in_flight_logs_once(
+        self, orchestrator: Orchestrator, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with orchestrator._task_lock:
+            orchestrator._active_tasks["ticket-1"] = Future()
+        orchestrator.request_restart()
+
+        with caplog.at_level(logging.INFO, logger="symphony_linear.orchestrator"):
+            assert orchestrator._requested_restart_due() is False
+            # The loop calls this every tick while a turn runs; one line per
+            # request, not one per tick.
+            assert orchestrator._requested_restart_due() is False
+
+        assert (
+            caplog.text.count(
+                "Restart requested; deferred until 1 active task(s) finish"
+            )
+            == 1
+        )
+        assert orchestrator.is_restart_pending() is True
+
+        with orchestrator._task_lock:
+            orchestrator._active_tasks.clear()
+        with caplog.at_level(logging.INFO, logger="symphony_linear.orchestrator"):
+            assert orchestrator._requested_restart_due() is True
+        assert "Restart requested; restarting" in caplog.text
+        # Cleared as it is acted on, so the banner goes away.
+        assert orchestrator.is_restart_pending() is False
+
+    def test_a_second_request_after_a_deferral_logs_again(
+        self, orchestrator: Orchestrator, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Each request gets one deferral line; the flag is not sticky."""
+        with orchestrator._task_lock:
+            orchestrator._active_tasks["ticket-1"] = Future()
+
+        orchestrator.request_restart()
+        with caplog.at_level(logging.INFO, logger="symphony_linear.orchestrator"):
+            assert orchestrator._requested_restart_due() is False
+
+        with orchestrator._task_lock:
+            orchestrator._active_tasks.clear()
+        assert orchestrator._requested_restart_due() is True
+
+        with orchestrator._task_lock:
+            orchestrator._active_tasks["ticket-2"] = Future()
+        orchestrator.request_restart()
+        with caplog.at_level(logging.INFO, logger="symphony_linear.orchestrator"):
+            assert orchestrator._requested_restart_due() is False
+
+        assert caplog.text.count("Restart requested; deferred until") == 2
+
+    def test_a_new_request_revalidates_a_head_that_already_failed(
+        self, orchestrator: Orchestrator
+    ) -> None:
+        """A failed checkout validation is cached per HEAD, but a new request
+        (another save on the settings page) must check again: the earlier
+        failure may have been fixed, and the human is asking for a restart."""
+        watcher = _FakeCheckoutWatcher("aaa", "bbb")
+        orchestrator._checkout_watcher = watcher
+        orchestrator._checkout_head_at_start = "aaa"
+
+        with mock.patch(
+            "symphony_linear.orchestrator.validate_checkout", return_value=False
+        ) as mock_validate:
+            orchestrator.request_restart()
+            assert orchestrator._requested_restart_due() is False
+            # The same request on later ticks does not run the minute-long
+            # check again.
+            assert orchestrator._requested_restart_due() is False
+            assert mock_validate.call_count == 1
+
+            orchestrator.request_restart()
+            assert orchestrator._requested_restart_due() is False
+            assert mock_validate.call_count == 2
+
+        # The request stays pending: the banner keeps showing and the old code
+        # keeps running.
+        assert orchestrator.is_restart_pending() is True
+
+    def test_run_restarts_on_a_request_from_another_thread(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        """The request wakes the sleeping loop and re-executes the daemon."""
+        linear.set_response("list_triggered_issues", [])
+        orchestrator._config.poll_interval_seconds = 30
+        orchestrator._install_signal_handlers = lambda: None  # type: ignore[method-assign]
+
+        ticked = threading.Event()
+        orchestrator._tick = lambda: ticked.set()  # type: ignore[method-assign]
+
+        shutdown_called = threading.Event()
+        original_shutdown = orchestrator._shutdown_handler
+
+        def spy_shutdown() -> None:
+            shutdown_called.set()
+            original_shutdown()
+
+        orchestrator._shutdown_handler = spy_shutdown  # type: ignore[method-assign]
+
+        result: list[bool] = []
+        thread = threading.Thread(target=lambda: result.append(orchestrator.run()))
+        thread.start()
+        try:
+            assert ticked.wait(timeout=5)
+            orchestrator.request_restart()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+        finally:
+            if thread.is_alive():
+                orchestrator._shutdown.set()
+                orchestrator._wake.set()
+                thread.join(timeout=5)
+
+        assert result == [True]
+        assert shutdown_called.is_set()
 
 
 # ---------------------------------------------------------------------------

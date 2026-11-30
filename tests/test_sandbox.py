@@ -21,6 +21,7 @@ from unittest.mock import patch
 import pytest
 
 from symphony_linear.sandbox import run_in_sandbox
+from symphony_linear.workspace import WorkspaceError
 
 pytestmark = pytest.mark.integration
 
@@ -484,3 +485,68 @@ class TestRunInSandbox:
         assert not (Path("/tmp") / marker).exists(), (
             f"Sandbox wrote to the host /tmp: /tmp/{marker} exists"
         )
+
+
+class TestWorkspaceRootMasking:
+    """A hide path that contains the ticket dir masks the whole subtree.
+
+    The daemon uses this to hide its workspace root in one mount, so a root
+    entry created or atomically replaced after launch is unreachable.  The
+    argument order is load-bearing: the tmpfs must come after the /tmp bind
+    and before the ticket dir's read-only rebind, which in turn must come
+    before the checkout's read-write bind.
+    """
+
+    def _argv(self, tmp_path: Path, hide_paths: list[str]) -> list[str]:
+        root = tmp_path / "ws"
+        repo = root / "TEAM-1" / "repo"
+        repo.mkdir(parents=True)
+        (root / "TEAM-1" / "tmp").mkdir()
+        with (
+            patch(
+                "symphony_linear.sandbox.shutil.which", return_value="/usr/bin/bwrap"
+            ),
+            patch("symphony_linear.sandbox.subprocess.Popen") as popen_mock,
+        ):
+            run_in_sandbox(
+                cmd=["echo", "hello"],
+                workspace_path=str(repo),
+                tmp_path=str(root / "TEAM-1" / "tmp"),
+                hide_paths=hide_paths,
+                env={"HOME": str(Path.home())},
+            )
+        return popen_mock.call_args[0][0]
+
+    def test_root_hide_tmpfs_then_ticket_dir_then_checkout(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "ws"
+        ticket = root / "TEAM-1"
+        repo = ticket / "repo"
+
+        args = self._argv(tmp_path, [str(root)])
+        triples = list(zip(args, args[1:], args[2:]))
+
+        # One tmpfs for the whole root, not one mount per entry.
+        assert triples.count(("--tmpfs", str(root), "--ro-bind")) == 1
+        assert ("--ro-bind", str(ticket), str(ticket)) in triples
+        assert ("--bind", str(repo), str(repo)) in triples
+        # /tmp first (a workspace under the host /tmp must not be shadowed),
+        # then the root mask, then the read-only rebind, then the rw checkout.
+        assert (
+            triples.index(("--bind", str(ticket / "tmp"), "/tmp"))
+            < triples.index(("--tmpfs", str(root), "--ro-bind"))
+            < triples.index(("--ro-bind", str(ticket), str(ticket)))
+            < triples.index(("--bind", str(repo), str(repo)))
+        )
+        assert args[args.index("--chdir") + 1] == str(repo)
+
+    def test_hiding_the_ticket_dir_fails_closed(self, tmp_path: Path) -> None:
+        """A hide path that *is* the ticket directory cannot be bound back: the
+        rebind only exists for an ancestor mask, so masking it would hide the
+        checkout, its ``secrets.env`` and its ``tmp/`` for good.  The launch
+        fails instead of starting a sandbox with no cwd."""
+        ticket = tmp_path / "ws" / "TEAM-1"
+
+        with pytest.raises(WorkspaceError):
+            self._argv(tmp_path, [str(ticket)])

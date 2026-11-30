@@ -10,9 +10,11 @@ import yaml
 from symphony_linear.config import (
     DEFAULT_HIDE_PATHS,
     AppConfig,
+    ConfigError,
     _expand,
     _expand_values,
     load_config,
+    parse_config_text,
 )
 
 
@@ -707,3 +709,48 @@ class TestWebhookConfig:
             match="webhook block requires a 'linear:' backend",
         ):
             load_config(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Shared text checks (used by the web UI settings page)
+# ---------------------------------------------------------------------------
+
+
+class TestParseConfigText:
+    def test_the_same_checks_run_on_text_in_memory(self) -> None:
+        config = parse_config_text(
+            "webui:\n  port: 8080\n  password: secret\n",
+            source=Path("config.yaml"),
+        )
+
+        assert config.webui is not None
+        assert config.webui.port == 8080
+
+    def test_expansion_and_defaults_still_apply(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SYM_TEST_PASSWORD", "hunter2")
+
+        config = parse_config_text(
+            "webui:\n  port: 8080\n  password: ${SYM_TEST_PASSWORD}\n",
+            source=Path("config.yaml"),
+        )
+
+        assert config.webui is not None
+        assert config.webui.password == "hunter2"
+        assert config.poll_interval_seconds == 30
+
+    def test_errors_are_also_available_as_separate_lines(self) -> None:
+        text = "webui:\n  port: 8080\n  password: secret\npoll_interval_seconds: 0\n"
+
+        with pytest.raises(ConfigError) as excinfo:
+            parse_config_text(text, source=Path("config.yaml"))
+
+        assert any(
+            line.startswith("poll_interval_seconds:") for line in excinfo.value.errors
+        )
+        assert "poll_interval_seconds" in str(excinfo.value)
+
+    def test_a_missing_tracker_block_is_still_rejected(self) -> None:
+        with pytest.raises(ConfigError, match="No tracker backend"):
+            parse_config_text("poll_interval_seconds: 10\n", source=Path("config.yaml"))

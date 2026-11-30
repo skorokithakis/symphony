@@ -54,6 +54,17 @@ class WebUIApp:
     config: AppConfig
     on_wake: Callable[[], None]
     static_root: Path
+    #: The workspace directory holding ``config.yaml``.  The settings page is
+    #: the only reader and writer of that file; the server derives this from
+    #: the ticket store's layout unless the CLI passes the resolved workspace.
+    workspace_dir: Path
+    #: The orchestrator's ``request_restart``, called by the settings page
+    #: after a successful save.  ``None`` means the page saves without asking
+    #: for a restart (tests, and any other construction path).
+    request_restart: Callable[[], None] | None = None
+    #: The orchestrator's ``is_restart_pending``, which the settings page turns
+    #: into a banner.  ``None`` means the banner is never shown.
+    is_restart_pending: Callable[[], bool] | None = None
     #: Shared with the tracker, which suppresses the Needs Input push while
     #: this ticket's page is being watched.  ``None`` means no presence
     #: tracking (tests and other construction paths).

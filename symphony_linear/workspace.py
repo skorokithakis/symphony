@@ -456,9 +456,13 @@ def ensure_secrets_file(
     """
     resolved_dir = resolve_secrets_dir(secrets_dir, workspace_root)
     source = repo_secrets_path(repo_url, resolved_dir)
-    target = os.path.join(
-        compute_ticket_dir(ticket_identifier, workspace_root), _SECRETS_FILE
-    )
+    # The sandbox masks the whole workspace root and binds the ticket directory
+    # back at its canonical path.  A path built from a workspace root that is
+    # itself reached through a symlink would name an alias that is gone inside
+    # the sandbox, so the exported path would point at a file the agent cannot
+    # read.
+    ticket_dir = os.path.realpath(compute_ticket_dir(ticket_identifier, workspace_root))
+    target = os.path.join(ticket_dir, _SECRETS_FILE)
     _check_containment(target, workspace_root)
 
     if source is not None and os.path.isfile(source):

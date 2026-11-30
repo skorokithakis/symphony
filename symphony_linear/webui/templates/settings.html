@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% from "_macros.html" import dock, push_bell %}
+
+{% block title %}Settings · Symphony{% endblock %}
+
+{% block scripts %}<script src="{{ static_url('settings.js') }}" defer></script>{% endblock %}
+
+{# One model alias row, used for the saved rows and for the empty clone the
+   Add button copies.  The id input of a ${VAR} row is readonly rather than
+   disabled: a disabled input is not submitted, and the settings core drops a
+   row whose id is missing. #}
+{% macro model_row(row) -%}
+<div class="model-row" data-settings-model-row>
+  <input class="input mono model-alias" name="model_alias" type="text" value="{{ row.alias if row else '' }}" placeholder="alias" aria-label="Model alias">
+  {% if row and row.is_reference %}
+  <input class="input mono model-id" name="model_id" type="text" value="{{ row.id }}" readonly title="Set from environment variable {{ row.env_variables|join(', ') }}" aria-label="Model id">
+  {% else %}
+  <input class="input mono model-id" name="model_id" type="text" value="{{ row.id if row else '' }}" placeholder="provider/model" aria-label="Model id">
+  {% endif %}
+  <button class="icon-btn" type="button" data-model-remove aria-label="Remove this model"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"></path></svg></button>
+</div>
+{%- endmacro %}
+
+{% block content %}
+<header class="bar">
+  <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
+  {{ push_bell(push_public_key) }}
+</header>
+<main class="home">
+  <h1 class="page-t">Settings</h1>
+  <p class="page-sub">These values live in config.yaml. Saving checks the whole file and restarts Symphony when the running turns finish.</p>
+
+  {% if page.restart_pending %}
+  <div class="alert alert--warn" role="status">
+    <svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>
+    <p>Restart pending. Symphony is waiting for running turns to finish.</p>
+  </div>
+  {% endif %}
+
+  {% if page.errors %}
+  <div class="alert alert--error" role="alert">
+    <svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>
+    <div>
+      <p class="alert-t">The settings were not saved</p>
+      <ul class="settings-errors">
+        {% for error in page.errors %}<li>{{ error }}</li>{% endfor %}
+      </ul>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if page.form %}
+  <form class="repo-form settings-form" id="settings-form" method="post" action="/settings">
+    <input type="hidden" name="fingerprint" value="{{ page.form.fingerprint }}">
+
+    {% for row in page.rows %}
+    {% set field = row.field %}
+    {% set field_id = "setting-" ~ (field.key|replace(".", "-")) %}
+    {% if field.is_reference %}
+    <div class="field">
+      <span class="label">{{ row.label }}</span>
+      <p class="settings-ref">Set from environment variable{% if field.env_variables|length != 1 %}s{% endif %}
+        {% for variable in field.env_variables %}<code>{{ variable }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+      {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
+    </div>
+    {% elif field.kind == "bool" %}
+    <div class="field">
+      {# The hidden input follows the checkbox on purpose: a browser submits
+         the controls in document order, so a checked box sends "on" first and
+         an unchecked one sends only the hidden value.  One of the two must
+         always be present, because an absent key means "unchanged". #}
+      <label class="check" for="{{ field_id }}"><input type="checkbox" id="{{ field_id }}" name="{{ field.key }}" value="on"{% if field.value == "true" %} checked{% endif %}> {{ row.label }}</label>
+      <input type="hidden" name="{{ field.key }}" value="">
+      {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
+    </div>
+    {% elif field.kind == "password" %}
+    <div class="field">
+      <label for="{{ field_id }}">{{ row.label }}{% if field.optional %} <span class="field-note">optional</span>{% endif %}</label>
+      <div class="input-group">
+        <input class="input" id="{{ field_id }}" name="{{ field.key }}" type="password" value="{{ field.value }}" autocomplete="new-password">
+        <button class="btn btn--quiet" type="button" data-reveal="{{ field_id }}" aria-pressed="false">Show</button>
+      </div>
+      {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
+    </div>
+    {% elif field.kind == "select" %}
+    <div class="field">
+      <label for="{{ field_id }}">{{ row.label }}</label>
+      <select class="input" id="{{ field_id }}" name="{{ field.key }}">
+        {% for choice in field.choices %}<option value="{{ choice }}"{% if choice == field.value %} selected{% endif %}>{{ choice }}</option>{% endfor %}
+      </select>
+      {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
+    </div>
+    {% elif field.kind in ("int", "float") %}
+    <div class="field">
+      <label for="{{ field_id }}">{{ row.label }}{% if field.optional %} <span class="field-note">optional</span>{% endif %}</label>
+      <input class="input" id="{{ field_id }}" name="{{ field.key }}" type="number" {% if field.kind == "int" %}step="1" inputmode="numeric"{% else %}step="any" inputmode="decimal"{% endif %} value="{{ field.value }}">
+      {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
+    </div>
+    {% else %}
+    <div class="field">
+      <label for="{{ field_id }}">{{ row.label }}{% if field.optional %} <span class="field-note">optional</span>{% endif %}</label>
+      <input class="input" id="{{ field_id }}" name="{{ field.key }}" type="text" value="{{ field.value }}" autocomplete="off">
+      {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
+    </div>
+    {% endif %}
+    {% endfor %}
+
+    <section class="group">
+      <h2 class="group-h"><span class="page-sub">Model aliases</span></h2>
+      <p class="field-note">A <code>Model: &lt;alias&gt;</code> label on a ticket, or on its project, passes the alias's model id to the agent.</p>
+      <input type="hidden" name="models_present" value="1">
+      <div class="model-rows" data-settings-model-rows>
+        {% for row in page.form.models %}{{ model_row(row) }}{% endfor %}
+      </div>
+      <template id="model-row-template">{{ model_row(none) }}</template>
+      <div><button class="btn" type="button" id="model-add">Add a model</button></div>
+    </section>
+
+    <div class="form-actions">
+      <button class="btn btn--primary" type="submit">Save and restart</button>
+    </div>
+  </form>
+  {% endif %}
+</main>
+{{ dock("", needs_input_count) }}
+{% endblock %}

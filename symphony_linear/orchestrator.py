@@ -27,7 +27,7 @@ from symphony_linear.project_config import (
     ProjectConfigError,
     load_project_config,
 )
-from symphony_linear.sandbox import is_sandboxed
+from symphony_linear.sandbox import is_sandboxed, is_strict_ancestor
 from symphony_linear.state import SessionRecord, StateManager, TicketState, TicketStatus
 from symphony_linear.tracker import (
     ReplyFiles,
@@ -351,6 +351,28 @@ class Orchestrator:
         # restart waiting on in-flight tasks is reported once per new HEAD
         # rather than once per poll tick.
         self._restart_deferred_head: str | None = None
+        # The checkout's HEAD when this process started, set in run().  A
+        # requested restart compares against this rather than against
+        # watcher.head: the watcher advances its baseline even when validation
+        # failed, and restarting into the revision validation just refused is
+        # exactly what must not happen.
+        self._checkout_head_at_start: str | None = None
+        # A HEAD that already failed validation for the pending request, so a
+        # request waiting on a broken checkout does not run the minute-long
+        # check on every poll tick.
+        self._restart_validation_failed_head: str | None = None
+
+        # A restart asked for by another thread (the web UI's settings page)
+        # rather than observed by the checkout watcher.  It is a separate
+        # Event from _shutdown because run() must tell "exit" apart from
+        # "restart".  The caller validated the config it just wrote before
+        # asking (see rep-lrsle); what still needs validating here is the
+        # package checkout, if it moved since startup.
+        self._restart_requested = threading.Event()
+        # Whether the deferral of the current request was already logged.
+        # Unlike a HEAD change, a request is a one-shot flag, so this only
+        # needs to be a boolean, and it is reset with the request itself.
+        self._restart_request_deferred_logged = False
 
     # ==================================================================
     # Public API
@@ -363,6 +385,39 @@ class Orchestrator:
         """
         self._wake.set()
 
+    def request_restart(self) -> None:
+        """Ask the poll loop to restart the daemon.
+
+        Safe to call from any thread (e.g. the web UI's settings page, after
+        it has written and validated ``config.yaml``).  The restart goes
+        through the checkout restarter: ``run()`` returns True and
+        ``cli.main`` re-executes the daemon with the same argv, so the new
+        process picks the new config up.  It waits for in-flight tasks to
+        finish, exactly like a checkout change, because re-executing the
+        process kills them.  If the package checkout also moved since startup,
+        it is validated first, as a checkout change is; a failure keeps the
+        request pending and the old code running, and a later request (another
+        save on the settings page) validates that same HEAD again.
+        """
+        self._restart_requested.set()
+        # A new request gets a fresh checkout check even when the HEAD that
+        # failed before has not moved: the settings page asks again because a
+        # human changed the config, and the earlier failure may well have been
+        # fixed (or was a transient failure of the validation subprocess).
+        self._restart_validation_failed_head = None
+        # The poll loop sleeps in _wake.wait(), so without this the restart
+        # would wait up to a poll interval after the human pressed the button.
+        self.wake()
+
+    def is_restart_pending(self) -> bool:
+        """Return whether a requested restart is still waiting to happen.
+
+        True from ``request_restart()`` until ``run()`` acts on it, so the web
+        UI can show a banner.  Never True for the checkout watcher's own
+        restart, which keeps no request state until it fires.
+        """
+        return self._restart_requested.is_set()
+
     def set_webhook_server(self, server: WebhookServer) -> None:
         """Attach a WebhookServer to be started/stopped with the daemon.
 
@@ -373,10 +428,12 @@ class Orchestrator:
         self._webhook_server = server
 
     def run(self) -> bool:
-        """Run the poll loop until shutdown or a checkout-triggered restart.
+        """Run the poll loop until shutdown or a restart.
 
-        Returns True when the daemon should be re-executed into a new
-        revision of its own checkout, False on an ordinary shutdown.  The
+        Returns True when the daemon should be re-executed, False on an
+        ordinary shutdown.  A restart comes from the checkout watcher, when
+        the package checkout moved, or from :meth:`request_restart`, when
+        another thread wrote a new config; both wait for in-flight tasks.  The
         re-exec itself lives in ``cli.main`` so this method stays testable.
         """
         self._install_signal_handlers()
@@ -387,6 +444,7 @@ class Orchestrator:
         self._warn_if_dir_map_exposes_config()
         if self._checkout_watcher is None:
             self._checkout_watcher = CheckoutWatcher()
+        self._checkout_head_at_start = self._checkout_watcher.head
         self._recover_state()
         if self._webhook_server is not None:
             self._webhook_server.start()
@@ -407,11 +465,11 @@ class Orchestrator:
                 # exiting.
                 if self._shutdown.is_set():
                     break
-                if self._checkout_restart_due():
+                if self._requested_restart_due() or self._checkout_restart_due():
                     restart_requested = True
                     break
                 if self._shutdown.is_set():
-                    # A signal landed while the checkout was being checked or
+                    # A signal landed while a restart was being checked or
                     # validated; honour it instead of running another tick.
                     break
                 try:
@@ -425,6 +483,95 @@ class Orchestrator:
         # A signal that landed during cleanup still means "exit", not
         # "restart": only report a restart if no shutdown was requested.
         return restart_requested and not self._shutdown.is_set()
+
+    def _requested_restart_due(self) -> bool:
+        """Return True when a requested restart can happen now.
+
+        Called once per loop iteration, *before* ``_tick``, like
+        :meth:`_checkout_restart_due` and under the same rule: only ``_tick``
+        schedules work, so an empty ``_active_tasks`` here means nothing can
+        start between this check and the shutdown handler.  A re-exec kills
+        in-flight turns, so a request only defers them, never cancels them.
+        """
+        if not self._restart_requested.is_set():
+            return False
+        with self._task_lock:
+            active = len(self._active_tasks)
+        if active:
+            if not self._restart_request_deferred_logged:
+                self._restart_request_deferred_logged = True
+                logger.info(
+                    "Restart requested; deferred until %d active task(s) finish",
+                    active,
+                )
+            return False
+        if not self._requested_restart_checkout_ok():
+            return False
+        # Cleared before the loop breaks so is_restart_pending() stops
+        # reporting a restart that is already under way.
+        self._restart_requested.clear()
+        self._restart_request_deferred_logged = False
+        self._restart_validation_failed_head = None
+        logger.info("Restart requested; restarting")
+        return True
+
+    def _requested_restart_checkout_ok(self) -> bool:
+        """Validate a checkout that moved since startup, before restarting.
+
+        The settings page checks the config it wrote, but if the package
+        checkout itself moved under the running process (a pull, a rebase),
+        the new code was never checked.  Restarting into it would replace a
+        working daemon with one that may not even load its config, so the same
+        validation the checkout watcher runs happens here first.
+
+        The request stays pending on failure: nothing clears the event, so the
+        banner remains and the next HEAD change tries again.  A HEAD that
+        already failed is not validated every tick, because the check is a
+        subprocess with a one-minute timeout; a new request clears that memo
+        (see :meth:`request_restart`) so another save on the settings page
+        tries the same HEAD once more.  Watcher disabled (no checkout) means
+        there is nothing to validate.
+        """
+        watcher = self._checkout_watcher
+        if watcher is None or watcher.disabled:
+            return True
+        current = watcher.read_head()
+        if current is None:
+            return True
+        start = self._checkout_head_at_start
+        if start is None:
+            # No run() (a direct call from a test) or no HEAD at startup.
+            # The watcher's baseline is the best available "at start" value.
+            start = watcher.head
+            self._checkout_head_at_start = start
+        if current == start:
+            return True
+        if current == self._restart_validation_failed_head:
+            return False
+        if not validate_checkout(self._workspace):
+            self._restart_validation_failed_head = current
+            # Keep the watcher's baseline in step with its own failure policy,
+            # so the same revision is not handed to _checkout_restart_due for
+            # a second minute-long validation in the same loop iteration.
+            watcher.head = current
+            logger.error(
+                "Restart requested, but the checkout changed since startup "
+                "and failed validation (HEAD %s); not restarting, the request "
+                "stays pending",
+                current[:12],
+            )
+            return False
+        # Validation can take up to a minute, so the HEAD may have moved
+        # again; leave the request pending rather than restart into a revision
+        # that was never checked.
+        if watcher.read_head() != current:
+            self._restart_validation_failed_head = current
+            return False
+        if self._shutdown.is_set():
+            # A signal landed while validating; exit rather than re-exec.
+            return False
+        watcher.head = current
+        return True
 
     def _checkout_restart_due(self) -> bool:
         """Return True when the checkout moved and a restart is safe.
@@ -1921,30 +2068,36 @@ class Orchestrator:
 
         The sandbox binds the whole host filesystem read-only, so the agent's
         cwd under ``<workspace_root>/<ticket>/`` would otherwise expose
-        ``config.yaml`` (API tokens), ``state.json`` and every sibling ticket
-        directory.  Every workspace-root entry except this ticket's own dir is
-        appended to the configured ``sandbox.hide_paths``; directories are
-        tmpfs-overlaid and files become ``/dev/null`` by ``run_in_sandbox``.
+        ``config.yaml`` (API tokens), ``state.json``, the built-in tracker's
+        ``tickets/`` and every sibling ticket directory.  The workspace root
+        itself is appended to the configured ``sandbox.hide_paths``;
+        ``run_in_sandbox`` masks a hide path that contains the checkout's
+        ticket directory with one ``tmpfs`` and binds the ticket directory
+        back.  Masking the directory as a whole, rather than each of its
+        entries, is what keeps a file the daemon creates or atomically
+        replaces during a turn (the settings page rewriting ``config.yaml``)
+        out of reach: a per-entry mask becomes readable again once the host
+        replaces the file.
 
-        The list is computed per call because the set of ticket directories
-        changes between turns.  When *workspace_path* is given it is the
-        directory actually being mounted, so whichever root entry contains it
-        is excluded — the current identifier may derive a different (newer)
+        *workspace_path*, when given, is the checkout actually being mounted.
+        Its ticket directory is the one ``run_in_sandbox`` binds back, and it
+        is also what the ``secrets_dir`` containment check below compares
+        against; the current identifier may derive a different (newer)
         directory name than the existing checkout, e.g. after an
         identifier-format change.  The new-ticket pipeline has no pre-existing
         checkout yet, so it passes only *identifier*.
 
-        The exclusion is compared after symlink resolution: ``run_in_sandbox``
-        resolves every hide path, so a root-level symlink pointing at the
-        current ticket dir must be left alone rather than resolved into a
-        mount that would tmpfs the ticket's own repo.
+        Two conditions fail closed with :class:`WorkspaceError`.  A custom
+        ``secrets_dir`` that is (or contains) the mounted ticket dir cannot be
+        masked without wiping the ticket's checkout, and silently skipping the
+        mask would expose every repo's secrets.  The root must also be
+        listable, because the targets of its symbolic links are appended to the
+        hide list and an incomplete mask would leave whatever those links point
+        at readable.
 
-        Fail closed: if the workspace root cannot be listed, no safe hide list
-        can be produced, so :class:`WorkspaceError` is raised and the caller
-        aborts the sandbox launch instead of silently dropping the mask.  A
-        custom ``secrets_dir`` that is (or contains) the mounted ticket dir
-        raises for the same reason: it cannot be masked without wiping the
-        ticket's checkout.
+        The list is rebuilt on every call because the root's entries change
+        between turns (a ticket directory is created by the first turn, and the
+        operator may add a symlink at any time).
         """
         hide_paths = list(self._config.sandbox.hide_paths)
         if workspace_path:
@@ -1953,6 +2106,16 @@ class Orchestrator:
             mounted = os.path.realpath(
                 compute_ticket_dir(identifier, str(self._workspace))
             )
+        root = os.path.realpath(str(self._workspace))
+
+        hide_paths.append(str(self._workspace))
+        # A top-level entry that is a symbolic link is hidden by the root mask,
+        # but its target is not: ``config.yaml`` symlinked into the operator's
+        # home stays readable at the target's real path.  The per-entry mask
+        # this replaced resolved each entry and so covered the target; a tmpfs
+        # over the directory hides only the link, so the targets have to be
+        # listed separately.  A target inside the root needs nothing, because
+        # the root mask already covers it.
         try:
             entries = list(self._workspace.iterdir())
         except OSError as exc:
@@ -1960,20 +2123,21 @@ class Orchestrator:
                 f"Cannot list workspace root {self._workspace} to mask it: {exc}"
             ) from exc
         for entry in entries:
-            entry_real = os.path.realpath(entry)
-            # Keep visible the entry that is (or contains) the checkout being
-            # mounted; mask everything else.
-            if mounted == entry_real or mounted.startswith(entry_real + os.sep):
+            if not entry.is_symlink():
                 continue
-            hide_paths.append(str(entry))
+            target = os.path.realpath(entry)
+            if target == root or is_strict_ancestor(root, target):
+                continue
+            hide_paths.append(target)
         # A custom secrets_dir may live outside the workspace root, where the
-        # loop above cannot reach it, letting the agent read every repo's
-        # secrets.  The default <workspace>/secrets is already masked by that
-        # loop, so only an explicitly configured dir is added here.  When it is
-        # (or contains) the mounted ticket dir, it cannot be masked without
-        # tmpfs-ing the ticket's own checkout (run_in_sandbox resolves hide
-        # paths), which would break the launch while leaving the secrets
-        # readable — fail closed instead of silently skipping the mask.
+        # root mask above cannot reach it, letting the agent read every repo's
+        # secrets.  The default <workspace>/secrets is already covered by the
+        # root mask, so only an explicitly configured dir is added here.  When
+        # it is (or contains) the mounted ticket dir, it cannot be masked
+        # without tmpfs-ing the ticket's own checkout (run_in_sandbox binds
+        # that dir back out of an ancestor mask), which would break the launch
+        # while leaving the secrets readable — fail closed instead of silently
+        # skipping the mask.
         custom_secrets_dir = self._config.sandbox.secrets_dir
         if custom_secrets_dir:
             secrets_real = os.path.realpath(custom_secrets_dir)

@@ -561,6 +561,30 @@ class TestEnsureSecretsFile:
         assert result is None
         assert not (workspace_root / "TEAM-1" / "secrets.env").exists()
 
+    def test_returned_path_is_canonical_under_a_symlinked_root(
+        self, tmp_path: Path
+    ) -> None:
+        """The sandbox binds the ticket dir back at its canonical path, so the
+        exported path must not go through a symlinked workspace root: the alias
+        does not exist inside the sandbox."""
+        real_root = tmp_path / "real-ws"
+        real_root.mkdir()
+        link_root = tmp_path / "link-ws"
+        os.symlink(real_root, link_root)
+        source = real_root / "secrets" / "github.com" / "org" / "repo.env"
+        source.parent.mkdir(parents=True)
+        source.write_text("TOKEN=abc\n")
+
+        result = ensure_secrets_file(
+            "https://github.com/org/repo.git",
+            "TEAM-1",
+            str(link_root),
+            None,
+        )
+
+        assert result == str(real_root / "TEAM-1" / "secrets.env")
+        assert os.path.isfile(result)
+
     def test_edited_source_takes_effect_on_next_call(self, tmp_path: Path) -> None:
         """Secrets are copied, never bind-mounted, so an edited source (an
         editor saving by rename) is picked up by the next launch."""

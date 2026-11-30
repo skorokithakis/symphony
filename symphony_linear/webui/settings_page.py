@@ -1,0 +1,274 @@
+"""The settings page for the built-in web UI.
+
+The page edits the fields in :mod:`symphony_linear.webui.settings`, which owns
+every rule about ``config.yaml`` (round-trip edits, the stale fingerprint, the
+daemon's own validation).  This module only turns a form into those calls and
+back into HTML.
+
+Two properties shape the handlers:
+
+* The GET is read-only: it renders the file and writes nothing, including no
+  ``state.json`` or ticket store traffic.
+* A successful POST asks the orchestrator to restart and answers with a
+  redirect (POST/redirect/GET), so a reload cannot resubmit the form.  The
+  restart call is optional: a server built without it (tests) still renders
+  and saves, it just never restarts anything.
+
+The saved file holds live secrets, so every response here carries
+``Cache-Control: no-store``: a cached page would keep those values in a
+browser's disk cache after the password changes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from urllib.parse import parse_qs
+
+from symphony_linear.webui.http_types import Request, Response
+from symphony_linear.webui.settings import (
+    InvalidSettingsError,
+    ModelRow,
+    SettingField,
+    SettingsFileError,
+    SettingsForm,
+    StaleSettingsError,
+    load_settings,
+    save_settings,
+)
+from symphony_linear.webui.templates import render
+from symphony_linear.webui.views import needs_input_count
+
+#: The label and one-line help for each editable key.  A key added to the
+#: settings core without an entry here still renders, under its dotted name,
+#: so a forgotten label cannot hide a field.
+_LABELS: dict[str, tuple[str, str]] = {
+    "agent": (
+        "Agent",
+        "The coding-agent CLI the daemon runs for each turn.",
+    ),
+    "poll_interval_seconds": (
+        "Poll interval",
+        "Seconds between tracker polls.",
+    ),
+    "turn_timeout_seconds": (
+        "Turn timeout",
+        "The longest a single agent turn may run, in seconds.",
+    ),
+    "turn_idle_timeout_seconds": (
+        "Idle timeout",
+        "Seconds a turn may go without output before it is killed.",
+    ),
+    "auto_branch": (
+        "Branch per ticket",
+        "Switch the checkout to a per-ticket branch before each turn.",
+    ),
+    "webui.password": (
+        "Password",
+        "The HTTP Basic password for this web UI.",
+    ),
+    "webui.anthropic_api_key": (
+        "Anthropic API key",
+        "Optional. Enables automatic titles and reply summaries, and reading "
+        "replies aloud with a Soniox key.",
+    ),
+    "webui.anthropic_base_url": (
+        "Anthropic base URL",
+        "Optional. An Anthropic-compatible gateway; empty means api.anthropic.com.",
+    ),
+    "webui.soniox_api_key": (
+        "Soniox API key",
+        "Optional. Enables microphone dictation, and reading replies aloud "
+        "with an Anthropic key.",
+    ),
+    "webui.soniox_region": (
+        "Soniox region",
+        "Must match the key's project region.",
+    ),
+    "webui.api_token": (
+        "API token",
+        "Optional bearer token for the /api/v1 agent API. Empty disables it.",
+    ),
+    "webui.public_url": (
+        "Public URL",
+        "Optional base URL used as the Web Push contact.",
+    ),
+    "webui.tts_voice": (
+        "Speech voice",
+        "The Soniox voice used when reading a reply aloud.",
+    ),
+    "webui.tts_speed": (
+        "Speech speed",
+        "The speed of the spoken reply.",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class SettingsRow:
+    """One editable field with the page copy for it."""
+
+    field: SettingField
+    label: str
+    help: str = ""
+
+
+@dataclass(frozen=True)
+class SettingsPage:
+    """What the template renders.  ``form`` is None when the file is unusable."""
+
+    form: SettingsForm | None
+    rows: tuple[SettingsRow, ...] = ()
+    errors: tuple[str, ...] = ()
+    restart_pending: bool = False
+
+
+def settings_page(request: Request) -> Response:
+    """Render the settings form.  Writes nothing."""
+    try:
+        form = load_settings(request.app.workspace_dir)
+    except SettingsFileError as exc:
+        # The daemon started with this file, so this is the file changing
+        # under us rather than a normal state; the page says what is wrong
+        # instead of returning an empty 500.
+        return _render(
+            request,
+            SettingsPage(form=None, errors=(str(exc),)),
+            status=500,
+        )
+    return _render(request, _page(request, form))
+
+
+def post_settings(request: Request) -> Response:
+    """Save the submitted values, then ask for a restart and redirect."""
+    form_data = _form(request)
+    if form_data is None:
+        return Response.text("Bad Request\n", status=400)
+
+    try:
+        current = load_settings(request.app.workspace_dir)
+    except SettingsFileError as exc:
+        return _render(
+            request,
+            SettingsPage(form=None, errors=(str(exc),)),
+            status=500,
+        )
+
+    fingerprint = _field(form_data, "fingerprint")
+    if not fingerprint:
+        return _render(
+            request,
+            _page(
+                request,
+                current,
+                errors=("The form was incomplete. Reload the page and try again.",),
+            ),
+            status=400,
+        )
+
+    values = {key: _field(form_data, key) for key in current.fields if key in form_data}
+    # An absent models_present means the request did not come from this page's
+    # form (or came from an older one), so leave the aliases alone rather than
+    # reading the missing rows as "remove them all".
+    models = _models(form_data) if "models_present" in form_data else None
+    try:
+        save_settings(
+            request.app.workspace_dir,
+            # The fingerprint that was rendered, not the one just read: a file
+            # edited in another tab between render and submit must fail the
+            # core's check rather than silently overwrite that edit.
+            replace(current, fingerprint=fingerprint),
+            values,
+            models,
+        )
+    except StaleSettingsError as exc:
+        return _render(
+            request,
+            _page(request, current, errors=(str(exc),)),
+            status=409,
+        )
+    except InvalidSettingsError as exc:
+        return _render(
+            request,
+            _page(request, current.edited(values, models), errors=tuple(exc.errors)),
+            status=400,
+        )
+    except SettingsFileError as exc:
+        return _render(
+            request,
+            SettingsPage(form=None, errors=(str(exc),)),
+            status=500,
+        )
+
+    if request.app.request_restart is not None:
+        request.app.request_restart()
+    return _redirect("/settings")
+
+
+def _page(
+    request: Request,
+    form: SettingsForm,
+    *,
+    errors: tuple[str, ...] = (),
+) -> SettingsPage:
+    rows = tuple(
+        SettingsRow(
+            field=field,
+            label=_LABELS.get(key, (key, ""))[0],
+            help=_LABELS.get(key, (key, ""))[1],
+        )
+        for key, field in form.fields.items()
+    )
+    return SettingsPage(
+        form=form,
+        rows=rows,
+        errors=errors,
+        restart_pending=bool(
+            request.app.is_restart_pending is not None
+            and request.app.is_restart_pending()
+        ),
+    )
+
+
+def _render(request: Request, page: SettingsPage, *, status: int = 200) -> Response:
+    return Response.html(
+        render(
+            "settings.html",
+            app_class="app app--home",
+            page=page,
+            needs_input_count=needs_input_count(request),
+            push_public_key=request.app.push_public_key,
+        ),
+        status=status,
+        headers=(("Cache-Control", "no-store"),),
+    )
+
+
+def _redirect(location: str) -> Response:
+    return Response(status=303, headers=(("Location", location),))
+
+
+def _form(request: Request) -> dict[str, list[str]] | None:
+    try:
+        text = request.body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return parse_qs(text, keep_blank_values=True)
+
+
+def _field(form: dict[str, list[str]], name: str) -> str:
+    values = form.get(name)
+    return values[0] if values else ""
+
+
+def _models(form: dict[str, list[str]]) -> tuple[ModelRow, ...]:
+    """Read the parallel alias and id inputs into rows.
+
+    The page renders one alias input and one id input per row, in that order,
+    so the two lists line up.  A malformed request with unequal lists is read
+    to the shorter one; the core's checks then report any missing alias or id.
+    """
+    aliases = form.get("model_alias", [])
+    ids = form.get("model_id", [])
+    return tuple(
+        ModelRow(alias=alias, id=model_id) for alias, model_id in zip(aliases, ids)
+    )

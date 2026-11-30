@@ -871,6 +871,18 @@ class WebUIServer:
         need to start a poll tick.
     static_root:
         Override for the package's ``static/`` directory (tests only).
+    workspace_dir:
+        The workspace directory holding ``config.yaml``, which the settings
+        page reads and writes.  ``None`` derives it from the ticket store's
+        layout (``<workspace>/tickets/``), which is what every construction
+        without the CLI's resolved workspace uses (tests).
+    request_restart:
+        The orchestrator's ``request_restart``, called after the settings page
+        saves a valid config.  ``None`` saves without asking for a restart
+        (tests).
+    is_restart_pending:
+        The orchestrator's ``is_restart_pending``, which the settings page
+        shows as a banner.  ``None`` never shows the banner (tests).
     port:
         Override for the configured port, e.g. ``0`` for an ephemeral port
         (tests only).
@@ -908,6 +920,9 @@ class WebUIServer:
         presence: TicketPresence | None = None,
         turn_activity: TurnActivity | None = None,
         webpush: WebPushStore | None = None,
+        workspace_dir: Path | None = None,
+        request_restart: Callable[[], None] | None = None,
+        is_restart_pending: Callable[[], bool] | None = None,
     ) -> None:
         webui = config.webui
         if webui is None:
@@ -936,6 +951,9 @@ class WebUIServer:
             config=config,
             on_wake=on_wake,
             static_root=static_root or _STATIC_ROOT,
+            workspace_dir=workspace_dir or store.files_root.parent.parent,
+            request_restart=request_restart,
+            is_restart_pending=is_restart_pending,
             presence=presence,
             turn_activity=turn_activity,
             webpush=webpush,

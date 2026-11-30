@@ -20,6 +20,7 @@ dependencies = [
     "http-ece>=1.2.1",
     "cryptography>=50.0.2",
     "prometheus-client>=0.26.0",
+    "ruamel-yaml>=0.19.1",
 ]
 
 [project.urls]

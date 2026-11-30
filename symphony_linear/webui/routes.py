@@ -93,6 +93,7 @@ from symphony_linear.webui.repos import (
     post_remove_repo,
     repos_page,
 )
+from symphony_linear.webui.settings_page import post_settings, settings_page
 from symphony_linear.webui.static import serve_static
 from symphony_linear.webui.ticket import (
     post_reply,
@@ -149,6 +150,11 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"^/repos$"), repos_page),
     Route("POST", re.compile(r"^/repos$"), post_add_repo),
     Route("POST", re.compile(r"^/repos/remove$"), post_remove_repo),
+    # The settings page reads and writes config.yaml.  Its POST is the only
+    # route that writes a file outside the ticket store; it goes through the
+    # same Basic auth, same-origin check and body cap as every other write.
+    Route("GET", re.compile(r"^/settings$"), settings_page),
+    Route("POST", re.compile(r"^/settings$"), post_settings),
     Route("GET", re.compile(r"^/new$"), new_page),
     Route("GET", _TICKET_EDIT, edit_page),
     Route("GET", re.compile(r"^/tickets/(?P<ticket_id>[^/]+)$"), ticket_page),

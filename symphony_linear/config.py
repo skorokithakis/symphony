@@ -550,6 +550,20 @@ def _apply_webhook_env_fallback(expanded: dict[str, Any], path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+class ConfigError(ValueError):
+    """Configuration text that failed to load or validate.
+
+    ``str(exc)`` remains the single message the daemon logs, so existing
+    callers behave as before.  ``errors`` carries the same problems as
+    separate readable lines instead, because the settings page lists them and
+    must not re-parse a message it produced itself.
+    """
+
+    def __init__(self, message: str, errors: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.errors = errors if errors is not None else [message]
+
+
 def load_config(workspace_dir: Path) -> AppConfig:
     """Load, expand, and validate the application configuration.
 
@@ -562,7 +576,7 @@ def load_config(workspace_dir: Path) -> AppConfig:
 
     Raises:
         FileNotFoundError: The config file does not exist.
-        ValueError: The config file contains invalid YAML or fails validation.
+        ConfigError: The config file contains invalid YAML or fails validation.
     """
     path = workspace_dir / "config.yaml"
 
@@ -572,13 +586,34 @@ def load_config(workspace_dir: Path) -> AppConfig:
             f"Create a config.yaml file in {workspace_dir} with the required settings."
         )
 
+    return parse_config_text(path.read_text(), source=path)
+
+
+def parse_config_text(text: str, *, source: Path) -> AppConfig:
+    """Validate configuration text with exactly the rules ``load_config`` uses.
+
+    The web UI settings page edits ``config.yaml`` in memory and may only save
+    text the daemon would start with.  Keeping the checks here means the page
+    cannot drift from the daemon: the YAML parse, ``~``/``$VAR`` expansion,
+    exactly-one-tracker rules, environment fallbacks and Pydantic validation
+    are the ones ``load_config`` runs.  ``source`` is used in error messages
+    only; nothing is read.
+
+    Raises:
+        ConfigError: The text is invalid.  Its ``errors`` attribute holds the
+            problems as separate readable lines.
+    """
     try:
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
+        raise ConfigError(
+            f"Invalid YAML in {source}: {exc}", [f"Invalid YAML: {exc}"]
+        ) from exc
 
     if raw is None:
-        raise ValueError(f"Config file is empty: {path}")
+        raise ConfigError(
+            f"Config file is empty: {source}", ["The config file is empty."]
+        )
 
     expanded = _expand_values(raw)
 
@@ -599,12 +634,12 @@ def load_config(workspace_dir: Path) -> AppConfig:
         has_webhook = expanded.get("webhook") is not None
         if len(configured) > 1:
             names = ", ".join(f"'{name}'" for name in configured)
-            raise ValueError(
+            raise ConfigError(
                 f"More than one tracker backend is configured in config.yaml: "
                 f"{names}. Configure exactly one of 'linear', 'github' or 'webui'."
             )
         if not configured:
-            raise ValueError(
+            raise ConfigError(
                 "No tracker backend configured. "
                 "Add one of a 'linear:', 'github:' or 'webui:' block to "
                 "config.yaml."
@@ -613,7 +648,7 @@ def load_config(workspace_dir: Path) -> AppConfig:
         # non-linear+webhook configs produce the scope error, not a misleading
         # "missing webhook secret" error from the env fallback.
         if has_webhook and not has_linear:
-            raise ValueError(
+            raise ConfigError(
                 "webhook block requires a 'linear:' backend; "
                 "webhooks are only supported for Linear."
             )
@@ -623,22 +658,22 @@ def load_config(workspace_dir: Path) -> AppConfig:
     # We only run the fallback for blocks that actually appear in the YAML so
     # that a github-only config does not demand a Linear API key.
     if isinstance(expanded, dict):
-        _apply_linear_env_fallback(expanded, path)
-        _apply_github_env_fallback(expanded, path)
-        _apply_webhook_env_fallback(expanded, path)
+        _apply_linear_env_fallback(expanded, source)
+        _apply_github_env_fallback(expanded, source)
+        _apply_webhook_env_fallback(expanded, source)
 
     try:
         return AppConfig.model_validate(expanded)
     except ValidationError as exc:
+        errors = _format_errors(exc)
         # Re-raise with a friendlier message that includes the file path.
-        msg = f"Config validation failed for {path}:\n{_format_errors(exc)}"
-        raise ValueError(msg) from exc
+        msg = f"Config validation failed for {source}:\n" + "\n".join(errors)
+        raise ConfigError(msg, errors) from exc
 
 
-def _format_errors(exc: ValidationError) -> str:
-    """Format Pydantic validation errors into a readable multi-line string."""
-    lines: list[str] = []
-    for err in exc.errors():
-        loc = " -> ".join(str(part) for part in err["loc"])
-        lines.append(f"  {loc}: {err['msg']}")
-    return "\n".join(lines)
+def _format_errors(exc: ValidationError) -> list[str]:
+    """Format Pydantic validation errors into readable lines."""
+    return [
+        f"{' -> '.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}"
+        for err in exc.errors()
+    ]

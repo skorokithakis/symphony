@@ -10,6 +10,13 @@ That command deliberately skips the `~/symphony` fallback — the checkout
 watcher runs it unattended — so validate the default workspace with
 `symphony-agent --workspace ~/symphony --validate-config`.
 
+With the built-in web UI backend, its **Settings** page (`/settings`) edits a
+fixed subset of this file from the browser — the `agent` setting, the poll and
+turn timeouts, `auto_branch`, the `webui` credentials and options, and the
+`models:` aliases — and restarts the daemon after a successful save. See [the
+settings page](web-ui.md#settings). Everything else, including `webui.port` and
+`webui.host`, is edited only here.
+
 ## Minimal config
 
 For Linear:

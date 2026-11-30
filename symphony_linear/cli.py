@@ -21,7 +21,7 @@ from symphony_linear.logging import get_logger, setup_logging
 from symphony_linear.orchestrator import Orchestrator
 from symphony_linear.presence import TicketPresence
 from symphony_linear.sandbox import disable_sandbox
-from symphony_linear.sandbox_path import resolve_sandbox_path
+from symphony_linear.sandbox_path import agent_binary_error
 from symphony_linear.state import load_state
 from symphony_linear.tracker import Tracker, model_label_name
 from symphony_linear.turn_activity import TurnActivity
@@ -90,15 +90,9 @@ def main(argv: list[str] | None = None) -> None:
     # applies it too.
     _configure_sandbox_for_missing_bwrap(config)
 
-    sandbox_path = resolve_sandbox_path()
-    if shutil.which(config.agent, path=sandbox_path) is None:
-        logger.error(
-            "Configured agent binary %r was not found on sandbox PATH %r. "
-            "Install it there, set SYMPHONY_SANDBOX_PATH, or choose another "
-            "'agent' value in config.yaml.",
-            config.agent,
-            sandbox_path,
-        )
+    agent_error = agent_binary_error(config.agent)
+    if agent_error is not None:
+        logger.error("%s", agent_error)
         sys.exit(1)
 
     if args.validate_config:
@@ -150,6 +144,9 @@ def main(argv: list[str] | None = None) -> None:
             presence=presence,
             turn_activity=turn_activity,
             webpush=tracker.webpush,
+            workspace_dir=workspace,
+            request_restart=orchestrator.request_restart,
+            is_restart_pending=orchestrator.is_restart_pending,
         )
     try:
         # Start inside the try so a failed bind/thread start still runs

@@ -1,12 +1,15 @@
 {% extends "base.html" %}
-{% from "_macros.html" import dock, push_bell %}
+{% from "_macros.html" import dock, push_bell, settings_link %}
 
 {% block title %}Repositories · Symphony{% endblock %}
 
 {% block content %}
 <header class="bar">
   <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
-  {{ push_bell(push_public_key) }}
+  <div class="bar-actions">
+    {{ settings_link() }}
+    {{ push_bell(push_public_key) }}
+  </div>
 </header>
 <main class="home">
   <h1 class="page-t">Repositories</h1>

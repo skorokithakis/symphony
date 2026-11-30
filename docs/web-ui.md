@@ -289,10 +289,93 @@ as an extra option. Removing an entry from `/repos` never changes tickets that
 already use it. The list is stored in `<workspace>/tickets/repos.json`, so the
 sandbox's workspace masking keeps it out of the agent's reach.
 
+## Settings
+
+The header of the ticket list, the archive and the Repositories page has a
+settings icon that opens `/settings`. The page edits `config.yaml` from the
+browser; it is the only page that changes the daemon's own configuration, and
+only the built-in backend has it.
+
+It edits a fixed set of keys:
+
+- `agent`, `poll_interval_seconds`, `turn_timeout_seconds`,
+  `turn_idle_timeout_seconds` and `auto_branch`;
+- `webui.password`, `webui.api_token` and `webui.public_url`;
+- `webui.anthropic_api_key`, `webui.anthropic_base_url`,
+  `webui.soniox_api_key`, `webui.soniox_region`, `webui.tts_voice` and
+  `webui.tts_speed`;
+- the aliases under `models:` (see [Models](#models)).
+
+Everything else stays in the file. In particular `webui.port` and `webui.host`
+are not on the page: a wrong port would remove the page you would fix it with.
+
+Each field shows the file's value, or the daemon's default when the key is
+missing. A value is shown the way the daemon reads it at startup, which can
+differ from the file's spelling: `auto_branch: yes` shows as an enabled
+checkbox, and editing another field does not rewrite it. A save rewrites only
+the fields you changed, so comments, quoting and every line you did not touch
+come back exactly as they were; the page is safe to use on a file you also
+maintain by hand. A new text value that the YAML parser would otherwise read as
+a number, boolean or null (a password of `0123`, `yes` or `null`) is written
+quoted, so it is read back as the string you typed.
+
+A value the file holds as `${VAR}` is read-only. The page shows which
+environment variable it names instead of an input, and anything submitted for
+it is ignored, because the daemon expands the reference from its own
+environment at startup. Change that value by editing the file. The same applies
+to a `models:` id that is a reference: the row cannot be edited, and removing
+it in the browser does not delete it from the file. Other model rows are
+changed one at a time, so their comments and quoting survive.
+
+Secrets — the password, both API keys and the API token — are password inputs,
+with a **Show** button that reveals the one you are editing. The rendered page
+is marked `no-store`, so the browser does not keep those values in its disk
+cache.
+
+Saving checks the whole file with the same rules the daemon uses at startup,
+plus that the selected `agent` binary is on the sandbox `PATH`. The checks run
+even when the save changed nothing. A failed check writes nothing: the page
+lists the problems and keeps what you typed. Refusals include a zero or
+negative timeout, a required value whose `${VAR}` is empty because the variable
+is unset, and an `agent` that is not installed where the sandbox would find it.
+If `config.yaml` changed since the page was loaded (another tab, or an edit in
+a terminal), the save is refused instead of overwriting that change; reload the
+page and try again. The page also refuses to save when `config.yaml` is a
+symbolic link or not a regular file, so it never writes through a link to a
+file it did not show; edit the real file directly instead.
+
+A successful save copies the replaced text to `config.yaml.previous` and then
+replaces `config.yaml`; both files are mode 0600 and each is written to a
+temporary file and moved into place. It then asks the daemon to restart and
+shows **Restart pending** until it does. The restart waits for running turns to
+finish, because re-executing the daemon kills them, so a busy workspace can
+take a while. If the installed code itself changed since the daemon started (a
+`git pull`), the new code is checked before the restart; a checkout that cannot
+load its configuration keeps the old process running and leaves the restart
+pending. The new values, including a new password, apply only after the
+restart, and the restart is requested even when the save changed nothing.
+
+A new password takes effect at that point: the browser's saved credentials no
+longer match, it asks again, and the old password stops working. If you typo
+the new one, you cannot get back into the page. The API keys are not checked
+when saved; a wrong one is stored, the daemon restarts, and only the features
+that use it (titles and summaries, dictation, speech, the agent API) fail.
+
+If you cannot reach the page at all — a mistyped password, or a daemon that
+exits at startup after a hand edit — fix it over SSH. `config.yaml.previous`
+holds the text the last save replaced, so copying it back undoes that save. A
+line you edited by hand has no such copy, so correct it directly; a
+`webui.port` that the daemon rejects or that another process already holds is
+one example, since the port is not on the page.
+
+The page uses the same Basic auth as the rest of the UI, its POST is
+same-origin checked, and it is not part of `/api/v1`.
+
 ## Models
 
 The editor's Model dropdown lists the aliases under the top-level `models:`
-map. What you pick is stored on the ticket and presented to the orchestrator
+map. Add, change or remove them on the [Settings page](#settings). What you
+pick is stored on the ticket and presented to the orchestrator
 as a `Model: <alias>` label, so the usual model resolution applies (see
 [Model override](configuration.md#model-override)). Choosing "Default" uses the agent's own
 default. The reply composer offers the same dropdown on a started ticket, so

@@ -1394,6 +1394,41 @@ textarea.input--big { flex: 1 0 auto; min-height: 13rem; padding: var(--s3) var(
 .repo-row form { grid-area: remove; }
 .repo-form { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s4) 0; }
 .repo-form > div:last-child { display: flex; }
+
+/* Settings page.  It reuses the repositories page's form spacing; these are
+   the controls that page does not have.  Local, not in the design file. */
+.settings-form .field-note { max-width: 66ch; }
+.settings-form .input[readonly] { border-style: dashed; background: var(--sunken); }
+.settings-ref {
+  padding: 9px var(--s3); border: 1px dashed var(--rule-2); border-radius: var(--r2);
+  font-size: var(--t-sm); color: var(--ink-2);
+}
+.settings-ref code { font-family: var(--font-mono); color: var(--ink); }
+.input-group { display: flex; align-items: stretch; gap: var(--s2); }
+.input-group .input { flex: 1; min-width: 0; }
+.input-group .btn { flex: none; }
+.check {
+  display: flex; align-items: center; gap: var(--s2);
+  min-height: var(--tap); font-size: var(--t-sm); font-weight: 600;
+}
+.check input { flex: none; width: 18px; height: 18px; accent-color: var(--accent); }
+.settings-form .group { gap: var(--s2); }
+.settings-form .group-h { padding-bottom: 0; }
+.model-rows { display: flex; flex-direction: column; gap: var(--s2); }
+.model-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "alias remove" "id remove";
+  gap: var(--s2); align-items: center;
+}
+.model-row .model-alias { grid-area: alias; }
+.model-row .model-id { grid-area: id; }
+.model-row .icon-btn { grid-area: remove; }
+@container sym (min-width: 800px) {
+  .model-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+    grid-template-areas: "alias id remove";
+  }
+}
 .form-actions {
   position: sticky; bottom: 0; z-index: 2;
   display: flex; align-items: center; gap: var(--s3);
