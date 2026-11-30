@@ -260,6 +260,32 @@ def _optional_text(
     return value, None
 
 
+def _repo_field(
+    payload: Mapping[str, Any],
+) -> tuple[str | None, Response | None]:
+    """Read a ticket's repository from ``project`` or its deprecated ``repo``.
+
+    ``project`` is the documented name; ``repo`` stays accepted until the end
+    of January 2027 so clients written against the older guide keep working.
+    Sending both with different values is an error rather than a silent choice
+    between them, because a caller that sends two repositories has made a
+    mistake it should see.
+    """
+    project, project_error = _optional_text(payload, "project")
+    if project_error is not None:
+        return None, project_error
+    repo, repo_error = _optional_text(payload, "repo")
+    if repo_error is not None:
+        return None, repo_error
+    if project is not None and repo is not None and project != repo:
+        return None, error_response(
+            "'project' and 'repo' disagree.",
+            f"Send only 'project'; 'repo' is its deprecated alias. {_GUIDE_HINT}",
+            status=400,
+        )
+    return (project if project is not None else repo), None
+
+
 def _model_value(
     request: Request, payload: Mapping[str, Any]
 ) -> tuple[str | None, Response | None]:
@@ -360,11 +386,16 @@ def _allowed_actions(request: Request, ticket: LocalTicket) -> list[str]:
 
 
 def _summary(request: Request, ticket: LocalTicket) -> dict[str, Any]:
+    # Both names carry the same value while ``repo`` is deprecated: a client
+    # that reads the newer guide uses ``project``, and one written against the
+    # older guide keeps reading ``repo`` without a migration.
+    repo = ticket.repo.strip()
     return {
         "id": ticket.id,
         "title": display_title(ticket),
         "state": ticket.state,
-        "repo": ticket.repo.strip(),
+        "project": repo,
+        "repo": repo,
         "model": ticket.model,
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
@@ -541,7 +572,7 @@ def api_ticket_create(request: Request) -> Response:
     description, description_error = _optional_text(payload, "description")
     if description_error is not None:
         return description_error
-    repo, repo_error = _optional_text(payload, "repo")
+    repo, repo_error = _repo_field(payload)
     if repo_error is not None:
         return repo_error
     title, title_error = _optional_text(payload, "title")
@@ -561,7 +592,7 @@ def api_ticket_create(request: Request) -> Response:
         return error_response(
             "A ticket needs a description.",
             'Send {"description": "what the agent should do", '
-            '"repo": "owner/name"}. Add "start": true to start it '
+            '"project": "owner/name"}. Add "start": true to start it '
             "immediately. GET /api/v1 returns the guide.",
             status=400,
         )
@@ -623,7 +654,7 @@ def api_ticket_edit(request: Request) -> Response:
     description, description_error = _optional_text(payload, "description")
     if description_error is not None:
         return description_error
-    repo, repo_error = _optional_text(payload, "repo")
+    repo, repo_error = _repo_field(payload)
     if repo_error is not None:
         return repo_error
     model, model_error = _model_value(request, payload)

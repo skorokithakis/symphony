@@ -102,6 +102,7 @@ A summary, returned by the list endpoint:
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "Needs Input",
+  "project": "acme/widgets",
   "repo": "acme/widgets",
   "model": "sonnet-4.5",
   "created_at": "2026-11-25T09:00:00+00:00",
@@ -110,6 +111,11 @@ A summary, returned by the list endpoint:
   "allowed_actions": ["qa", "done", "reply"]
 }
 ```
+
+`project` is the ticket's repository, a clone URL or an `owner/name`
+shorthand. `repo` is a deprecated alias: input may use either name, and every
+ticket object returns both with the same value. `repo` goes away at the end of
+January 2027, after which only `project` remains.
 
 `title` falls back to the first line of the description while an automatic
 title is pending. `model` is the configured alias, or `null` for the agent's
@@ -124,6 +130,7 @@ every comment:
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "Needs Input",
+  "project": "acme/widgets",
   "repo": "acme/widgets",
   "model": "sonnet-4.5",
   "created_at": "2026-11-25T09:00:00+00:00",
@@ -294,6 +301,7 @@ curl -sG "$BASE/api/v1/tickets" \
       "id": "SYM-7",
       "title": "Add --dry-run to the importer",
       "state": "Needs Input",
+      "project": "acme/widgets",
       "repo": "acme/widgets",
       "model": "sonnet-4.5",
       "created_at": "2026-11-25T09:00:00+00:00",
@@ -312,7 +320,7 @@ Create a ticket. It is a Draft unless `start` is `true`.
 ```json
 {
   "description": "Add a --dry-run flag to the importer and a test.",
-  "repo": "acme/widgets",
+  "project": "acme/widgets",
   "title": "Add --dry-run to the importer",
   "model": "sonnet-4.5",
   "start": true
@@ -323,7 +331,7 @@ Create a ticket. It is a Draft unless `start` is `true`.
 configured, Symphony ignores it and writes one from the description when the
 ticket starts. Otherwise Start requires it. You do not need to know which case
 applies.
-`model` is a configured alias; omit it for the agent's default. `repo` is a
+`model` is a configured alias; omit it for the agent's default. `project` is a
 clone URL or an `owner/name` shorthand. `start` follows the editor's Start
 rules: description, repository and (when automatic titles are off) title are
 required, the repository is added to the managed list, and the ticket enters
@@ -340,7 +348,7 @@ curl -s -X POST "$BASE/api/v1/tickets" \
   -H "Content-Type: application/json" \
   -d '{
     "description": "Add a --dry-run flag to the importer and a test.",
-    "repo": "acme/widgets",
+    "project": "acme/widgets",
     "title": "Add --dry-run to the importer",
     "model": "sonnet-4.5",
     "start": true
@@ -354,6 +362,7 @@ curl -s -X POST "$BASE/api/v1/tickets" \
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "In Progress",
+  "project": "acme/widgets",
   "repo": "acme/widgets",
   "model": "sonnet-4.5",
   "created_at": "2026-11-25T09:00:00+00:00",
@@ -394,7 +403,7 @@ detail object shown under "The ticket object".
 
 ### `PATCH /api/v1/tickets/{ticket_id}`
 
-Edit a Draft. Any of `title`, `description`, `repo` and `model` may be sent;
+Edit a Draft. Any of `title`, `description`, `project` and `model` may be sent;
 omitted fields keep their value. `null` clears a field, and `"model": null`
 returns to the agent's default. When automatic titles are configured, `title`
 is ignored and the stored title is kept. Editing a started ticket answers
@@ -404,7 +413,7 @@ is ignored and the stored title is kept. Editing a started ticket answers
 curl -s -X PATCH "$BASE/api/v1/tickets/SYM-7" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"title": "Add --dry-run and a test", "repo": "acme/widgets"}'
+  -d '{"title": "Add --dry-run and a test", "project": "acme/widgets"}'
 ```
 
 The response is the updated ticket detail, in the same shape as
@@ -566,7 +575,8 @@ list is a convenience, not a constraint. `GET /api/v1/repos` is an older alias
 that still works and answers with the same entries under the key `repos`.
 `POST /api/v1/repos`, `PATCH /api/v1/repos` and `DELETE /api/v1/repos` are
 older aliases too, and they answer exactly as their `/api/v1/projects`
-counterparts do.
+counterparts do. All of the `/api/v1/repos` forms go away at the end of January
+2027, together with the `repo` ticket field alias; use `/api/v1/projects`.
 
 ```bash
 curl -s "$BASE/api/v1/projects" -H "Authorization: Bearer $SYMPHONY_TOKEN"
@@ -658,7 +668,7 @@ curl -s "$BASE/api/v1/models" -H "Authorization: Bearer $SYMPHONY_TOKEN"
      -H "Content-Type: application/json" \
      -d '{
        "description": "Add a --dry-run flag to the importer and a test.",
-       "repo": "acme/widgets",
+       "project": "acme/widgets",
        "title": "Add --dry-run to the importer",
        "start": true
      }'
@@ -673,7 +683,7 @@ curl -s "$BASE/api/v1/models" -H "Authorization: Bearer $SYMPHONY_TOKEN"
      -H "Content-Type: application/json" \
      -d '{
        "description": "Add a --dry-run flag to the importer and a test.",
-       "repo": "acme/widgets",
+       "project": "acme/widgets",
        "title": "Add --dry-run to the importer"
      }'
    # Keep "id" from the response, then for each file:

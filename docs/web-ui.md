@@ -633,7 +633,8 @@ What an agent can do:
   `start: true` cannot carry files.
 - **Projects:** list them at `/api/v1/projects`, add, rename (the name only,
   never the URL) and remove. `/api/v1/repos` is an older alias that still
-  works.
+  works, but it goes away at the end of January 2027, like the `repo` ticket
+  field alias, after which only `projects` and `project` remain.
 - **Models:** list the aliases configured under `models:`.
 
 The API is built to be used by an agent that has read nothing but the guide:
