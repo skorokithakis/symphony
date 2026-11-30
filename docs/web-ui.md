@@ -195,7 +195,8 @@ that a question stands apart from the rest of the reply:
 
 A plain list means one answer is expected, and the agent marks the option it
 recommends with `(recommended)` and puts it first. A list of `- [ ]` items means
-several answers may be chosen. A callout with no list is an open question.
+several answers may be chosen; a list that mixes the two forms is read the same
+way. A callout with no list is an open question.
 
 The ticket page shows each callout as a card: the question, then one row per
 option, with round markers when one answer is expected and square markers when

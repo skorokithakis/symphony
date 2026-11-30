@@ -359,15 +359,27 @@ def test_question_list_uses_an_image_alt_as_the_reader_sees_it() -> None:
 
 
 def test_malformed_question_callout_renders_as_a_quote() -> None:
-    mixed = render_markdown_sections("> [!QUESTION] Which?\n> - [ ] yes\n> - no\n")
-    empty = render_markdown_sections("> [!QUESTION]\n> - yes\n")
+    rendered = render_markdown_sections("> [!QUESTION]\n> - yes\n")
 
-    for rendered in (mixed, empty):
-        assert "qcard" not in rendered
-        assert "<blockquote>" in rendered
-        assert "[!QUESTION]" in rendered
-    assert "[ ] yes" in mixed
-    assert "no" in mixed
+    assert "qcard" not in rendered
+    assert "<blockquote>" in rendered
+    assert "[!QUESTION]" in rendered
+
+
+def test_mixed_plain_and_checkbox_options_make_a_choose_many_card() -> None:
+    text = "> [!QUESTION] Which?\n> - only this (recommended)\n> - [ ] add-on\n"
+
+    assert parse_questions(text) == [
+        Question(
+            kind="choose-many",
+            question="Which?",
+            options=(
+                QuestionOption(label="only this", detail="", recommended=True),
+                QuestionOption(label="add-on", detail=""),
+            ),
+        )
+    ]
+    assert 'data-kind="choose-many"' in render_markdown_sections(text)
 
 
 def test_question_card_checkbox_is_literal_text_only() -> None:
@@ -508,7 +520,6 @@ def test_parse_questions_returns_a_free_text_card() -> None:
 
 
 def test_parse_questions_ignores_malformed_callouts() -> None:
-    assert parse_questions("> [!QUESTION] Which?\n> - [ ] yes\n> - no\n") == []
     assert parse_questions("> [!QUESTION]\n> - yes\n") == []
     assert parse_questions("> [!NOTE] not a question\n") == []
     assert parse_questions("- > [!QUESTION] nested\n  > - a\n") == []
@@ -540,11 +551,18 @@ def test_parse_questions_and_the_page_agree_about_what_is_a_question() -> None:
         "> - [ ] a\n"
         "> - b\n"
         "\n"
+        "> [!QUESTION]\n"
+        "> - empty question\n"
+        "\n"
         "- > [!QUESTION] nested?\n"
         "\n"
         "> [!QUESTION] second?\n"
     )
     questions = parse_questions(text)
 
-    assert [question.question for question in questions] == ["first?", "second?"]
+    assert [question.question for question in questions] == [
+        "first?",
+        "mixed?",
+        "second?",
+    ]
     assert render_markdown_sections(text).count('<div class="qcard"') == len(questions)

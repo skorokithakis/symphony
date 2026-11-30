@@ -203,8 +203,8 @@ def markdown_to_text(text: str) -> str:
 _CARD_MARKER = "[!QUESTION]"
 
 #: A choose-many item starts with an empty checkbox.  Checked boxes and plain
-#: items both count as "not an empty checkbox", so a list mixing the two is the
-#: malformed case the ticket says to render as a quote.
+#: items both count as "not an empty checkbox"; a list with at least one empty
+#: checkbox is choose-many, and its plain items become ordinary options.
 _CARD_CHECKBOX = "[ ] "
 
 #: Characters that can open an inline construct anywhere in a line.  The
@@ -243,7 +243,7 @@ class Question:
     """One well-formed question callout of an agent reply.
 
     ``kind`` is ``choose-one`` for a bullet list, ``choose-many`` for a task
-    list and ``free-text`` for a callout with no list.  ``options`` is empty
+    list (or a list with at least one ``[ ]`` item) and ``free-text`` for a callout with no list.  ``options`` is empty
     for ``free-text``.
     """
 
@@ -649,10 +649,13 @@ def _parse_question_card(tokens: Sequence[Token], start: int, end: int) -> _Card
     options: list[_CardOption] = []
     words = len(question_text.split())
     if item_tokens is not None:
+        # One checkbox is enough for choose-many.  Agents sometimes mix the
+        # two forms (an exclusive "only X" bullet beside combinable checkbox
+        # add-ons), and the human preferred a usable card over the quote
+        # fallback: choose-many still allows a single pick, while choose-one
+        # would forbid the combinations the checkboxes asked for.
         checkboxes = [_starts_with_checkbox(item) for item in item_tokens]
-        if any(checkboxes) and not all(checkboxes):
-            return None
-        kind = "choose-many" if all(checkboxes) else "choose-one"
+        kind = "choose-many" if any(checkboxes) else "choose-one"
         for item in item_tokens:
             option_tokens, recommended = _strip_recommended(
                 _without_checkbox_prefix(item)

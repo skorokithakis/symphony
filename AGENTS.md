@@ -1282,7 +1282,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   sentence long: it costs context on every turn. Its wording is the contract
   the renderer's question cards key on: `[!QUESTION]` and `(recommended)` must
   stay exactly as written, and the two option forms (`> - a` and `> - [ ] a`)
-  are what select choose-one and choose-many.
+  are what select choose-one and choose-many (a list with any `[ ]` item is
+  choose-many, so a mixed list still renders a card).
 
 ## Running and testing
 
