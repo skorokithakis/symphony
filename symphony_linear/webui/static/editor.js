@@ -79,7 +79,7 @@
    * the ticket text, so the heading is the only place that shows it.  The
    * option's own text is the label, which is what keeps a managed repository's
    * custom name and the "extra" option for a removed one identical to the
-   * select.  "Add a repository…" has an empty value and hides the name. */
+   * select.  "Add a project…" has an empty value and hides the name. */
   function updateRepoName() {
     if (!repoHeadingName || !repo) {
       return;
