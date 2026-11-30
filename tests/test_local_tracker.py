@@ -792,7 +792,7 @@ class TestRepoAndAttachments:
     def test_empty_repo_raises_user_facing_error(self, tracker: LocalTracker) -> None:
         ticket = tracker.store.create_draft(description="x")
 
-        with pytest.raises(TrackerError, match="No repository"):
+        with pytest.raises(TrackerError, match="No project"):
             tracker.repo_url_for(tracker.get_issue(ticket.id))
 
     def test_repo_for_unknown_ticket_raises(self, tracker: LocalTracker) -> None:

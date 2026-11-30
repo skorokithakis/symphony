@@ -595,7 +595,7 @@ class TestTicketsWrite:
             stored = original_get(tracker.store, ticket.id)
 
         assert status == 400
-        assert "repository" in payload["error"].lower()
+        assert "project" in payload["error"].lower()
         assert stored is not None and stored.state == STATE_DRAFT
 
     def test_start_clears_an_alias_that_is_no_longer_configured(

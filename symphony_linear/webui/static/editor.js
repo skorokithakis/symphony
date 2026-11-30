@@ -60,7 +60,7 @@
     return {
       title: title ? title.value : "",
       description: description ? description.value : "",
-      // "Add a repository…" has an empty value: the typed value is the repo.
+      // "Add a project…" has an empty value: the typed value is the repo.
       repo: selectedRepo === "" ? newUrl : selectedRepo,
       repo_new_url: newUrl,
       repo_new_name: newRepoName ? newRepoName.value.trim() : "",
@@ -530,7 +530,7 @@
       var matches = ranked.map(function (item) {
         return item.entry;
       });
-      /* "Add a repository…" is the escape hatch, so it stays reachable no
+      /* "Add a project…" is the escape hatch, so it stays reachable no
          matter what the filter says. */
       if (add) {
         matches.push(add);
@@ -619,7 +619,7 @@
     function openPicker() {
       pickerReturnTo = document.activeElement;
       /* A recent repository is listed twice in the select (in "Recent" and in
-         "All repositories").  Keep the first copy only, so the picker shows
+         "All projects").  Keep the first copy only, so the picker shows
          each repository once, with the recent ones first. */
       var seenUrls = new Set();
       pickerEntries = Array.prototype.filter

@@ -319,7 +319,7 @@
   }
 
   // The editor's repository select reveals the two "new repository" fields
-  // only while "Add a repository…" is chosen.  Without JavaScript both fields
+  // only while "Add a project…" is chosen.  Without JavaScript both fields
   // stay visible, which is why they are never hidden on the server.
   var repoSelect = document.getElementById("repo");
   var newRepoFields = document.getElementById("repo-new-fields");
@@ -505,7 +505,7 @@
      case-insensitively, as it always was. */
   var PREFIX_SHORTCUTS = {
     s: { n: "sn", q: "sq", d: "sd" },
-    g: { t: "gt", a: "ga", r: "gr", s: "gs", n: "gn" },
+    g: { t: "gt", a: "ga", p: "gp", s: "gs", n: "gn" },
   };
   var PREFIX_SEQUENCE_MS = 1500;
   var pendingReplyText = "";

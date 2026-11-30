@@ -109,7 +109,7 @@ Tickets are in one of five fixed states:
 
 - **Start** validates the editor and moves the Draft to In Progress. The
   daemon picks it up on the next poll tick. Start requires the ticket text and
-  a repository; a title too, unless automatic titles are enabled.
+  a project; a title too, unless automatic titles are enabled.
 - **Send** posts the composer's text as a human comment and wakes the daemon.
   It does not change the state itself: the daemon resumes the session on the
   next tick and moves the ticket to In Progress, exactly as it does for a
@@ -272,20 +272,20 @@ to the agent. It is not configurable, and it is sent only by the web UI
 backend. An agent can still ignore it; the reply is then ordinary prose, as
 before.
 
-## Repositories
+## Projects
 
-The editor's Repository field is a dropdown of the repositories you have
-stored, managed from the **Repositories** page (`/repos`, also linked from the
-editor). Each entry has a name and a clone URL; the ticket stores the URL
-exactly as before, and the name is only what the dropdown shows. On a new
-ticket the dropdown starts at the repository of the most recent ticket that is
-still in the list, or at the first entry.
+The editor's Project field is a dropdown of the projects you have stored,
+managed from the **Projects** page (`/projects`, also linked from the editor).
+Each entry has a name and a clone URL; the ticket stores the URL exactly as
+before, and the name is only what the dropdown shows. On a new ticket the
+dropdown starts at the project of the most recent ticket that is still in the
+list, or at the first entry.
 
-To add one while writing a ticket, choose **Add a repository…** and type the
-URL (and optionally a name); Start adds it to the list. Saving or autosaving
-the Draft only stores the URL on the ticket, so the list is never filled with
-the partial URLs typed along the way; on reload the Draft shows its repository
-as an extra option. Removing an entry from `/repos` never changes tickets that
+To add one while writing a ticket, choose **Add a project…** and type the URL
+(and optionally a name); Start adds it to the list. Saving or autosaving the
+Draft only stores the URL on the ticket, so the list is never filled with the
+partial URLs typed along the way; on reload the Draft shows its project as an
+extra option. Removing an entry from `/projects` never changes tickets that
 already use it. The list is stored in `<workspace>/tickets/repos.json`, so the
 sandbox's workspace masking keeps it out of the agent's reach.
 
@@ -618,7 +618,7 @@ which the sandbox masks from coding agents; Basic credentials are not accepted
 on `/api/v1`, and the bearer token is not accepted anywhere else. Leaving
 `api_token` unset disables the API: the whole namespace answers `404`, the
 guide included. Anyone with the token can start coding agents on any saved
-repository, so treat it like the Basic password.
+project, so treat it like the Basic password.
 
 What an agent can do:
 

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import dock, push_bell, settings_gear, site_footer %}
 
-{% block title %}Repositories · Symphony{% endblock %}
+{% block title %}Projects · Symphony{% endblock %}
 
 {% block content %}
 <header class="bar">
@@ -12,8 +12,8 @@
   </div>
 </header>
 <main class="home">
-  <h1 class="page-t">Repositories</h1>
-  <p class="page-sub">The editor offers these repositories when you write a ticket. Removing one does not change tickets that already use it.</p>
+  <h1 class="page-t">Projects</h1>
+  <p class="page-sub">The editor offers these projects when you write a ticket. Removing one does not change tickets that already use it.</p>
 
   {% if page.error %}
   <div class="alert alert--warn" role="alert">
@@ -23,8 +23,8 @@
   {% endif %}
 
   <section class="group">
-    <h2 class="group-h"><span class="page-sub">Add a repository</span></h2>
-    <form class="repo-form" method="post" action="/repos">
+    <h2 class="group-h"><span class="page-sub">Add a project</span></h2>
+    <form class="repo-form" method="post" action="/projects">
       <div class="field">
         <label for="repo-url">URL</label>
         <input class="input mono" id="repo-url" name="url" type="text" placeholder="owner/name or a clone URL" value="{{ page.new_url }}">
@@ -39,7 +39,7 @@
 
   <section class="group">
     <h2 class="group-h">
-      <span class="page-sub">Saved repositories</span>
+      <span class="page-sub">Saved projects</span>
       <span class="group-n">{{ page.repos|length }}</span>
     </h2>
     {% if page.repos %}
@@ -48,7 +48,7 @@
       <li class="repo-row">
         <span class="repo-name">{{ repo.name }}</span>
         <span class="repo-url mono">{{ repo.url }}</span>
-        <form method="post" action="/repos/remove">
+        <form method="post" action="/projects/remove">
           <input type="hidden" name="url" value="{{ repo.url }}">
           <button class="btn btn--quiet" type="submit">Remove</button>
         </form>
@@ -56,7 +56,7 @@
       {% endfor %}
     </ul>
     {% else %}
-    <p class="group-empty">No repositories yet. Add one above.</p>
+    <p class="group-empty">No projects yet. Add one above.</p>
     {% endif %}
   </section>
 </main>

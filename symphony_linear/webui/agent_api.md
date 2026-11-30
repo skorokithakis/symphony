@@ -562,7 +562,8 @@ An unknown name answers `404`, and a ticket that is no longer a Draft answers
 ### `GET /api/v1/repos`
 
 List the managed repositories. Tickets store their own repository string, so
-this list is a convenience, not a constraint.
+this list is a convenience, not a constraint. The web UI calls these entries
+projects; the API keeps `repos` so callers do not break.
 
 ```bash
 curl -s "$BASE/api/v1/repos" -H "Authorization: Bearer $SYMPHONY_TOKEN"

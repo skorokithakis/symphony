@@ -235,14 +235,12 @@ class TestNewPage:
             text.index('<option value="old/repo">old/repo</option>')
         )
         assert text.count('value="old/repo"') == 1
-        # The "Add a repository…" option is last, and the fields work without JS.
-        assert text.index(">Add a repository…</option>") > text.index(
-            'value="old/repo"'
-        )
+        # The "Add a project…" option is last, and the fields work without JS.
+        assert text.index(">Add a project…</option>") > text.index('value="old/repo"')
         assert '<option value=""' in text
         assert 'name="repo_new_url"' in text
         assert 'name="repo_new_name"' in text
-        assert 'href="/repos"' in text
+        assert 'href="/projects"' in text
 
     def test_the_repository_select_sorts_names_and_puts_recent_ones_first(
         self, tmp_path: Path
@@ -290,7 +288,7 @@ class TestNewPage:
 
         select = text.split('id="repo" name="repo"', 1)[1].split("</select>", 1)[0]
         recent = select.split('<optgroup label="Recent">', 1)[1].split("</optgroup>", 1)
-        everything = select.split('<optgroup label="All repositories">', 1)[1]
+        everything = select.split('<optgroup label="All projects">', 1)[1]
         everything = everything.split("</optgroup>", 1)[0]
 
         def names(group: str) -> list[str]:
@@ -321,7 +319,7 @@ class TestNewPage:
             _status, short = _get(port, "/new")
 
         assert '<optgroup label="Recent">' not in short
-        assert '<optgroup label="All repositories">' in short
+        assert '<optgroup label="All projects">' in short
 
     def test_new_ticket_falls_back_to_the_first_repo_still_in_the_list(
         self, tmp_path: Path
@@ -763,7 +761,7 @@ class TestStart:
             repos = tracker.store.list_repos()
 
         assert status == 400
-        assert '<option value="" selected>Add a repository…</option>' in text
+        assert '<option value="" selected>Add a project…</option>' in text
         assert 'value="owner/new"' in text
         assert 'value="Widgets"' in text
         assert repos_after_error == []
@@ -837,7 +835,7 @@ class TestStart:
         assert text.count('class="field-err"') == 3
         assert "Write a title." in text
         assert "Describe the task." in text
-        assert "Name the repository to clone." in text
+        assert "Name the project to clone." in text
         assert _tickets(tmp_path) == []
         wake.assert_not_called()
 

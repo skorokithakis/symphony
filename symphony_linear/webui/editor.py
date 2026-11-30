@@ -17,7 +17,7 @@ The page is a plain HTML form, so it works without JavaScript:
   own form carries ``confirm=1`` and is the request that deletes the Draft.
   With JavaScript, ``app.js`` opens the dialog in place instead of posting.
 * The repository control is a ``<select>`` over the managed repository list,
-  sorted by display name, with an "Add a repository…" option that reveals two
+  sorted by display name, with an "Add a project…" option that reveals two
   text fields.  A repository used by a recent ticket also appears in a
   "Recent" group above the full list, so the usual choice is near the
   top.  Without JavaScript both fields stay visible; either way a non-empty
@@ -100,7 +100,7 @@ class EditorPage:
     #: The current value when it is not in the list, so an old Draft keeps it.
     repo_extra: RepoOption | None
     #: A submitted inline repository, preserved when Start validation failed.
-    #: When set, the select shows "Add a repository…" instead of ``repo_extra``.
+    #: When set, the select shows "Add a project…" instead of ``repo_extra``.
     repo_new_url: str
     repo_new_name: str
     #: The selected model alias, or "" for Default (no model stored).
@@ -148,7 +148,7 @@ def default_repo(tickets: list[LocalTicket], repos: list[RepoEntry]) -> str:
 
     The most recent ticket's repository is preferred, but only while it is
     still in the managed list; otherwise the first entry in display order is
-    used, and an empty list leaves the select on "Add a repository…".
+    used, and an empty list leaves the select on "Add a project…".
     """
     by_url = {entry.url for entry in repos}
     ordered = sorted(tickets, key=lambda ticket: _sort_key(ticket.updated_at))
@@ -348,7 +348,7 @@ def _selected_repo(form: dict[str, list[str]]) -> str:
     """Resolve the repository from the select and the inline add fields.
 
     A non-empty ``repo_new_url`` wins over the select.  The select's
-    "Add a repository…" option has an empty value, so it resolves to an empty
+    "Add a project…" option has an empty value, so it resolves to an empty
     string until a new URL is typed.  This stores the value on the ticket
     only; the list write happens inside the store's Start methods.
     """
@@ -407,7 +407,7 @@ def validation_errors(
     if not description.strip():
         errors["description"] = "Describe the task."
     if not repo.strip():
-        errors["repo"] = "Name the repository to clone."
+        errors["repo"] = "Name the project to clone."
     return errors
 
 

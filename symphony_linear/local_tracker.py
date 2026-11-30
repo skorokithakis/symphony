@@ -521,7 +521,7 @@ def repo_short_name(url: str) -> str:
     Accepts the store's ``owner/name`` shorthand, HTTPS/SSH URLs and
     ``git@host:owner/name`` scp-style syntax.  Credentials embedded in a URL
     are never shown.  Returns an empty string for an empty value or one with
-    no path part; the web layer turns that into its "No repository" label.
+    no path part; the web layer turns that into its "No project" label.
     """
     value = url.strip()
     if not value:
@@ -853,7 +853,7 @@ class LocalTicketStore:
         """Return copies of the managed repositories, A to Z by name.
 
         Sorting on read, not on write, keeps ``repos.json`` in insertion order
-        and gives every caller (the repositories page, ``/api/v1/repos``) the
+        and gives every caller (the projects page, ``/api/v1/repos``) the
         same order as the editor's dropdown without each one re-sorting.
         """
         with self._lock:
@@ -2393,7 +2393,7 @@ def _clone_url(repo: str) -> str:
     value = repo.strip()
     if not value:
         raise TrackerError(
-            "No repository is set on this ticket. Add one in the web UI and try again."
+            "No project is set on this ticket. Add one in the web UI and try again."
         )
     if _REPO_SHORTHAND_RE.match(value):
         if value.endswith(".git"):

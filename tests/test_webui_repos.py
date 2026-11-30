@@ -1,4 +1,4 @@
-"""Tests for the managed repository list page (``/repos``).
+"""Tests for the managed project list page (``/projects``).
 
 The page is the only place the list is edited by hand.  The important
 boundaries are that GET writes nothing (the list is seeded when the store
@@ -16,7 +16,7 @@ from symphony_linear.local_tracker import STATE_DRAFT, LocalTracker
 from symphony_linear.state import load_state
 from symphony_linear.webui.server import WebUIServer
 from tests.test_webui_editor import _config, _get, _post
-from tests.test_webui_server import _write_ticket
+from tests.test_webui_server import _request, _write_ticket
 
 
 @contextmanager
@@ -53,26 +53,44 @@ class TestReposPage:
 
         with _server(tmp_path) as port:
             before = _snapshot(tmp_path / "tickets")
-            status, text = _get(port, "/repos")
+            status, text = _get(port, "/projects")
             after = _snapshot(tmp_path / "tickets")
 
         assert status == 200
         assert ">team/project<" in text
         assert f">{url}<" in text
-        assert 'action="/repos/remove"' in text
+        assert 'action="/projects/remove"' in text
         assert f'<input type="hidden" name="url" value="{url}">' in text
         assert before == after
+
+    def test_the_old_repos_path_redirects_permanently(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as port:
+            status, headers, body = _request(port, "GET", "/repos")
+
+        assert status == 301
+        assert headers["Location"] == "/projects"
+        assert body == b""
+
+    def test_the_old_repos_path_takes_no_post(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as port:
+            status, _headers, _body = _post(
+                port, "/repos", {"url": "owner/name", "name": "Widgets"}
+            )
+            repos = LocalTracker(tmp_path).store.list_repos()
+
+        assert status == 405
+        assert repos == []
 
     def test_add_a_repository(self, tmp_path: Path) -> None:
         with _server(tmp_path) as port:
             status, headers, _body = _post(
                 port,
-                "/repos",
+                "/projects",
                 {"url": "owner/name", "name": "Widgets"},
             )
 
         assert status == 303
-        assert headers["Location"] == "/repos"
+        assert headers["Location"] == "/projects"
         tracker = LocalTracker(tmp_path)
         assert [(entry.url, entry.name) for entry in tracker.store.list_repos()] == [
             ("owner/name", "Widgets")
@@ -82,7 +100,7 @@ class TestReposPage:
         with _server(tmp_path) as port:
             _status, _headers, _body = _post(
                 port,
-                "/repos",
+                "/projects",
                 {"url": "https://example.com/team/project.git", "name": ""},
             )
 
@@ -94,11 +112,13 @@ class TestReposPage:
     ) -> None:
         with _server(tmp_path) as port:
             before = _snapshot(tmp_path / "tickets")
-            status, _headers, body = _post(port, "/repos", {"url": "  ", "name": "x"})
+            status, _headers, body = _post(
+                port, "/projects", {"url": "  ", "name": "x"}
+            )
             after = _snapshot(tmp_path / "tickets")
 
         assert status == 400
-        assert "Enter a repository URL." in body.decode()
+        assert "Enter a project URL." in body.decode()
         assert before == after
 
     def test_remove_deletes_the_entry_and_leaves_the_ticket(
@@ -107,12 +127,14 @@ class TestReposPage:
         _write_ticket(tmp_path, "SYM-1", state=STATE_DRAFT, repo="owner/name")
 
         with _server(tmp_path) as port:
-            status, headers, _body = _post(port, "/repos/remove", {"url": "owner/name"})
+            status, headers, _body = _post(
+                port, "/projects/remove", {"url": "owner/name"}
+            )
             tracker = LocalTracker(tmp_path)
             ticket = tracker.store.get("SYM-1")
 
         assert status == 303
-        assert headers["Location"] == "/repos"
+        assert headers["Location"] == "/projects"
         assert tracker.store.list_repos() == []
         assert ticket is not None
         assert ticket.repo == "owner/name"

@@ -92,6 +92,7 @@ from symphony_linear.webui.repos import (
     post_add_repo,
     post_remove_repo,
     repos_page,
+    repos_redirect,
 )
 from symphony_linear.webui.settings_page import post_settings, settings_page
 from symphony_linear.webui.static import serve_static
@@ -147,9 +148,14 @@ ROUTES: tuple[Route, ...] = (
     # GitHub backends (they record the same metrics, nobody scrapes them);
     # an unauthenticated scrape gets the ordinary Basic auth challenge.
     Route("GET", re.compile(r"^/metrics$"), metrics_page),
-    Route("GET", re.compile(r"^/repos$"), repos_page),
-    Route("POST", re.compile(r"^/repos$"), post_add_repo),
-    Route("POST", re.compile(r"^/repos/remove$"), post_remove_repo),
+    Route("GET", re.compile(r"^/projects$"), repos_page),
+    Route("POST", re.compile(r"^/projects$"), post_add_repo),
+    Route("POST", re.compile(r"^/projects/remove$"), post_remove_repo),
+    # The page was called "repositories" before the wording change, so an old
+    # bookmark still lands on it.  Only GET is redirected: a POST to the old
+    # path must fail rather than perform an action at an address the page no
+    # longer advertises.
+    Route("GET", re.compile(r"^/repos$"), repos_redirect),
     # The settings page reads and writes config.yaml.  Its POST is the only
     # route that writes a file outside the ticket store; it goes through the
     # same Basic auth, same-origin check and body cap as every other write.

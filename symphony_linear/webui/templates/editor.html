@@ -49,7 +49,7 @@
       <div class="field field--grow">
         <p class="drop">Drop files to attach<small>Any file type, up to 50 MB each</small></p>
         <label for="description">Ticket text</label>
-        <textarea class="input input--big" id="description" name="description" rows="9" placeholder="Describe the task for one repository. Markdown works."{% if not page.ticket_id and not page.errors %} autofocus{% endif %}{% if page.errors.get("description") %} aria-invalid="true" aria-describedby="description-err"{% endif %}>{% if page.description.startswith("\n") %}&#10;{% endif %}{{ page.description }}</textarea>
+        <textarea class="input input--big" id="description" name="description" rows="9" placeholder="Describe the task for one project. Markdown works."{% if not page.ticket_id and not page.errors %} autofocus{% endif %}{% if page.errors.get("description") %} aria-invalid="true" aria-describedby="description-err"{% endif %}>{% if page.description.startswith("\n") %}&#10;{% endif %}{{ page.description }}</textarea>
         {% if page.errors.get("description") %}
         <p class="field-err" id="description-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["description"] }}</p>
         {% endif %}
@@ -72,26 +72,26 @@
 
     <div class="editor-side">
       <div class="field">
-        <label for="repo">Repository</label>
+        <label for="repo">Project</label>
         <select class="input mono" id="repo" name="repo"{% if page.errors.get("repo") %} aria-invalid="true" aria-describedby="repo-err"{% endif %}>
           {% if page.recent_repos %}<optgroup label="Recent">
           {% for option in page.recent_repos %}<option value="{{ option.url }}"{% if option.url == page.repo and not page.repo_new_url %} selected{% endif %}>{{ option.name }}</option>
           {% endfor %}</optgroup>{% endif %}
-          {% if page.repos %}<optgroup label="All repositories">
+          {% if page.repos %}<optgroup label="All projects">
           {% for option in page.repos %}<option value="{{ option.url }}"{% if option.url == page.repo and not page.repo_new_url and option not in page.recent_repos %} selected{% endif %}>{{ option.name }}</option>
           {% endfor %}</optgroup>{% endif %}
           {% if page.repo_extra %}<option value="{{ page.repo_extra.url }}" selected>{{ page.repo_extra.name }}</option>{% endif %}
-          <option value=""{% if not page.repo or page.repo_new_url %} selected{% endif %}>Add a repository…</option>
+          <option value=""{% if not page.repo or page.repo_new_url %} selected{% endif %}>Add a project…</option>
         </select>
         {% if page.errors.get("repo") %}
         <p class="field-err" id="repo-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["repo"] }}</p>
         {% endif %}
         <div class="repo-new" id="repo-new-fields">
-          <label for="repo_new_url">New repository URL</label>
+          <label for="repo_new_url">New project URL</label>
           <input class="input mono" id="repo_new_url" name="repo_new_url" type="text" placeholder="owner/name or a clone URL" value="{{ page.repo_new_url }}">
           <label for="repo_new_name">Name <span class="field-note">optional</span></label>
           <input class="input" id="repo_new_name" name="repo_new_name" type="text" placeholder="owner/name" value="{{ page.repo_new_name }}">
-          <p class="field-note">Starting the ticket adds it to the list. <a href="/repos">Manage repositories</a>.</p>
+          <p class="field-note">Starting the ticket adds it to the list. <a href="/projects">Manage projects</a>.</p>
         </div>
       </div>
 
@@ -129,7 +129,7 @@
   </form>
 </dialog>
 <dialog class="confirm repo-picker" id="repo-picker" aria-labelledby="repo-picker-t">
-  <p class="confirm-t" id="repo-picker-t">Pick a repository</p>
+  <p class="confirm-t" id="repo-picker-t">Pick a project</p>
   <input class="input" id="repo-picker-input" type="text" role="combobox"
          aria-expanded="true" aria-controls="repo-picker-list" aria-autocomplete="list"
          aria-labelledby="repo-picker-t" autocomplete="off" spellcheck="false"

@@ -141,17 +141,16 @@ def repo_names(repos: Iterable[RepoEntry]) -> dict[str, str]:
 
 
 def short_repo(repo: str, names: Mapping[str, str] | None = None) -> str:
-    """The repository label: its saved name, else ``owner/name``, else "No repository".
+    """The project label: its saved name, else ``owner/name``, else "No project".
 
     *names* is :func:`repo_names` for the current request, so a ticket's
-    repository shows the same label the repos page lists it under.  The
+    project shows the same label the projects page lists it under.  The
     ``owner/name`` derivation lives in the store module because the managed
-    repository list seeds its names from it; this is only the page-facing
-    label.
+    list seeds its names from it; this is only the page-facing label.
     """
     stripped = repo.strip()
     saved = names.get(stripped) if names and stripped else None
-    return saved or repo_short_name(stripped) or "No repository"
+    return saved or repo_short_name(stripped) or "No project"
 
 
 def display_title(ticket: LocalTicket) -> str:

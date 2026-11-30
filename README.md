@@ -95,7 +95,7 @@ with it (the browser's username field is ignored, so any username works).
 Then:
 
 1. Press **New ticket**.
-2. In **Repository**, choose **Add a repository…** and type `owner/name` or a
+2. In **Project**, choose **Add a project…** and type `owner/name` or a
    clone URL. Symphony remembers it for the next ticket.
 3. Give the ticket a title, describe the task, and press **Start**.
 
@@ -196,7 +196,7 @@ The full list is in
 ## Documentation
 
 - [Web UI](https://github.com/skorokithakis/symphony/blob/master/docs/web-ui.md):
-  ticket states, the reply box, repositories, models, attachments, titles,
+  ticket states, the reply box, projects, models, attachments, titles,
   dictation, notifications, the agent API and the reverse proxy.
 - [Configuration](https://github.com/skorokithakis/symphony/blob/master/docs/configuration.md):
   the annotated `config.yaml`, model names, per-repository setup scripts,

@@ -5,7 +5,7 @@ tickets that carry the trigger signal and live in one of the active workflow
 states. New tickets enter the **initial pipeline**:
 
 1. Find the ticket's git URL: the `Repo` link on its Linear project, the
-   repository a GitHub issue belongs to, or the repository field on a web UI
+   repository a GitHub issue belongs to, or the **Project** field on a web UI
    ticket.
 2. Clone or update the repo into
    `<workspace>/<sanitised-identifier>/repo`.
@@ -154,9 +154,9 @@ change.
   browser notification for a ticket that reaches Needs Input once you allow it.
   There is no email or webhook notification and nothing is sent for other
   events (replies, QA, Done).
-- **No search and no named projects.** The web UI groups tickets by state.
-  Saved repositories have a name, but there are no projects to group
-  tickets under.
+- **No search and no grouping by project.** The web UI groups tickets by
+  state only. Saved projects have names, but the ticket list does not group
+  or filter tickets by project.
 - **No auto-retry.** A failed turn is not run again by itself. The ticket
   goes back to the needs-input state with an error comment. Use the composer's
   Retry button, or comment on the ticket, to try again.

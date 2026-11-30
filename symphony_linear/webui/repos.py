@@ -1,15 +1,18 @@
-"""The managed repository list page.
+"""The managed project list page.
 
 The list lives in the ticket store's ``repos.json``; this page only adds and
 removes entries.  Tickets keep the repository string they were created with,
 so removing an entry never changes a ticket.
 
-The add form posts to ``/repos`` and each Remove button posts to
-``/repos/remove``; both are ordinary POSTs through the server's dispatch, so
+The add form posts to ``/projects`` and each Remove button posts to
+``/projects/remove``; both are ordinary POSTs through the server's dispatch, so
 they get the Basic auth and same-origin checks like every other write.  The
 GET view is read-only: seeding the list happens when the store loads at
-startup, never here.
+startup, never here.  ``/repos`` is kept as a permanent redirect to ``/projects``
+for old bookmarks.
 """
+
+# "Project" is only the UI wording: code, storage and /api/v1 keep "repo" to avoid a data migration and an API break, and "project" already means a Linear project or a GitHub Project.
 
 from __future__ import annotations
 
@@ -83,12 +86,21 @@ def _render(request: Request, page: ReposPage, *, status: int = 200) -> Response
 
 
 def repos_page(request: Request) -> Response:
-    """List the managed repositories.  Writes nothing."""
+    """List the managed projects.  Writes nothing."""
     return _render(request, _page(request))
 
 
+def repos_redirect(request: Request) -> Response:
+    """Send the old ``/repos`` path to ``/projects`` permanently.
+
+    A GET view must not write, and a redirect does not: it only tells the
+    browser where the page moved, so an old bookmark or link keeps working.
+    """
+    return _redirect("/projects", status=301)
+
+
 def post_add_repo(request: Request) -> Response:
-    """Add one repository and return to the list."""
+    """Add one project and return to the list."""
     form = _form(request)
     if form is None:
         return Response.text("Bad Request\n", status=400)
@@ -97,21 +109,21 @@ def post_add_repo(request: Request) -> Response:
     if not url:
         return _render(
             request,
-            _page(request, error="Enter a repository URL.", new_url=url, new_name=name),
+            _page(request, error="Enter a project URL.", new_url=url, new_name=name),
             status=400,
         )
     request.app.store.add_repo(url, name)
-    return _redirect("/repos")
+    return _redirect("/projects")
 
 
 def post_remove_repo(request: Request) -> Response:
-    """Remove one repository from the list, leaving tickets untouched."""
+    """Remove one project from the list, leaving tickets untouched."""
     form = _form(request)
     if form is None:
         return Response.text("Bad Request\n", status=400)
     request.app.store.remove_repo(_field(form, "url"))
-    return _redirect("/repos")
+    return _redirect("/projects")
 
 
-def _redirect(location: str) -> Response:
-    return Response(status=303, headers=(("Location", location),))
+def _redirect(location: str, *, status: int = 303) -> Response:
+    return Response(status=status, headers=(("Location", location),))

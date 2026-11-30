@@ -371,8 +371,8 @@ class TestFormattingHelpers:
             ("https://user:token@github.com/owner/name", "owner/name"),
             ("https://github.com/owner/name/", "owner/name"),
             ("https://github.com/owner/name.git/", "owner/name"),
-            ("", "No repository"),
-            ("   ", "No repository"),
+            ("", "No project"),
+            ("   ", "No project"),
             ("https://github.com/owner", "owner"),
             ("http://[::1", "http://[::1"),
         ],
@@ -727,10 +727,7 @@ class TestDock:
         text = body.decode()
         assert 'data-shortcut="gt" data-shortcut-key="t" title="Tickets (g t)"' in text
         assert 'data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)"' in text
-        assert (
-            'data-shortcut="gr" data-shortcut-key="r" title="Repositories (g r)"'
-            in text
-        )
+        assert 'data-shortcut="gp" data-shortcut-key="p" title="Projects (g p)"' in text
         assert 'data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)"' in text
 
 
