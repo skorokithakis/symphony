@@ -182,7 +182,7 @@ describes exactly what is and is not hidden.
 ## What it does not do
 
 - It does not sandbox the agent outside Linux. On a Mac it runs without the
-  sandbox, and only from a terminal. It does not run on Windows.
+  sandbox, and only from a terminal. It was not tested on Windows.
 - It does not let you steer a turn that is running. You can stop it, or wait
   and reply.
 - It does not retry a failed turn by itself. The ticket comes back to you

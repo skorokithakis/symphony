@@ -132,7 +132,7 @@ change.
 - **The sandbox is Linux only.** It is bubblewrap, which does not exist on
   macOS or Windows. On a Mac, Symphony runs
   [without it](#running-without-bubblewrap): from a terminal, with the web UI
-  tracker, and with no sandbox. Windows is not supported.
+  tracker, and with no sandbox. Symphony was not tested on Windows.
 - **Nothing stops a `git push` by default.** Pushing is meant to be a
   deliberate human step, but that is a convention. The sandbox hides your SSH
   private keys, while the `gh` credentials and the SSH agent stay reachable.
