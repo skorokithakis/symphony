@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.12.1](https://github.com/skorokithakis/symphony/compare/v0.12.0...v0.12.1) (2026-11-30)
+
+
+### Features
+
+* Accept and return project as the ticket field in the agent API ([7c5ae51](https://github.com/skorokithakis/symphony/commit/7c5ae517d13870f904b8c6cb982da6864f53352c))
+* Add /api/v1/projects as the preferred path for the managed list ([f57eeef](https://github.com/skorokithakis/symphony/commit/f57eeefe355ad1e9e726b515e662793dd590ed24))
+* Add a footer linking to the project site with the running version ([4b0676f](https://github.com/skorokithakis/symphony/commit/4b0676f17ee0d7ed574273cfa797debb61259c76))
+* Call a project's URL its repo URL and add repo_url to the agent API ([248e05b](https://github.com/skorokithakis/symphony/commit/248e05b9ad2a450296e54b5e52c76f42c9da46f8))
+* Name the agent API ticket field repo_url instead of project ([c8651a2](https://github.com/skorokithakis/symphony/commit/c8651a2a1e224604d7e0956f4c4b0808e2ec7304))
+* Rename repositories to projects in the web UI ([341f02c](https://github.com/skorokithakis/symphony/commit/341f02c35567eab624f30dc105e7522681b7aa95))
+* Show the selected repository in the editor heading ([68e61b8](https://github.com/skorokithakis/symphony/commit/68e61b859d3cc2700fec0852c5c7f9eb17bb033a))
+
+
+### Documentation
+
+* Document the alias conflict rule and the files field in API examples ([ad4cfdc](https://github.com/skorokithakis/symphony/commit/ad4cfdca0758e69b2a862a05b5b3e4b23822afc3))
+* Mention the Symphony Capture Chrome extension ([aff1afe](https://github.com/skorokithakis/symphony/commit/aff1afe644d8f89a26f0d0e106ac223a8e96e396))
+* Quote the renamed editor option in comments ([040c574](https://github.com/skorokithakis/symphony/commit/040c57432f5ad5179172b3b9452e8db46fa30dea))
+* Say Symphony was not tested on Windows instead of unsupported ([882795c](https://github.com/skorokithakis/symphony/commit/882795c3b9134d56023329efd123e3e9fc98459c))
+
 ## [0.12.0](https://github.com/skorokithakis/symphony/compare/v0.11.0...v0.12.0) (2026-11-30)
 
 
