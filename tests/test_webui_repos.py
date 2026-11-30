@@ -118,7 +118,7 @@ class TestReposPage:
             after = _snapshot(tmp_path / "tickets")
 
         assert status == 400
-        assert "Enter a project URL." in body.decode()
+        assert "Enter a repo URL." in body.decode()
         assert before == after
 
     def test_remove_deletes_the_entry_and_leaves_the_ticket(

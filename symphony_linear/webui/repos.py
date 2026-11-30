@@ -12,7 +12,10 @@ startup, never here.  ``/repos`` is kept as a permanent redirect to ``/projects`
 for old bookmarks.
 """
 
-# "Project" is only the UI wording: code, storage and /api/v1 keep "repo" to avoid a data migration and an API break, and "project" already means a Linear project or a GitHub Project.
+# "Project" is the UI wording; it is also the preferred /api/v1 name, with
+# "repos"/"repo" kept as aliases until the end of January 2027.  Storage and
+# code identifiers keep "repo" to avoid a data migration, and "project"
+# already means a Linear project or a GitHub Project.
 
 from __future__ import annotations
 
@@ -109,7 +112,7 @@ def post_add_repo(request: Request) -> Response:
     if not url:
         return _render(
             request,
-            _page(request, error="Enter a project URL.", new_url=url, new_name=name),
+            _page(request, error="Enter a repo URL.", new_url=url, new_name=name),
             status=400,
         )
     request.app.store.add_repo(url, name)

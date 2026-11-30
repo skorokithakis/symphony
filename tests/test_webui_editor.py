@@ -835,7 +835,7 @@ class TestStart:
         assert text.count('class="field-err"') == 3
         assert "Write a title." in text
         assert "Describe the task." in text
-        assert "Name the project to clone." in text
+        assert "Choose a project or enter a repo URL." in text
         assert _tickets(tmp_path) == []
         wake.assert_not_called()
 

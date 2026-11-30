@@ -407,7 +407,7 @@ def validation_errors(
     if not description.strip():
         errors["description"] = "Describe the task."
     if not repo.strip():
-        errors["repo"] = "Name the project to clone."
+        errors["repo"] = "Choose a project or enter a repo URL."
     return errors
 
 

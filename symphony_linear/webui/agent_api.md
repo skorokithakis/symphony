@@ -81,7 +81,7 @@ with a hint pointing back at this guide.
 `allowed_actions` on every ticket tells you exactly what is possible now, so
 you never need to encode this table yourself. It includes `start` only while
 the Draft passes the same validation Start would apply (a description, a
-repository, and a title unless automatic titles are configured). The names
+project, and a title unless automatic titles are configured). The names
 mean:
 
 | `allowed_actions` entry | Call |
@@ -112,9 +112,9 @@ A summary, returned by the list endpoint:
 }
 ```
 
-`project` is the ticket's repository, a clone URL or an `owner/name`
-shorthand. `repo` is a deprecated alias: input may use either name, and every
-ticket object returns both with the same value. `repo` goes away at the end of
+`project` is the ticket's project: a clone URL or an `owner/name` shorthand.
+`repo` is a deprecated alias: input may use either name, and every ticket
+object returns both with the same value. `repo` goes away at the end of
 January 2027, after which only `project` remains.
 
 `title` falls back to the first line of the description while an automatic
@@ -333,8 +333,8 @@ ticket starts. Otherwise Start requires it. You do not need to know which case
 applies.
 `model` is a configured alias; omit it for the agent's default. `project` is a
 clone URL or an `owner/name` shorthand. `start` follows the editor's Start
-rules: description, repository and (when automatic titles are off) title are
-required, the repository is added to the managed list, and the ticket enters
+rules: description, project and (when automatic titles are off) title are
+required, the project is added to the managed list, and the ticket enters
 In Progress.
 
 `start: true` cannot carry files. To attach them, create the ticket as a Draft
@@ -570,13 +570,17 @@ An unknown name answers `404`, and a ticket that is no longer a Draft answers
 
 ### `GET /api/v1/projects`
 
-List the managed projects. Tickets store their own repository string, so this
-list is a convenience, not a constraint. `GET /api/v1/repos` is an older alias
-that still works and answers with the same entries under the key `repos`.
-`POST /api/v1/repos`, `PATCH /api/v1/repos` and `DELETE /api/v1/repos` are
-older aliases too, and they answer exactly as their `/api/v1/projects`
+List the managed projects. Tickets store their own project, so this list is a
+convenience, not a constraint. `GET /api/v1/repos` is an older alias that still
+works and answers with the same entries under the key `repos`. The
+`POST /api/v1/repos`, `PATCH /api/v1/repos` and `DELETE /api/v1/repos` forms
+are older aliases too, and they answer exactly as their `/api/v1/projects`
 counterparts do. All of the `/api/v1/repos` forms go away at the end of January
 2027, together with the `repo` ticket field alias; use `/api/v1/projects`.
+
+Every entry carries the project's `repo_url` and its `name`. It also carries
+`url` with the same value as `repo_url`; `url` is a deprecated alias and goes
+away at the end of January 2027, with the other aliases.
 
 ```bash
 curl -s "$BASE/api/v1/projects" -H "Authorization: Bearer $SYMPHONY_TOKEN"
@@ -585,57 +589,65 @@ curl -s "$BASE/api/v1/projects" -H "Authorization: Bearer $SYMPHONY_TOKEN"
 ```json
 {
   "projects": [
-    {"url": "acme/widgets", "name": "Widgets"},
-    {"url": "https://github.com/acme/gadgets.git", "name": "Gadgets"}
+    {"repo_url": "acme/widgets", "url": "acme/widgets", "name": "Widgets"},
+    {
+      "repo_url": "https://github.com/acme/gadgets.git",
+      "url": "https://github.com/acme/gadgets.git",
+      "name": "Gadgets"
+    }
   ]
 }
 ```
 
 ### `POST /api/v1/projects`
 
-Add a project. An empty name is derived from the URL. Adding an existing URL
-is a no-op that keeps the original name.
+Add a project. An empty name is derived from the repo URL. Adding an existing
+repo URL is a no-op that keeps the original name. Send `repo_url`; `url` is
+accepted as its deprecated alias until the end of January 2027, and sending
+both with different values answers `400`.
 
 ```bash
 curl -s -X POST "$BASE/api/v1/projects" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"url": "acme/widgets", "name": "Widgets"}'
+  -d '{"repo_url": "acme/widgets", "name": "Widgets"}'
 ```
 
 `201 Created` returns the stored entry:
 
 ```json
-{"url": "acme/widgets", "name": "Widgets"}
+{"repo_url": "acme/widgets", "url": "acme/widgets", "name": "Widgets"}
 ```
 
 ### `PATCH /api/v1/projects`
 
-Rename a managed project's label. The URL identifies the entry and never
-changes, and tickets that already use it are not touched.
+Rename a managed project's label. The repo URL identifies the entry and never
+changes, and tickets that already use it are not touched. The body takes
+`repo_url` (or the deprecated `url`) and `name`.
 
 ```bash
 curl -s -X PATCH "$BASE/api/v1/projects" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"url": "acme/widgets", "name": "Widgets monorepo"}'
+  -d '{"repo_url": "acme/widgets", "name": "Widgets monorepo"}'
 ```
 
 Returns the renamed entry:
 
 ```json
-{"url": "acme/widgets", "name": "Widgets monorepo"}
+{"repo_url": "acme/widgets", "url": "acme/widgets", "name": "Widgets monorepo"}
 ```
 
-An unknown URL answers `404`.
+An unknown repo URL answers `404`.
 
 ### `DELETE /api/v1/projects`
 
 Remove a project from the managed list. Tickets are never changed, and an
-unknown URL is a no-op.
+unknown repo URL is a no-op. `repo_url` is the query parameter; `url` is its
+deprecated alias.
 
 ```bash
-curl -s -X DELETE "$BASE/api/v1/projects?url=acme/widgets" \
+curl -s -X DELETE "$BASE/api/v1/projects?repo_url=acme/widgets" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN"
 ```
 

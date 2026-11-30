@@ -276,18 +276,18 @@ before.
 
 The editor's Project field is a dropdown of the projects you have stored,
 managed from the **Projects** page (`/projects`, also linked from the editor).
-Each entry has a name and a clone URL; the ticket stores the URL exactly as
+Each entry has a name and a repo URL; the ticket stores the repo URL exactly as
 before, and the name is only what the dropdown shows. On a new ticket the
 dropdown starts at the project of the most recent ticket that is still in the
 list, or at the first entry.
 
-To add one while writing a ticket, choose **Add a project…** and type the URL
-(and optionally a name); Start adds it to the list. Saving or autosaving the
-Draft only stores the URL on the ticket, so the list is never filled with the
-partial URLs typed along the way; on reload the Draft shows its project as an
-extra option. Removing an entry from `/projects` never changes tickets that
-already use it. The list is stored in `<workspace>/tickets/repos.json`, so the
-sandbox's workspace masking keeps it out of the agent's reach.
+To add one while writing a ticket, choose **Add a project…** and type the repo
+URL (and optionally a name); Start adds it to the list. Saving or autosaving the
+Draft only stores the repo URL on the ticket, so the list is never filled with
+the partial repo URLs typed along the way; on reload the Draft shows its project
+as an extra option. Removing an entry from `/projects` never changes tickets
+that already use it. The list is stored in `<workspace>/tickets/repos.json`, so
+the sandbox's workspace masking keeps it out of the agent's reach.
 
 ## Settings
 
@@ -632,7 +632,7 @@ What an agent can do:
   appended to the description, so create the Draft, upload, then start it:
   `start: true` cannot carry files.
 - **Projects:** list them at `/api/v1/projects`, add, rename (the name only,
-  never the URL) and remove. `/api/v1/repos` is an older alias that still
+  never the repo URL) and remove. `/api/v1/repos` is an older alias that still
   works, but it goes away at the end of January 2027, like the `repo` ticket
   field alias, after which only `projects` and `project` remain.
 - **Models:** list the aliases configured under `models:`.

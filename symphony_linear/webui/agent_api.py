@@ -991,12 +991,59 @@ def api_ticket_file(request: Request) -> Response:
 
 
 # ---------------------------------------------------------------------------
-# Repositories and models
+# Projects and models
 # ---------------------------------------------------------------------------
 
 
 def _repo_json(entry: RepoEntry) -> dict[str, Any]:
-    return {"url": entry.url, "name": entry.name}
+    """Return one managed project, with ``repo_url`` and its ``url`` alias."""
+    return {"repo_url": entry.url, "url": entry.url, "name": entry.name}
+
+
+def _pick_repo_url(
+    repo_url: str | None, url: str | None
+) -> tuple[str | None, Response | None]:
+    """Choose between ``repo_url`` and its deprecated ``url`` alias.
+
+    Sending both with different values is an error rather than a silent
+    choice between them, because a caller that sends two repo URLs has made a
+    mistake it should see.
+    """
+    if repo_url is not None and url is not None and repo_url != url:
+        return None, error_response(
+            "'repo_url' and 'url' disagree.",
+            f"Send only 'repo_url'; 'url' is its deprecated alias. {_GUIDE_HINT}",
+            status=400,
+        )
+    return (repo_url if repo_url is not None else url), None
+
+
+def _repo_url_field(
+    payload: Mapping[str, Any],
+) -> tuple[str | None, Response | None]:
+    """Read a project's repo URL from a JSON body.
+
+    ``repo_url`` is the documented name; ``url`` stays accepted until the end
+    of January 2027, with the other aliases.
+    """
+    repo_url, repo_url_error = _optional_text(payload, "repo_url")
+    if repo_url_error is not None:
+        return None, repo_url_error
+    url, url_error = _optional_text(payload, "url")
+    if url_error is not None:
+        return None, url_error
+    return _pick_repo_url(repo_url, url)
+
+
+def _query_text(request: Request, name: str) -> str | None:
+    """Return a query parameter's first value, or ``None`` when absent."""
+    values = request.query.get(name)
+    return values[0] if values else None
+
+
+def _repo_url_query(request: Request) -> tuple[str | None, Response | None]:
+    """Read a project's repo URL from the query, with the ``url`` alias."""
+    return _pick_repo_url(_query_text(request, "repo_url"), _query_text(request, "url"))
 
 
 def _repos_list(request: Request, key: str) -> Response:
@@ -1022,15 +1069,18 @@ def api_projects(request: Request) -> Response:
 
 
 def api_repo_add(request: Request) -> Response:
-    """Add a repository to the managed list.  A duplicate URL is a no-op."""
+    """Add a project to the managed list.  A duplicate repo URL is a no-op."""
     payload = _object_body(request)
     if payload is None:
         return _bad_body()
-    url = _text(payload, "url").strip()
+    repo_url, repo_url_error = _repo_url_field(payload)
+    if repo_url_error is not None:
+        return repo_url_error
+    url = (repo_url or "").strip()
     if not url:
         return error_response(
-            "A repository URL is required.",
-            'Send {"url": "owner/name"} or a full clone URL, with an '
+            "A repo URL is required.",
+            'Send {"repo_url": "owner/name"} or a full clone URL, with an '
             'optional "name". GET /api/v1 returns the guide.',
             status=400,
         )
@@ -1039,19 +1089,22 @@ def api_repo_add(request: Request) -> Response:
 
 
 def api_repo_rename(request: Request) -> Response:
-    """Rename a managed repository's label.  Its URL and tickets do not change."""
+    """Rename a project's label.  Its repo URL and tickets do not change."""
     payload = _object_body(request)
     if payload is None:
         return _bad_body()
-    url = _text(payload, "url").strip()
+    repo_url, repo_url_error = _repo_url_field(payload)
+    if repo_url_error is not None:
+        return repo_url_error
+    url = (repo_url or "").strip()
     name, name_error = _optional_text(payload, "name")
     if name_error is not None:
         return name_error
     if not url:
         return error_response(
-            "A repository URL is required.",
-            'Send {"url": "the stored URL", "name": "the new label"}. '
-            "GET /api/v1/projects lists the stored URLs.",
+            "A repo URL is required.",
+            'Send {"repo_url": "the stored repo URL", "name": "the new label"}. '
+            "GET /api/v1/projects lists the stored repo URLs.",
             status=400,
         )
     if name is None:
@@ -1060,22 +1113,26 @@ def api_repo_rename(request: Request) -> Response:
         entry = request.app.store.rename_repo(url, name.strip())
     except TrackerNotFoundError:
         return error_response(
-            f"No managed repository for {url}.",
-            "GET /api/v1/projects lists the stored URLs; POST /api/v1/projects "
-            "adds a missing one. Tickets are never renamed by this call.",
+            f"No project has the repo URL {url}.",
+            "GET /api/v1/projects lists the stored repo URLs; POST "
+            "/api/v1/projects adds a missing one. Tickets are never renamed by "
+            "this call.",
             status=404,
         )
     return json_response(_repo_json(entry))
 
 
 def api_repo_delete(request: Request) -> Response:
-    """Remove a repository from the managed list, leaving tickets untouched."""
-    url = request.query.get("url", [""])[0].strip()
+    """Remove a project from the managed list, leaving tickets untouched."""
+    repo_url, repo_url_error = _repo_url_query(request)
+    if repo_url_error is not None:
+        return repo_url_error
+    url = (repo_url or "").strip()
     if not url:
         return error_response(
-            "A repository URL is required.",
-            "Send DELETE /api/v1/projects?url=<stored URL>. "
-            "GET /api/v1/projects lists the stored URLs.",
+            "A repo URL is required.",
+            "Send DELETE /api/v1/projects?repo_url=<stored repo URL>. "
+            "GET /api/v1/projects lists the stored repo URLs.",
             status=400,
         )
     request.app.store.remove_repo(url)

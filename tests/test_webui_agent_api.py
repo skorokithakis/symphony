@@ -1068,14 +1068,97 @@ class TestReposAndModels:
             stored = tracker.store.get(ticket_id)
 
         assert added[0] == 201
-        assert added[1] == {"url": "acme/widgets", "name": "Widgets"}
-        assert listed[1] == {"repos": [{"url": "acme/widgets", "name": "Widgets"}]}
+        assert added[1] == {
+            "repo_url": "acme/widgets",
+            "url": "acme/widgets",
+            "name": "Widgets",
+        }
+        assert listed[1] == {
+            "repos": [
+                {
+                    "repo_url": "acme/widgets",
+                    "url": "acme/widgets",
+                    "name": "Widgets",
+                }
+            ]
+        }
         assert renamed[0] == 200
         assert renamed[1]["name"] == "Widgets monorepo"
         assert missing[0] == 404
         assert deleted[0] == 200
         assert tracker.store.list_repos() == []
         assert stored is not None and stored.repo == "acme/widgets"
+
+    def test_repo_url_is_accepted_as_input_and_url_still_returned(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            added = _call(
+                port,
+                "POST",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "name": "Widgets"},
+            )
+            renamed = _call(
+                port,
+                "PATCH",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "name": "Widgets monorepo"},
+            )
+            listed = _call(port, "GET", "/api/v1/projects")
+            deleted = _call(port, "DELETE", "/api/v1/projects?repo_url=acme%2Fwidgets")
+
+        entry = {
+            "repo_url": "acme/widgets",
+            "url": "acme/widgets",
+            "name": "Widgets monorepo",
+        }
+        assert added[1] == {
+            "repo_url": "acme/widgets",
+            "url": "acme/widgets",
+            "name": "Widgets",
+        }
+        assert renamed[1] == entry
+        assert listed[1] == {"projects": [entry]}
+        assert deleted[0] == 200
+        assert deleted[1] == {"deleted": "acme/widgets"}
+        assert tracker.store.list_repos() == []
+
+    @pytest.mark.parametrize(
+        ("method", "path", "payload"),
+        [
+            (
+                "POST",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "url": "acme/gadgets"},
+            ),
+            (
+                "PATCH",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "url": "acme/gadgets", "name": "X"},
+            ),
+            (
+                "DELETE",
+                "/api/v1/projects?repo_url=acme%2Fwidgets&url=acme%2Fgadgets",
+                None,
+            ),
+        ],
+    )
+    def test_disagreeing_url_and_repo_url_are_refused(
+        self,
+        tmp_path: Path,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None,
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            status, body, _headers = _call(port, method, path, payload)
+            stored = tracker.store.list_repos()
+
+        assert status == 400
+        assert body["error"] == "'repo_url' and 'url' disagree."
+        assert "repo_url" in body["hint"]
+        assert stored == []
 
     def test_projects_path_lists_and_writes_the_same_entries(
         self, tmp_path: Path
@@ -1098,10 +1181,34 @@ class TestReposAndModels:
             deleted = _call(port, "DELETE", "/api/v1/projects?url=acme%2Fwidgets")
 
         assert added[0] == 201
-        assert added[1] == {"url": "acme/widgets", "name": "Widgets"}
-        assert listed[1] == {"projects": [{"url": "acme/widgets", "name": "Widgets"}]}
-        assert aliased[1] == {"repos": [{"url": "acme/widgets", "name": "Widgets"}]}
-        assert renamed[1] == {"url": "acme/widgets", "name": "Widgets monorepo"}
+        assert added[1] == {
+            "repo_url": "acme/widgets",
+            "url": "acme/widgets",
+            "name": "Widgets",
+        }
+        assert listed[1] == {
+            "projects": [
+                {
+                    "repo_url": "acme/widgets",
+                    "url": "acme/widgets",
+                    "name": "Widgets",
+                }
+            ]
+        }
+        assert aliased[1] == {
+            "repos": [
+                {
+                    "repo_url": "acme/widgets",
+                    "url": "acme/widgets",
+                    "name": "Widgets",
+                }
+            ]
+        }
+        assert renamed[1] == {
+            "repo_url": "acme/widgets",
+            "url": "acme/widgets",
+            "name": "Widgets monorepo",
+        }
         assert deleted[0] == 200
         assert tracker.store.list_repos() == []
 
