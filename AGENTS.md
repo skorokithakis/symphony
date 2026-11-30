@@ -1334,7 +1334,10 @@ fixtures.
   `chore:`, `docs:`, `refactor:`, `test:`, `ci:`, `build:`, `perf:`, `style:`.
   Breaking changes: append `!` after type (`feat!: ...`) or add
   `BREAKING CHANGE:` footer. Release Please uses these to compute the next
-  version — `fix:` → patch, `feat:` → minor, breaking → major.
+  version. While the version is below 1.0.0, `fix:` and `feat:` → patch and
+  breaking (`feat!:`) → minor (`bump-patch-for-minor-pre-major` and
+  `bump-minor-pre-major` in `release-please-config.json`). From 1.0.0 on,
+  `fix:` → patch, `feat:` → minor, breaking → major.
 
 ## Knowledge and tickets
 
