@@ -605,6 +605,10 @@ curl -s "https://symphony.example.com/api/v1" \
   -H "Authorization: Bearer $SYMPHONY_WEBUI_API_TOKEN"
 ```
 
+The [Symphony Capture](https://chromewebstore.google.com/detail/kblloeoafhcchlcfnmelfemfbdlhngmi)
+Chrome extension is one such client: it files a screenshot of the current page
+as a ticket through this API, using the same token.
+
 `GET /api/v1` returns the whole guide as Markdown: what the states mean, every
 endpoint with a `curl` example and a sample response, and the polling loop for
 creating a ticket, waiting for the agent's reply and answering it. That one
