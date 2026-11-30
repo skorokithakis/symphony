@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from symphony_linear import __version__
 from symphony_linear.local_tracker import ICON_PATH
 
 _TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
@@ -70,6 +71,7 @@ def _make_environment(template_dir: Path) -> Environment:
     # Jinja documents that globals must be set before any template loads.
     environment.globals["static_url"] = static_url
     environment.globals["icon_url"] = icon_url
+    environment.globals["symphony_version"] = __version__
     for name in environment.list_templates():
         environment.get_template(name)
     return environment

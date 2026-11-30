@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import dock, push_bell, settings_gear %}
+{% from "_macros.html" import dock, push_bell, settings_gear, site_footer %}
 
 {% block title %}Settings · Symphony{% endblock %}
 
@@ -125,5 +125,6 @@
   </form>
   {% endif %}
 </main>
+{{ site_footer("main") }}
 {{ dock("settings", needs_input_count) }}
 {% endblock %}

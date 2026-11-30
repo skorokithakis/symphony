@@ -266,6 +266,20 @@ body.sym { min-height: 100dvh; }
 .app--ticket > .bar, .app--ticket > .dock,
 .app--editor > .bar, .app--editor > .dock { display: none; }
 
+/* The project site link (placements are explained in the site_footer macro).
+   It uses the muted text colour instead of the link colour, so it reads as a
+   footnote.  align-self keeps the tap target the size of the label: without
+   it the flex parent stretches the link across the page or the rail, and a
+   tap on empty space would leave the app. */
+.site-footer {
+  display: inline-block;
+  font: 400 var(--t-xs)/1.3 var(--font-text);
+  color: var(--ink-3); text-decoration: none;
+}
+.site-footer:hover { color: var(--ink-2); text-decoration: underline; }
+.site-footer--dock { display: none; }
+.site-footer--main { display: block; align-self: center; margin: var(--s4) 0 var(--s6); }
+
 /* desktop: the app fills the window. The rail stays in place and only <main> scrolls. */
 @container sym (min-width: 800px) {
   .app {
@@ -307,6 +321,12 @@ body.sym { min-height: 100dvh; }
     display: inline-flex; background: var(--surface); color: var(--ink); font-weight: 600;
     box-shadow: var(--shadow-1);
   }
+  /* margin-top: auto pushes the footer to the bottom of the rail; the padding
+     lines it up with the dock links' text. */
+  .site-footer--dock { display: block; align-self: flex-start; margin-top: auto; padding: 0 var(--s3); }
+  /* The phone copy is a child of the .app grid, so leaving it displayed would
+     add an implicit grid row below the rail and <main>. */
+  .site-footer--main { display: none; }
 }
 
 /* ---------- 4. Buttons ---------- */

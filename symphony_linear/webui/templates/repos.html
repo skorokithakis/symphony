@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import dock, push_bell, settings_gear %}
+{% from "_macros.html" import dock, push_bell, settings_gear, site_footer %}
 
 {% block title %}Repositories · Symphony{% endblock %}
 
@@ -60,5 +60,6 @@
     {% endif %}
   </section>
 </main>
+{{ site_footer("main") }}
 {{ dock("repos", needs_input_count) }}
 {% endblock %}

@@ -278,7 +278,18 @@
     <a class="dock-link" data-shortcut="gr" data-shortcut-key="r" title="Repositories (g r)" href="/repos"{% if current == "repos" %} aria-current="page"{% endif %}>Repositories</a>
     <a class="dock-link dock-link--settings" data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)" href="/settings"{% if current == "settings" %} aria-current="page"{% endif %}>Settings</a>
   </div>
+  {{ site_footer("dock") }}
 </nav>
+{%- endmacro %}
+
+{# One footer, two placements.  The stylesheet shows the dock copy from 800 px
+   up, where the rail has room and the dock is a column, and the main copy
+   below that.  The main copy follows </main> rather than sitting inside it,
+   because the home and archive poll replaces #home-body's whole content.
+   The ticket and editor pages only carry the dock one, because their phone
+   layout has no room for it and hides the dock. #}
+{% macro site_footer(placement) -%}
+<a class="site-footer site-footer--{{ placement }}" href="https://symphony.stavros.io/">Symphony {{ symphony_version }}</a>
 {%- endmacro %}
 
 {% macro home_body(page) -%}

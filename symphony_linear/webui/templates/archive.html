@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import archive_body, dock, push_bell, settings_gear %}
+{% from "_macros.html" import archive_body, dock, push_bell, settings_gear, site_footer %}
 
 {% block title %}Archive · Symphony{% endblock %}
 
@@ -17,5 +17,6 @@
 <main class="home" id="home-body" data-api="/api/archive" data-version="{{ page.version }}">
   {{ archive_body(page) }}
 </main>
+{{ site_footer("main") }}
 {{ dock("archive", needs_input_count) }}
 {% endblock %}

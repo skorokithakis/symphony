@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import dock, home_body, push_bell, settings_gear %}
+{% from "_macros.html" import dock, home_body, push_bell, settings_gear, site_footer %}
 
 {% block title %}Tickets · Symphony{% endblock %}
 
@@ -17,5 +17,6 @@
 <main class="home" id="home-body" data-api="/api/home" data-version="{{ page.version }}">
   {{ home_body(page) }}
 </main>
+{{ site_footer("main") }}
 {{ dock("tickets", needs_input_count) }}
 {% endblock %}
