@@ -154,7 +154,6 @@ class TestNewPage:
             _status, without_key = _get(port, "/new")
 
         assert 'id="title"' in without_key
-        assert "You do not write a title" not in without_key
 
         keyed = tmp_path / "keyed"
         keyed.mkdir()
@@ -162,7 +161,6 @@ class TestNewPage:
             _status, with_key = _get(port, "/new")
 
         assert 'id="title"' not in with_key
-        assert "You do not write a title. Symphony writes it from your text" in with_key
 
     def test_model_select_offers_default_then_the_aliases_in_order(
         self, tmp_path: Path
@@ -350,6 +348,34 @@ class TestNewPage:
         assert '<option value="old/repo" selected>old/repo</option>' in text
         assert 'value="new/repo"' not in text
 
+    def test_the_heading_names_the_selected_repository(self, tmp_path: Path) -> None:
+        _write_ticket(
+            tmp_path,
+            "SYM-1",
+            state=STATE_DRAFT,
+            repo="old/repo",
+            updated_at="2026-11-19T10:00:00+00:00",
+        )
+
+        with _server(tmp_path) as (port, tracker, _wake):
+            # The heading must show the managed repository's display name, not
+            # the name derived from its URL.
+            tracker.store.rename_repo("old/repo", "Old stuff")
+            _status, text = _get(port, "/new")
+
+        assert '> · <a href="#repo">Old stuff</a></span>' in text
+
+    def test_the_heading_hides_the_repository_without_one(self, tmp_path: Path) -> None:
+        # No tickets and no managed repositories leaves the select on "Add a
+        # repository…", whose empty value has no name to show.
+        with _server(tmp_path) as (port, _tracker, _wake):
+            _status, text = _get(port, "/new")
+
+        assert (
+            '<span class="ttitle-repo" id="editor-repo-name" hidden>'
+            ' · <a href="#repo"></a></span>' in text
+        )
+
     def test_the_repository_picker_is_only_on_the_editor(self, tmp_path: Path) -> None:
         _write_ticket(tmp_path, "SYM-1", state=STATE_IN_PROGRESS, title="Running")
 
@@ -414,6 +440,7 @@ class TestEditPage:
             _status, text = _get(port, f"/tickets/{ticket.id}/edit")
 
         assert '<option value="gone/repo" selected>gone/repo</option>' in text
+        assert '> · <a href="#repo">gone/repo</a></span>' in text
 
     def test_a_started_ticket_redirects_to_its_page(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _wake):

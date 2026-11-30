@@ -28,7 +28,11 @@
         <span class="tid" id="editor-tid">{% if page.ticket_id %}{{ page.ticket_id }}{% endif %}</span>
         <span class="state state--draft">Draft</span>
       </div>
-      <h1 class="ttitle">{{ page.heading }}</h1>
+      {# The repository shares the heading line because phone height is scarce:
+         a separate line under the heading was mocked up and rejected for that
+         reason.  The note that used to say Symphony writes the title was
+         removed for the same reason; people do not look for the missing field. #}
+      <h1 class="ttitle">{{ page.heading }}<span class="ttitle-repo" id="editor-repo-name"{% if not page.repo_name %} hidden{% endif %}> · <a href="#repo">{{ page.repo_name }}</a></span></h1>
     </header>
 
     <div class="editor-body">
@@ -40,8 +44,6 @@
         <p class="field-err" id="title-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["title"] }}</p>
         {% endif %}
       </div>
-      {% else %}
-      <p class="field-note">{{ page.title_note }}</p>
       {% endif %}
 
       <div class="field field--grow">

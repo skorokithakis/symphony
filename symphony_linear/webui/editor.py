@@ -64,9 +64,6 @@ _EDITABLE_STATES = frozenset({STATE_DRAFT})
 #: that makes the group worth showing at all.
 _RECENT_REPOS = 5
 
-#: The two title variants.  The mock's wording is copied verbatim.
-_TITLE_NOTE = "You do not write a title. Symphony writes it from your text after Start."
-
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
 
@@ -92,6 +89,9 @@ class EditorPage:
     title: str
     description: str
     repo: str
+    #: The selected repository's display name for the heading, or "" when no
+    #: repository is chosen (the select's "Add a repository…" state).
+    repo_name: str
     #: The managed repositories sorted by display name, A to Z.
     repos: tuple[RepoOption, ...]
     #: The most recently used managed repositories, newest first, for the
@@ -114,7 +114,6 @@ class EditorPage:
     keep_action: str
     errors: dict[str, str] = field(default_factory=dict)
     discard_open: bool = False
-    title_note: str = _TITLE_NOTE
     #: When the Draft was last written, for the initial "Saved 14:38" label.
     #: ``None`` means nothing has been saved yet.
     saved_at: str | None = None
@@ -241,12 +240,23 @@ def _page(
         if repo and not repo_new_url and all(option.url != repo for option in repos)
         else None
     )
+    # The same text the select shows for its selected option: the managed
+    # entry's name, or the extra option's name for a repository the list no
+    # longer holds.  A typed new URL leaves the select on "Add a repository…",
+    # which is the empty value, so the heading shows no name.
+    repo_name = ""
+    if repo and not repo_new_url:
+        repo_name = next(
+            (option.name for option in repos if option.url == repo),
+            repo_extra.name if repo_extra is not None else "",
+        )
     return EditorPage(
         ticket_id=ticket_id,
         heading="New ticket",
         title=title,
         description=description,
         repo=repo,
+        repo_name=repo_name,
         repos=repos,
         recent_repos=_recent_repo_options(request.app.store.list_tickets(), entries),
         repo_extra=repo_extra,

@@ -565,6 +565,12 @@ body.sym { min-height: 100dvh; }
   .thead-compact { display: none; }
 }
 .ttitle { font-size: var(--t-lg); font-weight: 700; line-height: var(--lh-tight); letter-spacing: -0.01em; text-wrap: balance; }
+/* The editor's selected repository beside the heading.  It is a link to the
+   select below, and it stays out of the way where the select is already under
+   the heading in the left column. */
+.ttitle-repo { color: var(--ink-2); overflow-wrap: anywhere; }
+.ttitle-repo a { color: inherit; text-decoration: none; }
+.ttitle-repo a:hover { color: var(--ink); }
 .trepo { font: 400 var(--t-sm)/1.4 var(--font-mono); color: var(--ink-2); }
 .preview { display: flex; flex-wrap: wrap; gap: 0 var(--s2); font-size: var(--t-sm); }
 .preview a { font-family: var(--font-mono); overflow-wrap: anywhere; }
@@ -1482,6 +1488,7 @@ textarea.input--big { flex: 1 0 auto; min-height: 13rem; padding: var(--s3) var(
   .editor-body { grid-area: body; padding-top: var(--s6); }
   .editor-side { grid-area: side; padding-top: var(--s3); border-top: 1px solid var(--rule); }
   .form-actions { grid-area: actions; }
+  .ttitle-repo { display: none; }
 }
 
 /* confirmation: a native <dialog class="confirm">. A bottom sheet on the phone. */

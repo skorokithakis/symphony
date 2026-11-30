@@ -20,6 +20,7 @@
   var repo = document.getElementById("repo");
   var repoNewUrl = document.getElementById("repo_new_url");
   var repoNewName = document.getElementById("repo_new_name");
+  var repoHeadingName = document.getElementById("editor-repo-name");
   var tid = document.getElementById("editor-tid");
   var dialog = document.getElementById("discard-dialog");
   var startButton = document.getElementById("act-start");
@@ -72,6 +73,21 @@
    * autosave.  Files create the Draft through the upload path instead. */
   function empty(payload) {
     return !payload.title.trim() && !payload.description.trim();
+  }
+
+  /* The heading names the chosen repository: on a phone the select sits below
+   * the ticket text, so the heading is the only place that shows it.  The
+   * option's own text is the label, which is what keeps a managed repository's
+   * custom name and the "extra" option for a removed one identical to the
+   * select.  "Add a repository…" has an empty value and hides the name. */
+  function updateRepoName() {
+    if (!repoHeadingName || !repo) {
+      return;
+    }
+    var option = repo.options[repo.selectedIndex];
+    var name = repo.value && option ? option.textContent.trim() : "";
+    repoHeadingName.querySelector("a").textContent = name;
+    repoHeadingName.hidden = !name;
   }
 
   function applyActions(actions) {
@@ -389,6 +405,11 @@
       select.addEventListener("change", schedule);
     }
   );
+  /* The Ctrl+K picker dispatches a real change event on the same select, so
+   * this one listener covers both ways of choosing a repository. */
+  if (repo) {
+    repo.addEventListener("change", updateRepoName);
+  }
 
   form.addEventListener("submit", function (event) {
     if (event.submitter && event.submitter.id === "act-start") {

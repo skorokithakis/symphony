@@ -798,9 +798,9 @@ def _config(*, automatic_titles: bool = True) -> AppConfig:
     summarised.
 
     ``automatic_titles`` is off for the editor capture alone: with the key
-    set, the editor knows titles are written from the ticket text and replaces
-    the title field with a note, which would leave a filled-in draft without a
-    visible title.
+    set, the editor knows titles are written from the ticket text and hides
+    the title field, which would leave a filled-in draft without a visible
+    title.
     """
     webui: dict[str, object] = {
         "port": 8765,
