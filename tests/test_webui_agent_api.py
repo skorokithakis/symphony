@@ -269,7 +269,7 @@ class TestTicketsRead:
         assert [ticket["id"] for ticket in payload["tickets"]] == ["SYM-2", "SYM-1"]
         assert payload["tickets"][0]["allowed_actions"] == ["qa", "done", "reply"]
         # Both names carry the repository on a summary too.
-        assert payload["tickets"][0]["project"] == "acme/widgets"
+        assert payload["tickets"][0]["repo_url"] == "acme/widgets"
         assert payload["tickets"][0]["repo"] == "acme/widgets"
 
     def test_list_filters_strictly_by_updated_since(self, tmp_path: Path) -> None:
@@ -493,7 +493,7 @@ class TestTicketsWrite:
         ]
         wake.assert_called_once()
 
-    def test_project_is_accepted_as_the_repository_field(self, tmp_path: Path) -> None:
+    def test_repo_url_is_accepted_as_the_repository_field(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             created = _call(
                 port,
@@ -501,7 +501,7 @@ class TestTicketsWrite:
                 "/api/v1/tickets",
                 {
                     "description": "Do the thing.",
-                    "project": "acme/widgets",
+                    "repo_url": "acme/widgets",
                     "title": "A title",
                 },
             )
@@ -510,7 +510,7 @@ class TestTicketsWrite:
                 port,
                 "PATCH",
                 f"/api/v1/tickets/{ticket_id}",
-                {"project": "acme/gadgets"},
+                {"repo_url": "acme/gadgets"},
             )
             stored = tracker.store.get(ticket_id)
 
@@ -518,10 +518,10 @@ class TestTicketsWrite:
         assert stored is not None and stored.repo == "acme/gadgets"
         # Every ticket object returns both names with the same value while
         # repo is deprecated.
-        assert created[1]["project"] == created[1]["repo"] == "acme/widgets"
-        assert patched[1]["project"] == patched[1]["repo"] == "acme/gadgets"
+        assert created[1]["repo_url"] == created[1]["repo"] == "acme/widgets"
+        assert patched[1]["repo_url"] == patched[1]["repo"] == "acme/gadgets"
 
-    def test_project_and_repo_must_agree(self, tmp_path: Path) -> None:
+    def test_repo_url_and_repo_must_agree(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             status, payload, _headers = _call(
                 port,
@@ -529,14 +529,14 @@ class TestTicketsWrite:
                 "/api/v1/tickets",
                 {
                     "description": "Do the thing.",
-                    "project": "acme/widgets",
+                    "repo_url": "acme/widgets",
                     "repo": "acme/gadgets",
                 },
             )
             tickets = tracker.store.list_tickets()
 
         assert status == 400
-        assert "project" in payload["hint"]
+        assert "repo_url" in payload["hint"]
         assert tickets == []
 
     def test_create_ignores_a_title_when_automatic_titles_are_on(

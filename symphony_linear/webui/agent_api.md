@@ -102,7 +102,7 @@ A summary, returned by the list endpoint:
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "Needs Input",
-  "project": "acme/widgets",
+  "repo_url": "acme/widgets",
   "repo": "acme/widgets",
   "model": "sonnet-4.5",
   "created_at": "2026-11-25T09:00:00+00:00",
@@ -112,10 +112,10 @@ A summary, returned by the list endpoint:
 }
 ```
 
-`project` is the ticket's project: a clone URL or an `owner/name` shorthand.
+`repo_url` is the ticket's project: a clone URL or an `owner/name` shorthand.
 `repo` is a deprecated alias: input may use either name, and every ticket
 object returns both with the same value. `repo` goes away at the end of
-January 2027, after which only `project` remains.
+January 2027, after which only `repo_url` remains.
 
 `title` falls back to the first line of the description while an automatic
 title is pending. `model` is the configured alias, or `null` for the agent's
@@ -130,7 +130,7 @@ every comment:
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "Needs Input",
-  "project": "acme/widgets",
+  "repo_url": "acme/widgets",
   "repo": "acme/widgets",
   "model": "sonnet-4.5",
   "created_at": "2026-11-25T09:00:00+00:00",
@@ -301,7 +301,7 @@ curl -sG "$BASE/api/v1/tickets" \
       "id": "SYM-7",
       "title": "Add --dry-run to the importer",
       "state": "Needs Input",
-      "project": "acme/widgets",
+      "repo_url": "acme/widgets",
       "repo": "acme/widgets",
       "model": "sonnet-4.5",
       "created_at": "2026-11-25T09:00:00+00:00",
@@ -320,7 +320,7 @@ Create a ticket. It is a Draft unless `start` is `true`.
 ```json
 {
   "description": "Add a --dry-run flag to the importer and a test.",
-  "project": "acme/widgets",
+  "repo_url": "acme/widgets",
   "title": "Add --dry-run to the importer",
   "model": "sonnet-4.5",
   "start": true
@@ -331,11 +331,11 @@ Create a ticket. It is a Draft unless `start` is `true`.
 configured, Symphony ignores it and writes one from the description when the
 ticket starts. Otherwise Start requires it. You do not need to know which case
 applies.
-`model` is a configured alias; omit it for the agent's default. `project` is a
-clone URL or an `owner/name` shorthand. `start` follows the editor's Start
-rules: description, project and (when automatic titles are off) title are
-required, the project is added to the managed list, and the ticket enters
-In Progress.
+`model` is a configured alias; omit it for the agent's default. `repo_url` is
+the ticket's project, a clone URL or an `owner/name` shorthand. `start` follows
+the editor's Start rules: description, project and (when automatic titles are
+off) title are required, the project is added to the managed list, and the
+ticket enters In Progress.
 
 `start: true` cannot carry files. To attach them, create the ticket as a Draft
 (omit `start`), upload each file with
@@ -348,7 +348,7 @@ curl -s -X POST "$BASE/api/v1/tickets" \
   -H "Content-Type: application/json" \
   -d '{
     "description": "Add a --dry-run flag to the importer and a test.",
-    "project": "acme/widgets",
+    "repo_url": "acme/widgets",
     "title": "Add --dry-run to the importer",
     "model": "sonnet-4.5",
     "start": true
@@ -362,7 +362,7 @@ curl -s -X POST "$BASE/api/v1/tickets" \
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "In Progress",
-  "project": "acme/widgets",
+  "repo_url": "acme/widgets",
   "repo": "acme/widgets",
   "model": "sonnet-4.5",
   "created_at": "2026-11-25T09:00:00+00:00",
@@ -403,7 +403,7 @@ detail object shown under "The ticket object".
 
 ### `PATCH /api/v1/tickets/{ticket_id}`
 
-Edit a Draft. Any of `title`, `description`, `project` and `model` may be sent;
+Edit a Draft. Any of `title`, `description`, `repo_url` and `model` may be sent;
 omitted fields keep their value. `null` clears a field, and `"model": null`
 returns to the agent's default. When automatic titles are configured, `title`
 is ignored and the stored title is kept. Editing a started ticket answers
@@ -413,7 +413,7 @@ is ignored and the stored title is kept. Editing a started ticket answers
 curl -s -X PATCH "$BASE/api/v1/tickets/SYM-7" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"title": "Add --dry-run and a test", "project": "acme/widgets"}'
+  -d '{"title": "Add --dry-run and a test", "repo_url": "acme/widgets"}'
 ```
 
 The response is the updated ticket detail, in the same shape as
@@ -680,7 +680,7 @@ curl -s "$BASE/api/v1/models" -H "Authorization: Bearer $SYMPHONY_TOKEN"
      -H "Content-Type: application/json" \
      -d '{
        "description": "Add a --dry-run flag to the importer and a test.",
-       "project": "acme/widgets",
+       "repo_url": "acme/widgets",
        "title": "Add --dry-run to the importer",
        "start": true
      }'
@@ -695,7 +695,7 @@ curl -s "$BASE/api/v1/models" -H "Authorization: Bearer $SYMPHONY_TOKEN"
      -H "Content-Type: application/json" \
      -d '{
        "description": "Add a --dry-run flag to the importer and a test.",
-       "project": "acme/widgets",
+       "repo_url": "acme/widgets",
        "title": "Add --dry-run to the importer"
      }'
    # Keep "id" from the response, then for each file:

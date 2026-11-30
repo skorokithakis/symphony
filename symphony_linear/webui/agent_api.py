@@ -263,27 +263,27 @@ def _optional_text(
 def _repo_field(
     payload: Mapping[str, Any],
 ) -> tuple[str | None, Response | None]:
-    """Read a ticket's repository from ``project`` or its deprecated ``repo``.
+    """Read a ticket's repository from ``repo_url`` or its deprecated ``repo``.
 
-    ``project`` is the documented name; ``repo`` stays accepted until the end
+    ``repo_url`` is the documented name; ``repo`` stays accepted until the end
     of January 2027 so clients written against the older guide keep working.
     Sending both with different values is an error rather than a silent choice
     between them, because a caller that sends two repositories has made a
     mistake it should see.
     """
-    project, project_error = _optional_text(payload, "project")
-    if project_error is not None:
-        return None, project_error
+    repo_url, repo_url_error = _optional_text(payload, "repo_url")
+    if repo_url_error is not None:
+        return None, repo_url_error
     repo, repo_error = _optional_text(payload, "repo")
     if repo_error is not None:
         return None, repo_error
-    if project is not None and repo is not None and project != repo:
+    if repo_url is not None and repo is not None and repo_url != repo:
         return None, error_response(
-            "'project' and 'repo' disagree.",
-            f"Send only 'project'; 'repo' is its deprecated alias. {_GUIDE_HINT}",
+            "'repo_url' and 'repo' disagree.",
+            f"Send only 'repo_url'; 'repo' is its deprecated alias. {_GUIDE_HINT}",
             status=400,
         )
-    return (project if project is not None else repo), None
+    return (repo_url if repo_url is not None else repo), None
 
 
 def _model_value(
@@ -387,14 +387,14 @@ def _allowed_actions(request: Request, ticket: LocalTicket) -> list[str]:
 
 def _summary(request: Request, ticket: LocalTicket) -> dict[str, Any]:
     # Both names carry the same value while ``repo`` is deprecated: a client
-    # that reads the newer guide uses ``project``, and one written against the
+    # that reads the newer guide uses ``repo_url``, and one written against the
     # older guide keeps reading ``repo`` without a migration.
     repo = ticket.repo.strip()
     return {
         "id": ticket.id,
         "title": display_title(ticket),
         "state": ticket.state,
-        "project": repo,
+        "repo_url": repo,
         "repo": repo,
         "model": ticket.model,
         "created_at": ticket.created_at,
@@ -592,7 +592,7 @@ def api_ticket_create(request: Request) -> Response:
         return error_response(
             "A ticket needs a description.",
             'Send {"description": "what the agent should do", '
-            '"project": "owner/name"}. Add "start": true to start it '
+            '"repo_url": "owner/name"}. Add "start": true to start it '
             "immediately. GET /api/v1 returns the guide.",
             status=400,
         )

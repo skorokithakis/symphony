@@ -634,7 +634,7 @@ What an agent can do:
 - **Projects:** list them at `/api/v1/projects`, add, rename (the name only,
   never the repo URL) and remove. `/api/v1/repos` is an older alias that still
   works, but it goes away at the end of January 2027, like the `repo` ticket
-  field alias, after which only `projects` and `project` remain.
+  field alias, after which only `projects` and `repo_url` remain.
 - **Models:** list the aliases configured under `models:`.
 
 The API is built to be used by an agent that has read nothing but the guide:
