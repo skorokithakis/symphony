@@ -59,9 +59,10 @@ These are not Python packages and won't be installed for you:
   [Running without bubblewrap](how-it-works.md#running-without-bubblewrap).
 - **git**, configured well enough to clone the repos you want the agent to
   work on.
-- **OpenCode** (the default; V2 only, V1 is unsupported), **OMP** or **pi**,
-  installed and authenticated. The daemon invokes the selected `opencode`,
-  `omp` or `pi` binary inside the sandbox; it must be on the sandbox's `$PATH`. By default the sandbox uses the
+- **OpenCode** (the default; V2 only, V1 is unsupported), **OMP**, **pi** or
+  **Claude Code**, installed and authenticated. The daemon invokes the
+  selected `opencode`, `omp`, `pi` or `claude` binary inside the sandbox; it
+  must be on the sandbox's `$PATH`. By default the sandbox uses the
   daemon's `$PATH`; set `SYMPHONY_SANDBOX_PATH` to use a different one, for
   example under `systemd`.
 
@@ -95,11 +96,11 @@ takes the fallback either, and never creates anything.
 
 With no arguments, no `config.yaml` in the current directory and a terminal,
 Symphony configures itself. It looks for a coding agent on the sandbox `PATH`
-(`SYMPHONY_SANDBOX_PATH` if set) in the order OpenCode, OMP, pi, and writes
-this to `~/symphony/config.yaml`, mode 0600:
+(`SYMPHONY_SANDBOX_PATH` if set) in the order OpenCode, OMP, pi, Claude Code,
+and writes this to `~/symphony/config.yaml`, mode 0600:
 
 ```yaml
-agent: opencode   # the first of the three found
+agent: opencode   # the first of the four found
 webui:
   port: 27149
   password: <random>
@@ -107,7 +108,7 @@ webui:
 
 It prints the address and the password to stderr, then starts normally. The
 password is random and mandatory, because the sandbox shares the host network
-and could otherwise reach the UI; keep the file private. If none of the three
+and could otherwise reach the UI; keep the file private. If none of the four
 agents is installed, nothing is created and the daemon exits with an error
 naming all of them.
 
@@ -260,7 +261,10 @@ command from the same workspace path. `~/.omp` is likewise bind-mounted into
 the sandbox for OMP's session, authentication, and run state. pi sessions
 live under `~/.pi/agent/sessions/<slugified-cwd>/`, and `~/.pi` is
 bind-mounted the same way; resume one with `pi --session <id>` from the same
-workspace path.
+workspace path. Claude Code sessions live under
+`~/.claude/projects/<slugified-cwd>/`, and `~/.claude` is bind-mounted for its
+login, settings, plugins and transcripts; resume one with
+`claude --resume <id>` from the same workspace path.
 
 ### Check daemon state
 

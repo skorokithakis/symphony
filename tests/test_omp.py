@@ -67,6 +67,22 @@ class TestCapturedEvents:
         assert len(events) == 13
         assert any("Skipping" in record.message for record in caplog.records)
 
+    def test_parser_keeps_u2028_inside_a_string(self) -> None:
+        # JSON.stringify leaves U+2028 and U+2029 unescaped inside a string,
+        # so splitting on anything but "\n" tears a valid event in two.
+        text = "first\u2028second\u2029third"
+        stream = (
+            '{"type": "session", "id": "sess-1"}\n'
+            + json.dumps({"type": "turn_end", "text": text})
+            + "\n"
+        )
+
+        session_id, events = _parse_stream(stream)
+
+        assert session_id == "sess-1"
+        assert len(events) == 2
+        assert events[1]["text"] == text
+
 
 class TestFinalTurnExtraction:
     """The success reply and context come only from the final turn_end."""

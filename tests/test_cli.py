@@ -685,11 +685,33 @@ class TestFirstRunWorkspace:
         config = load_config((home / "symphony").resolve())
         assert config.agent == "omp"
         # The lookup must be the sandbox PATH, the same one the startup agent
-        # check uses, and it must stop at the first hit rather than probe pi.
-        # The startup check itself probes the resolved agent again.
+        # check uses, and it must stop at the first hit rather than probe the
+        # remaining agents. The startup check probes the resolved agent again.
         assert probed[:2] == [("opencode", "/sandbox/bin"), ("omp", "/sandbox/bin")]
 
-    def test_no_agent_creates_nothing_and_names_all_three(
+    def test_first_run_detects_claude(
+        self,
+        isolated_home_and_cwd: tuple[Path, Path],
+        terminal: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        home, _ = isolated_home_and_cwd
+        monkeypatch.setenv("SYMPHONY_SANDBOX_PATH", "/sandbox/bin")
+        monkeypatch.setattr(
+            "symphony_linear.cli.shutil.which",
+            lambda binary, path=None: (
+                "/usr/bin/bwrap"
+                if binary == "bwrap"
+                else (f"/sandbox/bin/{binary}" if binary == "claude" else None)
+            ),
+        )
+
+        self._run_with_mocks()
+
+        config = load_config((home / "symphony").resolve())
+        assert config.agent == "claude"
+
+    def test_no_agent_creates_nothing_and_names_all_four(
         self,
         isolated_home_and_cwd: tuple[Path, Path],
         terminal: None,
@@ -708,7 +730,7 @@ class TestFirstRunWorkspace:
         assert excinfo.value.code == 1
         assert not (home / "symphony").exists()
         stderr = capsys.readouterr().err
-        for agent in ("opencode", "omp", "pi"):
+        for agent in ("opencode", "omp", "pi", "claude"):
             assert agent in stderr
 
     def test_existing_default_config_is_reused_unchanged(

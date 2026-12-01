@@ -114,7 +114,7 @@ webui:
 
         assert form.fields["webui.api_token"].optional
         assert not form.fields["webui.password"].optional
-        assert form.fields["agent"].choices == ("opencode", "omp", "pi")
+        assert form.fields["agent"].choices == ("opencode", "omp", "pi", "claude")
         assert form.fields["webui.soniox_region"].choices == ("us", "eu", "jp", "in")
 
     def test_models_are_rows_in_file_order(self, tmp_path: Path) -> None:

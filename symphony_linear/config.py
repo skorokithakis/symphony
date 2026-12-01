@@ -374,9 +374,11 @@ class AppConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    agent: Literal["opencode", "omp", "pi"] = Field(
+    agent: Literal["opencode", "omp", "pi", "claude"] = Field(
         "opencode",
-        description="Coding-agent CLI to run: 'opencode' (default), 'omp', or 'pi'",
+        description=(
+            "Coding-agent CLI to run: 'opencode' (default), 'omp', 'pi', or 'claude'"
+        ),
     )
     linear: _LinearConfig | None = Field(
         None, description="Linear backend configuration block"
@@ -394,9 +396,11 @@ class AppConfig(BaseModel):
     models: dict[str, str] = Field(
         default_factory=dict,
         description=(
-            "Per-issue model override aliases: alias -> full provider/model id. "
+            "Per-issue model override aliases: alias -> model id. "
             "A 'Model: <alias or id>' label on an issue makes the daemon pass "
-            "--model to opencode run for that ticket's primary-agent turns."
+            "--model to the selected coding agent for that ticket's "
+            "primary-agent turns. Values must be full 'provider/model' ids for "
+            "opencode, omp and pi; Claude Code takes its own short alias or id."
         ),
     )
     poll_interval_seconds: int = Field(
@@ -423,16 +427,28 @@ class AppConfig(BaseModel):
         ),
     )
 
-    @field_validator("models")
-    @classmethod
-    def _validate_model_ids(cls, v: dict[str, str]) -> dict[str, str]:
-        """Model alias values must be full '<provider>/<model>' ids.
+    @model_validator(mode="after")
+    def _validate_model_ids(self) -> AppConfig:
+        """Model alias values must be usable as the selected agent's model id.
 
-        Only the shape is checked here — whether the provider or model
-        actually exists is something only OpenCode can answer, and label
-        values that are not aliases never pass through this field.
+        An empty value is refused for every agent, because it would reach
+        ``--model`` as a blank argument. The ``<provider>/<model>`` shape is
+        only checked for the agents that read it: OpenCode, OMP and pi take a
+        provider-qualified id, while Claude Code resolves a short alias like
+        ``sonnet`` itself and rejects anything it does not know (its failure
+        for ``anthropic/claude-opus-5-5`` is what made this check
+        agent-specific). Whether a provider or model actually exists is
+        something only the agent can answer, and label values that are not
+        aliases never pass through this field.
         """
-        for alias, value in v.items():
+        for alias, value in self.models.items():
+            if not value:
+                raise ValueError(
+                    f"Invalid models entry for alias {alias!r}: the model id "
+                    f"must not be empty."
+                )
+            if self.agent == "claude":
+                continue
             provider, sep, model = value.partition("/")
             if not sep or not provider or not model:
                 raise ValueError(
@@ -440,7 +456,7 @@ class AppConfig(BaseModel):
                     f"Expected a full provider/model id like "
                     f"'anthropic/claude-opus-5'."
                 )
-        return v
+        return self
 
     @model_validator(mode="before")
     @classmethod

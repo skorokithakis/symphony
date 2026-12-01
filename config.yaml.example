@@ -162,9 +162,10 @@ linear:
 # ---------------------------------------------------------------------------
 
 # Which coding-agent CLI the daemon launches (default: opencode).
-# One of `opencode`, `omp`, or `pi`.  Global for the whole daemon — there is no
-# per-project or per-issue override.  The binary must be on the sandbox
-# PATH (see SYMPHONY_SANDBOX_PATH); the daemon refuses to start otherwise.
+# One of `opencode`, `omp`, `pi`, or `claude`.  Global for the whole daemon —
+# there is no per-project or per-issue override.  The binary must be on the
+# sandbox PATH (see SYMPHONY_SANDBOX_PATH); the daemon refuses to start
+# otherwise.
 # The agents do not share sessions: changing this value makes a ticket
 # holding a session from a different agent start a fresh session on its next
 # turn, losing that ticket's conversation history.
@@ -178,8 +179,10 @@ agent: opencode
 # agent's own model.  The value is looked up case-insensitively here; a
 # value that is not in the map is used verbatim, so a raw provider/model
 # id (e.g. `Model: anthropic/claude-sonnet-4-6`) works with no config
-# change.  Every value below must be a full `provider/model` id — the
-# daemon refuses to start otherwise.
+# change.  With agent `opencode`, `omp` or `pi` every value below must be
+# a full `provider/model` id, and the daemon refuses to start otherwise.
+# Claude Code takes its own short alias or id instead (`Strong: sonnet`),
+# because it rejects the `provider/model` shape.
 # Nothing is persisted: change or remove either label and the next turn
 # follows.  Subagents keep their own models.  On Linear each alias is
 # created at startup as both an issue label and a project label — two

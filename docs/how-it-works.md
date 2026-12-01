@@ -32,8 +32,9 @@ other channel.
 
 Each coding-agent turn runs inside a bubblewrap sandbox. The ticket's workspace
 is mounted read-write. So are `~/.cache`, `~/.local/share` and the coding
-agents' state directories (`~/.opencode`, `~/.omp` and `~/.pi`), which hold
-tool caches and agent sessions. The rest of the host root is read-only. Credential
+agents' state directories (`~/.opencode`, `~/.omp`, `~/.pi` and `~/.claude`),
+which hold tool caches and agent sessions. The rest of the host root is
+read-only. Credential
 directories such as `~/.ssh`, `~/.gnupg`, `~/.aws`, the Docker socket and a
 handful of others are concealed by overlaying empty tmpfs or `/dev/null`.
 The network namespace is shared so the agent can reach the internet, but
@@ -147,8 +148,9 @@ change.
   per tool call. Consecutive tool calls share one line, the newest call of the
   run. Only the web UI has this; Linear and GitHub do not. With OpenCode, a
   tool line appears only when the tool finishes, and nothing appears while a
-  subagent works. The steps are kept in memory only while the turn runs: they
-  disappear when it ends, and a daemon restart loses them.
+  subagent works; pi, OMP and Claude Code show a tool when it starts. The
+  steps are kept in memory only while the turn runs: they disappear when it
+  ends, and a daemon restart loses them.
 - **No email or webhook notifications.** The web UI marks unread tickets in the
   list, puts a `(N) Symphony` count in the browser tab title, and pushes a
   browser notification for a ticket that reaches Needs Input once you allow it.

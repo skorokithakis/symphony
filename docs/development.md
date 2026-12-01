@@ -9,8 +9,8 @@ uv sync
 ```
 
 Integration tests shell out to `bwrap` and `git` but never to the real
-`opencode`, `omp` or `pi` binary or any LLM. See `AGENTS.md` for an orientation to
-the codebase.
+`opencode`, `omp`, `pi` or `claude` binary or any LLM. See `AGENTS.md` for an
+orientation to the codebase.
 
 ## Auto-restart on checkout changes
 

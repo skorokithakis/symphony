@@ -39,8 +39,9 @@ the built-in backend and the optional Linear webhook receiver.
   backend's web UI).
 - Dev deps: `pytest`.
 - External binaries required at runtime: `bwrap`, `git`, and the selected
-  coding-agent CLI (`opencode`, `omp`, or `pi`). `bwrap` is optional in one
-  case only, the unsandboxed trial described under the invariants below.
+  coding-agent CLI (`opencode`, `omp`, `pi`, or `claude`). `bwrap` is optional
+  in one case only, the unsandboxed trial described under the invariants
+  below.
 - CLI entry point: `symphony-agent` → `symphony_linear.cli:main`. The
   `symphony-linear` console script is a kept alias for the same entry point,
   and the PyPI distribution is `symphony-agent`.
@@ -49,8 +50,9 @@ the built-in backend and the optional Linear webhook receiver.
   Projects v2 (`github_tracker.py`) and the built-in on-disk tracker
   (`local_tracker.py`), whose pages are served by `webui/`. Exactly one
   backend is active per daemon, selected at config time.
-- Coding-agent adapters: OpenCode (`opencode.py`) and the pi family: OMP
-  (`omp.py`) and pi (`pi.py`), sharing `pi_protocol.py`. Exactly one
+- Coding-agent adapters: OpenCode (`opencode.py`), the pi family: OMP
+  (`omp.py`) and pi (`pi.py`), sharing `pi_protocol.py`, and Claude Code
+  (`claude.py`), which parses its own stream-JSON format. Exactly one
   coding-agent CLI is active per daemon, selected at config time.
 
 ## Layout
@@ -88,6 +90,7 @@ symphony_linear/
   pi_protocol.py    Shared pi-family JSON parser for OMP and pi
   omp.py            OMP adapter: run_initial / run_resume; shared pi-family parser
   pi.py             pi adapter: run_initial / run_resume; shared pi-family parser
+  claude.py         Claude Code adapter: run_initial / run_resume; own stream-JSON parser
   workspace.py      prepare() / remove(): clone, branch switch, .symphony/setup; path-containment check
   orchestrator.py   The brain: poll loop, per-ticket pipelines, ThreadPoolExecutor, cancellation
   webhook.py        Optional webhook receiver; wakes poll loop on Linear updates. Absent config means polling only.
@@ -98,7 +101,7 @@ site/               Public project page: plain HTML and CSS, no build step, link
 misc/screenshots.py Regenerates the eleven web UI screenshots in docs/images/ from fake tickets:
                     editor-desktop, images-desktop, steps-desktop and four phone demo frames join
                     the four shots of the ticket list and a ticket
-tests/              pytest, mostly unit with mocks; integration tests marked `integration` (shell out to `bwrap`/`git` — they never call the real `opencode`, `omp`, or `pi` binary or any LLM)
+tests/              pytest, mostly unit with mocks; integration tests marked `integration` (shell out to `bwrap`/`git` — they never call the real `opencode`, `omp`, `pi` or `claude` binary or any LLM)
 ```
 
 `site/` is the public project page at https://symphony.stavros.io. It is plain
@@ -213,8 +216,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   emits argv from the resolved pairs. `git clone` runs
   *outside* the sandbox using the daemon's credentials; the selected coding
   agent, `.symphony/setup` and every later git command in the checkout run
-  *inside* (see the host-git invariant below). OpenCode's session directories and
-  the pi family's `~/.omp` and `~/.pi` are deliberate read-write binds.
+  *inside* (see the host-git invariant below). OpenCode's session directories,
+  the pi family's `~/.omp` and `~/.pi`, and Claude Code's `~/.claude` are
+  deliberate read-write binds.
   OpenCode V2 also needs `~/.local/state/opencode/locks` writable (created on
   the host if missing); only `locks/` is bound, because the parent holds
   `service.json`, which host OpenCode clients use to find the background
@@ -226,7 +230,24 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `PI_CODING_AGENT_DIR`, but it has no effect here: `run_in_sandbox` passes
   `--clearenv` and the adapters set only `HOME` (plus `PATH`), so a sandboxed
   pi always resolves its state to `~/.pi`, which is why that exact path is the
-  one bound read-write.
+  one bound read-write. Claude Code's `~/.claude` is read-write for its own
+  reason: it holds the session transcripts under
+  `~/.claude/projects/<slugified-cwd>/`, and a read-only `~/.claude` is not an
+  error to Claude Code — it finishes the turn and saves no transcript, so the
+  next resume fails with a session Claude Code does not know. The global
+  settings and plugins under it, and the user-scope MCP servers, are loaded on
+  purpose: a turn should have the same setup the human has in a shell, and a
+  half-configured agent would behave differently from what the human sees.
+  Those three binds (`~/.claude`, `~/.pi`, `~/.omp`) are read-write in *every*
+  sandbox launch — agent turns, `.symphony/setup` and the QA serve, whichever
+  agent the daemon is configured for — so a sandboxed process can edit agent
+  settings it never loads itself: a Claude Code hook in
+  `~/.claude/settings.json`, `~/.pi/agent/settings.json`, or OMP's
+  `~/.omp/agent/config.yml`. The next time the human runs that agent on the
+  host, those settings — hooks included — run outside the sandbox. That is an
+  accepted risk for now, not an oversight; narrowing the binds is tracked
+  separately, and `sandbox.py` carries the same note at the bind lines. Do not
+  widen them further.
 - **`git clone` is the only git command the daemon runs on the host for a
   ticket checkout.** The checkout is bound read-write in the sandbox, so
   `.git/config` and `.git/hooks` are agent-written input, and git starts the
@@ -451,6 +472,20 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
 - **OMP and pi need no permission-env equivalent.** OMP's
   `--auto-approve` setting lets a task-tool subagent run to completion; pi has
   no tool-approval gate.
+- **Claude Code is decided by `is_error`, never by `subtype`, and its argv
+  order is load-bearing.** `claude.py` runs `claude -p --output-format
+  stream-json --verbose --dangerously-skip-permissions`, then `--model` when
+  the ticket overrides one, then `--` and the prompt. `--verbose` is required
+  for stream-json in print mode. `--dangerously-skip-permissions` is the only
+  way an unattended turn runs at all: the sandbox is the boundary and no human
+  is there to answer a confirmation, so every tool call must be pre-approved.
+  The leading `--` stops a prompt that begins with `-` from being read as
+  another flag. An unknown `--model` exits 1 with `subtype: "success"` and
+  `is_error: true`, so the outcome comes from `is_error` and the return code
+  only. A resume passes `--resume <id>`, and an empty id is rejected rather
+  than launching an unrelated new session. `claude -p` has no positional
+  attachment argument, so `_with_files` names the files at the end of the
+  prompt text instead.
 - **Turns have an idle watchdog on top of the absolute timeout.** `_execute`
   drains stdout/stderr with one thread per stream and kills the process when
   neither produced output for `turn_idle_timeout_seconds` (default 1200s) or
@@ -552,15 +587,15 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   directory holding `config.yaml` first (neither is ever created), and only
   when `sys.stdin.isatty()` falls back to `~/symphony`, where
   `first_run.ensure_default_workspace` writes `agent: <first of opencode, omp,
-  pi on the sandbox PATH>` plus a `webui` block on port 27149 with a random
-  password, mode 0600 because the file is the password's only home. No agent
-  found means nothing is created and the error names all three. `--validate-config`
-  never takes the fallback even from a terminal, because the checkout watcher
-  runs it unattended on every update; without a terminal a bad
-  `WorkingDirectory` still fails loudly instead of adopting `~/symphony`. A
-  restart re-resolves the same workspace: `_reexec` replays the original argv,
-  which still has no `--workspace`, and the config the first run wrote is now
-  present.
+  pi, claude on the sandbox PATH>` plus a `webui` block on port 27149 with a
+  random password, mode 0600 because the file is the password's only home. No
+  agent found means nothing is created and the error names all four.
+  `--validate-config` never takes the fallback even from a terminal, because
+  the checkout watcher runs it unattended on every update; without a terminal
+  a bad `WorkingDirectory` still fails loudly instead of adopting
+  `~/symphony`. A restart re-resolves the same workspace: `_reexec` replays
+  the original argv, which still has no `--workspace`, and the config the
+  first run wrote is now present.
 - **Mid-turn comments are explicitly discarded, not queued.** A human
   comment posted while a turn is genuinely running (a task is in flight in
   `_active_tasks`) is never consumed by that turn, so tick step 4 posts one
@@ -832,9 +867,15 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the pi family passes `pi_protocol._step_line_hook`, only when `on_step` is
   given, and never returns a delay. Its pre-filter looks for `"text_end"` and
   `"tool_execution_start"`, because every token delta is a `message_update`
-  line too. `TurnActivity.record_step` mints a random turn identifier on the
-  first step after a clear, keeps the last 200 numbered steps, and cuts text
-  at 2000 characters with a `…`; `read_steps(ticket_id, cursor)` returns a
+  line too. Claude Code passes `claude._step_line_hook`, whose pre-filter looks
+  for `"assistant"` because only assistant events are steps, and whose
+  `_step_from_line` takes the event's last content block: observed stream-json
+  output carries one content block per assistant event, so the last block is
+  the only block there, and taking the last one still behaves if a version
+  emits several. An event with a non-null `parent_tool_use_id` is a subagent's
+  and is not a step. `TurnActivity.record_step` mints a random turn identifier
+  on the first step after a clear, keeps the last 200 numbered steps, and cuts
+  text at 2000 characters with a `…`; `read_steps(ticket_id, cursor)` returns a
   `StepPage` of `(turn_identifier, steps, total_steps, replace)` where a
   missing cursor, a different identifier, or a cursor older than the oldest
   kept step minus one means replace. `tool_step_summary` is the one summary
@@ -1282,7 +1323,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   are long and compaction can drop a one-time instruction, and in-flight
   tickets pick it up on their next turn. It rides in the user message rather
   than a system prompt because `opencode run` has no system-prompt flag while
-  OMP and pi do, and the three agents must receive identical instructions. The
+  OMP and pi do, and every agent must receive identical instructions. The
   note is never stored in a comment, shown in the UI, or returned by
   `/api/v1`. No config option controls the text, and it must stay about one
   sentence long: it costs context on every turn. Its wording is the contract
@@ -1317,10 +1358,10 @@ Tests heavily use `unittest.mock`. Look at `tests/test_orchestrator.py` for
 the patterns — fake `LinearClient`, mocked `run_initial`/`run_resume`,
 `tmp_path` fixtures for state files. Integration tests under the
 `integration` marker shell out to `bwrap` and `git`; they do **not** invoke
-the real `opencode`, `omp` or `pi` binary or any LLM. Don't add tests that do —
-they're flaky (model nondeterminism), costly (API calls), and exercise the
-agent's behaviour, not ours. The NDJSON parsers are unit-tested against
-fixtures.
+the real `opencode`, `omp`, `pi` or `claude` binary or any LLM. Don't add
+tests that do — they're flaky (model nondeterminism), costly (API calls), and
+exercise the agent's behaviour, not ours. The NDJSON parsers are unit-tested
+against fixtures.
 
 ## Conventions
 

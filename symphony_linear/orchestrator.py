@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
-from symphony_linear import metrics, omp, opencode, pi
+from symphony_linear import claude, metrics, omp, opencode, pi
 from symphony_linear.agent_runner import AgentCancelled, AgentError, AgentTimeout
 from symphony_linear.attachments import process_attachments
 from symphony_linear.checkout import CheckoutWatcher, validate_checkout
@@ -221,6 +221,8 @@ def _agent_callables(agent: str) -> tuple[Any, Any]:
         return omp.run_initial, omp.run_resume
     if agent == "pi":
         return pi.run_initial, pi.run_resume
+    if agent == "claude":
+        return claude.run_initial, claude.run_resume
     raise ValueError(f"Unsupported coding agent: {agent!r}")
 
 

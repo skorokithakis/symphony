@@ -30,8 +30,8 @@ DEFAULT_WORKSPACE = "~/symphony"
 # and it stays below 32768 so it never collides with Linux ephemeral ports.
 DEFAULT_WEBUI_PORT = 27149
 # The order is the preference order: OpenCode is the documented default, and
-# the other two are alternatives rather than fallbacks for a missing feature.
-AGENTS = ("opencode", "omp", "pi")
+# the others are alternatives rather than fallbacks for a missing feature.
+AGENTS = ("opencode", "omp", "pi", "claude")
 
 
 class FirstRunError(Exception):

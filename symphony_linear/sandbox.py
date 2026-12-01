@@ -288,6 +288,7 @@ def run_in_sandbox(
     opencode_xdg = str(Path("~/.local/share/opencode").expanduser())
     omp_dir = str(Path("~/.omp").expanduser())
     pi_dir = str(Path("~/.pi").expanduser())
+    claude_dir = str(Path("~/.claude").expanduser())
     bwrap_args.extend(["--bind-try", opencode_legacy, opencode_legacy])
     bwrap_args.extend(["--bind-try", opencode_xdg, opencode_xdg])
     # OpenCode V2 creates lock files here (e.g. around its session DB in
@@ -304,8 +305,18 @@ def run_in_sandbox(
     except OSError as exc:
         logger.warning("Could not create %s: %s", opencode_locks, exc)
     bwrap_args.extend(["--bind-try", opencode_locks, opencode_locks])
+    # The pi family's and Claude Code's state dirs are read-write for every
+    # launch, whichever agent is selected: sessions, credentials and the global
+    # settings/plugins/hooks all live under them.  Accepted risk: a sandboxed
+    # process can therefore edit settings it will not itself load — a Claude
+    # Code hook in ~/.claude/settings.json, pi's ~/.pi/agent/settings.json,
+    # OMP's ~/.omp/agent/config.yml — and those run outside the sandbox the
+    # next time the human runs that agent on the host.  Narrowing these binds
+    # (per-agent, or settings read-only) is tracked separately; do not widen
+    # them further.
     bwrap_args.extend(["--bind-try", omp_dir, omp_dir])
     bwrap_args.extend(["--bind-try", pi_dir, pi_dir])
+    bwrap_args.extend(["--bind-try", claude_dir, claude_dir])
 
     # 4. Extra read-write paths (applied before hide_paths so hide wins on
     #    collision — later bwrap mounts override earlier ones).

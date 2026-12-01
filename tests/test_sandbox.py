@@ -344,7 +344,7 @@ class TestRunInSandbox:
         assert opencode_locks.is_dir()
 
     def test_agent_state_dirs_missing_ok(self, tmp_path: Path) -> None:
-        """Verify missing OpenCode, OMP, and pi state dirs do not fail."""
+        """Verify missing coding-agent state dirs do not fail."""
         _require_bwrap()
 
         workspace = tmp_path / "workspace"
@@ -382,13 +382,15 @@ class TestRunInSandbox:
     def test_agent_state_dirs_bind_try_emitted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Emit optional read-write binds for OMP and pi state."""
+        """Emit optional read-write binds for OMP, pi, and Claude state."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         fake_home = tmp_path / "fake_home"
         fake_home.mkdir()
         pi_dir = fake_home / ".pi"
         pi_dir.mkdir()
+        claude_dir = fake_home / ".claude"
+        claude_dir.mkdir()
         monkeypatch.setenv("HOME", str(fake_home))
 
         with patch(
@@ -407,6 +409,9 @@ class TestRunInSandbox:
         omp_dir = str(fake_home / ".omp")
         assert ("--bind-try", omp_dir, omp_dir) in zip(args, args[1:], args[2:])
         assert ("--bind-try", str(pi_dir), str(pi_dir)) in zip(args, args[1:], args[2:])
+        assert ("--bind-try", str(claude_dir), str(claude_dir)) in zip(
+            args, args[1:], args[2:]
+        )
         # Only OpenCode's locks/ is writable, not ~/.local/state/opencode
         # itself (it holds service.json, which the agent must not rewrite).
         locks_dir = str(fake_home / ".local" / "state" / "opencode" / "locks")

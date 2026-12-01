@@ -6,7 +6,7 @@
 on your own machine.**
 
 Write a ticket, press Start, and walk away. Symphony clones the repository,
-runs [OpenCode](https://opencode.ai/), OMP or pi on it inside a
+runs [OpenCode](https://opencode.ai/), OMP, pi or Claude Code on it inside a
 [bubblewrap](https://github.com/containers/bubblewrap) sandbox, and posts the
 agent's reply on the ticket. Answer when you have a moment, from your desk or
 your phone, and the agent continues the same session. Several tickets run at
@@ -34,8 +34,9 @@ For a quick tour with more screenshots, see
   Symphony's own config and every other ticket are hidden.
 - **Parallel work.** Up to ten turns run at once, each in its own clone of
   the repository and, by default, on its own branch.
-- **Your agent and your models.** Use OpenCode, OMP or pi. Give your models
-  short names in the config and pick one per ticket from a dropdown.
+- **Your agent and your models.** Use OpenCode, OMP, pi or Claude Code. Give
+  your models short names in the config and pick one per ticket from a
+  dropdown.
 - **Made for the phone.** The layout fits a small screen, the UI installs as
   an app, and once you turn notifications on, a push notification tells you
   when a ticket needs you.
@@ -69,8 +70,8 @@ You need:
 - For the sandbox: Linux and `bwrap` (`apt install bubblewrap`,
   `dnf install bubblewrap` or `pacman -S bubblewrap`). The sandbox is
   bubblewrap, which is Linux only.
-- One coding agent, installed and logged in: OpenCode V2 (the default), OMP
-  or pi.
+- One coding agent, installed and logged in: OpenCode V2 (the default), OMP,
+  pi or Claude Code.
 
 Symphony checks for `bwrap` and the selected agent when it starts, and
 refuses to start if either is missing, so an incomplete install fails at once
@@ -88,11 +89,11 @@ uvx symphony-agent
 ```
 
 The first run creates the workspace in `~/symphony`, picks the first coding
-agent it finds (OpenCode, then OMP, then pi), and writes a config with a
-random password. It prints the address and the password, which is also
-stored in `~/symphony/config.yaml`. Open <http://127.0.0.1:27149/> and log in
-with it (the browser's username field is ignored, so any username works).
-Then:
+agent it finds (OpenCode, then OMP, then pi, then Claude Code), and writes a
+config with a random password. It prints the address and the password, which
+is also stored in `~/symphony/config.yaml`. Open <http://127.0.0.1:27149/>
+and log in with it (the browser's username field is ignored, so any username
+works). Then:
 
 1. Press **New ticket**.
 2. In **Project**, choose **Add a project…** and type `owner/name` or a

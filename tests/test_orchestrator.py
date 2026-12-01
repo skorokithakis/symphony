@@ -744,13 +744,14 @@ class TestNewTicketPipeline:
         [
             ("omp", "symphony_linear.orchestrator.omp.run_initial"),
             ("pi", "symphony_linear.orchestrator.pi.run_initial"),
+            ("claude", "symphony_linear.orchestrator.claude.run_initial"),
         ],
     )
     def test_agent_dispatches_initial_and_tags_session(
         self,
         orchestrator: Orchestrator,
         linear: FakeLinearClient,
-        agent: Literal["omp", "pi"],
+        agent: Literal["omp", "pi", "claude"],
         patch_target: str,
     ) -> None:
         orchestrator._config.agent = agent
@@ -2059,13 +2060,14 @@ class TestResumePipeline:
         [
             ("omp", "symphony_linear.orchestrator.omp.run_resume"),
             ("pi", "symphony_linear.orchestrator.pi.run_resume"),
+            ("claude", "symphony_linear.orchestrator.claude.run_resume"),
         ],
     )
     def test_agent_dispatches_resume(
         self,
         orchestrator: Orchestrator,
         linear: FakeLinearClient,
-        agent: Literal["omp", "pi"],
+        agent: Literal["omp", "pi", "claude"],
         patch_target: str,
     ) -> None:
         orchestrator._config.agent = agent

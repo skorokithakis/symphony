@@ -150,7 +150,8 @@ ends a run. The page shows the last five steps and a **Show all N steps**
 control reveals the rest until the turn ends, where N counts the steps still on
 the page, so a call that a later call replaced is not counted and does not come
 back. With OpenCode, a tool line appears only when the tool finishes, and
-nothing appears while a subagent works; pi and OMP show a tool when it starts.
+nothing appears while a subagent works; pi, OMP and Claude Code show a tool
+when it starts.
 The steps are kept in memory for the length of the turn only, so a finished
 turn shows its reply and no steps.
 

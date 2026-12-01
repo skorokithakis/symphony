@@ -240,6 +240,30 @@ class TestModelMapValidation:
         with pytest.raises(ValueError, match="provider/model"):
             load_config(tmp_path)
 
+    def test_claude_accepts_short_model_alias(self, tmp_path: Path) -> None:
+        cfg = {
+            "agent": "claude",
+            "linear": {"api_key": "test-key"},
+            "models": {"Strong": "sonnet"},
+        }
+        _write_yaml(tmp_path / "config.yaml", cfg)
+
+        assert load_config(tmp_path).models == {"Strong": "sonnet"}
+
+    @pytest.mark.parametrize("agent", ["opencode", "claude"])
+    def test_empty_model_id_is_rejected_for_every_agent(
+        self, tmp_path: Path, agent: str
+    ) -> None:
+        cfg = {
+            "agent": agent,
+            "linear": {"api_key": "test-key"},
+            "models": {"Strong": ""},
+        }
+        _write_yaml(tmp_path / "config.yaml", cfg)
+
+        with pytest.raises(ValueError, match="must not be empty"):
+            load_config(tmp_path)
+
 
 # ---------------------------------------------------------------------------
 # GitHub backend config tests

@@ -25,7 +25,10 @@ def _parse_stream(stdout_text: str) -> tuple[str | None, list[dict]]:
     session_id: str | None = None
     parsed_events: list[dict] = []
 
-    for line in stdout_text.splitlines():
+    # Split on "\n" alone: JSON.stringify leaves U+2028 and U+2029 unescaped
+    # inside strings, and str.splitlines() would tear a valid event in two at
+    # one of them.
+    for line in stdout_text.split("\n"):
         stripped = line.strip()
         if not stripped:
             continue
