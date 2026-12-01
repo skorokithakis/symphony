@@ -244,10 +244,16 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   settings it never loads itself: a Claude Code hook in
   `~/.claude/settings.json`, `~/.pi/agent/settings.json`, or OMP's
   `~/.omp/agent/config.yml`. The next time the human runs that agent on the
-  host, those settings — hooks included — run outside the sandbox. That is an
-  accepted risk for now, not an oversight; narrowing the binds is tracked
-  separately, and `sandbox.py` carries the same note at the bind lines. Do not
-  widen them further.
+  host, those settings — hooks included — run outside the sandbox. The same
+  holds for `~/.cache` and `~/.local/share`, which hold programs the host runs
+  (`~/.local/bin/claude` links into `~/.local/share/claude/versions/`). This is
+  by design, not an open gap: the sandbox defends against an agent that makes
+  a mistake, not against hostile code (README and `docs/how-it-works.md` say
+  so), and a hostile process already has the `gh` login, the SSH agent, the
+  network and a readable `$HOME`. Narrowing these binds to per-agent
+  allowlists was evaluated and rejected as fragile for no real gain (see
+  gnosis). `sandbox.py` carries the same note at the bind lines. Do not widen
+  them further.
 - **`git clone` is the only git command the daemon runs on the host for a
   ticket checkout.** The checkout is bound read-write in the sandbox, so
   `.git/config` and `.git/hooks` are agent-written input, and git starts the

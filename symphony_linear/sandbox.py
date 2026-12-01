@@ -307,13 +307,17 @@ def run_in_sandbox(
     bwrap_args.extend(["--bind-try", opencode_locks, opencode_locks])
     # The pi family's and Claude Code's state dirs are read-write for every
     # launch, whichever agent is selected: sessions, credentials and the global
-    # settings/plugins/hooks all live under them.  Accepted risk: a sandboxed
-    # process can therefore edit settings it will not itself load — a Claude
-    # Code hook in ~/.claude/settings.json, pi's ~/.pi/agent/settings.json,
-    # OMP's ~/.omp/agent/config.yml — and those run outside the sandbox the
-    # next time the human runs that agent on the host.  Narrowing these binds
-    # (per-agent, or settings read-only) is tracked separately; do not widen
-    # them further.
+    # settings/plugins/hooks all live under them.  A sandboxed process can
+    # therefore edit settings it will not itself load — a Claude Code hook in
+    # ~/.claude/settings.json, pi's ~/.pi/agent/settings.json, OMP's
+    # ~/.omp/agent/config.yml — and those run outside the sandbox the next
+    # time the human runs that agent on the host (the ~/.cache and
+    # ~/.local/share binds above allow the same).  This is by design: the
+    # sandbox defends against agent mistakes, not hostile code, which already
+    # has the gh login, the SSH agent and the network.  Per-agent allowlists
+    # were rejected as fragile: Claude Code has dozens of state entries that
+    # change between versions, and OMP keeps SQLite WAL databases next to its
+    # config, so its folder must stay writable.  Do not widen these further.
     bwrap_args.extend(["--bind-try", omp_dir, omp_dir])
     bwrap_args.extend(["--bind-try", pi_dir, pi_dir])
     bwrap_args.extend(["--bind-try", claude_dir, claude_dir])

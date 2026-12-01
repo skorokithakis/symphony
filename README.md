@@ -29,8 +29,8 @@ For a quick tour with more screenshots, see
   arrives as a comment with rendered Markdown, and your reply resumes the same
   agent session with its full context.
 - **Sandboxed turns.** Each turn runs in bubblewrap. It can write to the
-  ticket's own checkout and to your tool caches, and the rest of the machine
-  is read-only. Your SSH keys, the usual cloud credential directories,
+  ticket's own checkout, your tool caches and the agents' own state, and the
+  rest of the machine is read-only. Your SSH keys, the usual cloud credential directories,
   Symphony's own config and every other ticket are hidden.
 - **Parallel work.** Up to ten turns run at once, each in its own clone of
   the repository and, by default, on its own branch.
