@@ -21,7 +21,11 @@ text, and link destinations go through markdown-it's default ``validateLink``
 (``javascript:``, ``vbscript:``, ``file:`` and non-image ``data:`` URLs are
 rejected).  Section titles and card fields are escaped plain text, not HTML.
 
-No syntax highlighting and no linkify: both are off in the CommonMark preset.
+No syntax highlighting.  Linkify is on, so a bare URL with a scheme
+(``https://``, ``http://``, ``mailto:``) becomes a link, but its fuzzy modes are
+off: ``README.md``, ``setup.py`` and ``www.example.com`` stay text, and a bare
+domain never becomes a link.  Linkified destinations still pass through
+``validateLink``.
 """
 
 from __future__ import annotations
@@ -40,8 +44,23 @@ from markdown_it.utils import EnvType, OptionsDict
 # One parser for the whole process.  Parsing and rendering keep no mutable
 # state on the instance, so sharing it between the web server's handler
 # threads is safe.
-_MD = MarkdownIt("commonmark", {"html": False})
+_MD = MarkdownIt("commonmark", {"html": False, "linkify": True})
+# The CommonMark preset registers neither of these, so the option alone would
+# leave linkify inert.
 _MD.enable("table")
+_MD.enable("linkify")
+# Only a URL carrying a scheme becomes a link.  Linkify's fuzzy modes turn a
+# word with a known top-level domain (``README.md``, ``setup.py``) or a bare
+# email address into a link, and a bare ``www.example.com`` into a link to a
+# host the prose never presented as one.
+_MD.linkify.set({"fuzzy_link": False, "fuzzy_email": False, "fuzzy_ip": False})
+# Linkify also ships a protocol-neutral ``//`` schema and an ``ftp:`` one.  Only
+# ``http:``, ``https:`` and ``mailto:`` are meant to link: ``//example.com``
+# would point at a host the prose never named as one and ``ftp:`` is a scheme
+# this UI has no business offering.  linkify-it disables a schema by re-adding
+# it with no definition.
+_MD.linkify.add("//", None)
+_MD.linkify.add("ftp:", None)
 
 
 def _table_open(
@@ -302,8 +321,37 @@ def _escape_underscores(text: str) -> str:
     return "".join(escaped)
 
 
-def _question_plain_text(text: str) -> str:
-    """Return *text* as one line that stays literal at the start of a line.
+def _escape_plain_inline(text: str) -> str:
+    """Escape every character of *text* that can open an inline construct.
+
+    The backslash comes first so the escapes added for the other characters are
+    not escaped again, and every ``*`` becomes U+2217, exactly as
+    ``markdown_link_text`` does, because ``*Symphony · `` is the bot footer
+    marker ``is_bot_comment`` looks for and an answer must not look like a bot
+    comment.
+    """
+    for character in _INLINE_ESCAPES:
+        text = text.replace(character, "\\" + character)
+    return _escape_underscores(text).replace("*", "\u2217")
+
+
+def _escape_plain_line_start(plain: str) -> str:
+    """Escape a block marker or ordered-list delimiter in the first column."""
+    if plain[:1] in _BLOCK_MARKERS:
+        return "\\" + plain
+    ordered = _ORDERED_MARKER_RE.match(plain)
+    if ordered is not None:
+        delimiter = ordered.end() - 1
+        return plain[:delimiter] + "\\" + plain[delimiter:]
+    return plain
+
+
+#: Link token markups whose visible text is a URL rather than a label.
+_URL_LINK_MARKUP = frozenset(("linkify", "autolink"))
+
+
+def _question_plain_tokens(children: Sequence[Token]) -> str:
+    """Return an inline token run as one line that stays literal Markdown.
 
     A later stage copies these forms into a human comment: the question after
     ``> `` on a quote line, an option label after ``- `` or at the start of a
@@ -313,24 +361,38 @@ def _question_plain_text(text: str) -> str:
     ``[``, ``<`` and ``&`` anywhere, underscores that are not intraword, and a
     block marker or an ordered-list delimiter only in the first column.
     Ordinary punctuation is left alone so the raw comment stays readable for the
-    agent and in an edit field.  Every ``*`` becomes U+2217, exactly as
-    ``markdown_link_text`` does, because ``*Symphony · `` is the bot footer
-    marker ``is_bot_comment`` looks for and a question must not make the human's
-    answer look like a bot comment.  All whitespace, including the Unicode line
-    separators, collapses to one space.
+    agent and in an edit field.
+
+    A URL's own text is copied verbatim instead of escaped, because escaping it
+    changes the destination the copied comment points at: the linkifier sees
+    the raw source before escape processing, so ``https://example.com/?a=1&b=2``
+    copied as ``https://example.com/?a=1\\&b=2`` renders an href carrying a
+    literal backslash.  A URL never contains whitespace, and ``*Symphony · ``
+    needs one, so the verbatim text cannot forge the bot footer; every other
+    part of the answer is still escaped.  Every ``*`` becomes U+2217 as
+    everywhere else, and all whitespace, including the Unicode line separators,
+    collapses to one space.
     """
-    plain = " ".join(text.split())
-    for character in _INLINE_ESCAPES:
-        plain = plain.replace(character, "\\" + character)
-    plain = _escape_underscores(plain)
-    plain = plain.replace("*", "\u2217")
-    if plain[:1] in _BLOCK_MARKERS:
-        return "\\" + plain
-    ordered = _ORDERED_MARKER_RE.match(plain)
-    if ordered is not None:
-        delimiter = ordered.end() - 1
-        return plain[:delimiter] + "\\" + plain[delimiter:]
-    return plain
+    parts: list[str] = []
+    in_url_link = False
+    for child in children:
+        if child.type == "link_open":
+            in_url_link = child.markup in _URL_LINK_MARKUP
+            continue
+        if child.type == "link_close":
+            in_url_link = False
+            continue
+        if child.type in ("softbreak", "hardbreak"):
+            parts.append(" ")
+            continue
+        if child.type not in ("text", "code_inline", "image"):
+            continue
+        parts.append(
+            child.content.replace("*", "\u2217")
+            if in_url_link
+            else _escape_plain_inline(child.content)
+        )
+    return _escape_plain_line_start(" ".join("".join(parts).split()))
 
 
 def _starts_with_checkbox(children: Sequence[Token]) -> bool:
@@ -403,9 +465,21 @@ def _strip_recommended(
     before punctuation, and a cut at the start or end of the option leaves no
     leading or trailing space.  Returns the changed tokens and whether a marker
     was found; a later marker is left alone.
+
+    Text inside a URL link is skipped: ``(recommended)`` there is part of the
+    destination and the visible URL, not a marker, so removing it would
+    preselect the option and shorten its text while the link still went to the
+    original address.
     """
+    in_url_link = False
     for index, token in enumerate(children):
-        if token.type != "text":
+        if token.type == "link_open":
+            in_url_link = token.markup in _URL_LINK_MARKUP
+            continue
+        if token.type == "link_close":
+            in_url_link = False
+            continue
+        if in_url_link or token.type != "text":
             continue
         match = _RECOMMENDED_MARKER_RE.search(token.content)
         if match is None:
@@ -720,7 +794,7 @@ def _question_card_html(
     card_id = f' id="{html.escape(anchor)}-q{position}"' if anchor else ""
     parts = [
         f'<div class="qcard"{card_id} data-kind="{card.kind}" data-question-index="{position}">',
-        f'<p class="qcard-q" data-text="{html.escape(_question_plain_text(_inline_text(card.question)))}">'
+        f'<p class="qcard-q" data-text="{html.escape(_question_plain_tokens(card.question))}">'
         f"{_MD.renderer.renderInline(card.question, _MD.options, env)}</p>",
     ]
     if card.prose:
@@ -751,9 +825,7 @@ def _question_card_html(
             # sends this text and the pencil edits it, so both must carry the
             # detail too.  Sending only the label made an edit drop everything
             # after the colon of `**Label**: detail`.
-            option_text = _question_plain_text(
-                _inline_text(option.label + option.detail)
-            )
+            option_text = _question_plain_tokens(option.label + option.detail)
             parts.append(
                 f'<li class="qcard-opt" data-text="{html.escape(option_text)}"{mark}>'
                 '<span class="qcard-t">'

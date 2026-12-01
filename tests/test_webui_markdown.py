@@ -55,6 +55,41 @@ def test_plain_render_rejects_javascript_links() -> None:
     assert "href" not in rendered
 
 
+def test_bare_urls_with_a_scheme_become_links() -> None:
+    rendered = render_markdown(
+        "See https://example.com/a?b=1 or write to mailto:dev@example.com."
+    )
+
+    assert (
+        '<a href="https://example.com/a?b=1">https://example.com/a?b=1</a>' in rendered
+    )
+    assert '<a href="mailto:dev@example.com">mailto:dev@example.com</a>' in rendered
+
+
+def test_linkify_does_not_guess_links_without_a_scheme() -> None:
+    # Fuzzy matching would turn a file name, a module path and a bare domain
+    # into links, which mangles ordinary prose and points at the wrong place.
+    # The protocol-neutral ``//`` and ``ftp:`` schemas are removed outright, so
+    # only http:, https: and mailto: link.
+    rendered = render_markdown(
+        "README.md, setup.py, www.example.com and dev@example.com stay text, "
+        "and so do //example.com/path and ftp://example.com/path."
+    )
+
+    assert "<a" not in rendered
+    assert "README.md" in rendered
+    assert "www.example.com" in rendered
+    assert "//example.com/path" in rendered
+    assert "ftp://example.com/path" in rendered
+
+
+def test_bare_url_in_a_code_span_stays_text() -> None:
+    rendered = render_markdown("Run `curl https://example.com` first.")
+
+    assert "<a" not in rendered
+    assert "<code>curl https://example.com</code>" in rendered
+
+
 def test_sections_split_on_h1_and_are_closed_by_default() -> None:
     rendered = render_markdown_sections("# One\n\nfirst body\n\n# Two\n\nsecond body\n")
 
@@ -219,6 +254,26 @@ def test_question_callout_renders_a_choose_many_card() -> None:
     assert "[ ]" not in rendered
 
 
+def test_question_card_option_with_a_url_keeps_its_visible_text() -> None:
+    source = (
+        "> [!QUESTION] Which host?\n"
+        "> - https://one.example/path\n"
+        "> - **Two**: https://two.example\n"
+    )
+
+    rendered = render_markdown_sections(source)
+
+    assert '<a href="https://one.example/path">https://one.example/path</a>' in rendered
+    # The answer a pick sends is the URL itself, not the link markup.
+    assert 'data-text="https://one.example/path"' in rendered
+    assert 'data-text="Two: https://two.example"' in rendered
+
+    question = parse_questions(source)[0]
+    assert question.options[0].label == "https://one.example/path"
+    assert question.options[1].label == "Two"
+    assert question.options[1].detail == "https://two.example"
+
+
 def test_question_card_marks_recommended_options() -> None:
     rendered = render_markdown_sections(
         "> [!QUESTION] Which one?\n"
@@ -284,6 +339,32 @@ def test_question_card_marks_recommended_options() -> None:
     empty = render_markdown_sections("> [!QUESTION] Which one?\n> - (recommended)\n")
     assert "qcard" not in empty
     assert "<blockquote>" in empty
+
+
+def test_question_card_recommended_marker_inside_a_url_stays_literal() -> None:
+    source = (
+        "> [!QUESTION] Which route?\n"
+        "> - https://example.com/(recommended)/route\n"
+        "> - https://example.com/(recommended)/other (recommended)\n"
+    )
+
+    rendered = render_markdown_sections(source)
+
+    # The marker in a URL is part of the address: it neither preselects the
+    # option nor disappears from its text.
+    assert rendered.count("data-recommended") == 1
+    assert 'data-text="https://example.com/(recommended)/route"' in rendered
+    assert (
+        '<a href="https://example.com/(recommended)/route">'
+        "https://example.com/(recommended)/route</a>" in rendered
+    )
+    assert 'data-text="https://example.com/(recommended)/other"' in rendered
+
+    first, second = parse_questions(source)[0].options
+    assert first.recommended is False
+    assert first.label == "https://example.com/(recommended)/route"
+    assert second.recommended is True
+    assert second.label == "https://example.com/(recommended)/other"
 
 
 def test_question_callout_renders_a_free_text_card() -> None:
@@ -428,7 +509,13 @@ def test_question_card_plain_text_is_inert_markdown() -> None:
         # one comment, so all three placements must stay literal text.
         comment = f"> {question_form}\n\n{question_form}\n\n- {option_form}\n"
         as_html = render_markdown(comment)
-        assert "<a " not in as_html
+        # A scheme-carrying URL in the copied form is linkified, which leaves
+        # the visible text alone.  Any other anchor means the escaping failed
+        # to neutralise a construct.
+        without_urls = as_html.replace(
+            '<a href="https://example.com">https://example.com</a>', ""
+        )
+        assert "<a " not in without_urls
         assert "<h" not in as_html
         assert "<pre" not in as_html
         assert "<ol" not in as_html
@@ -443,6 +530,17 @@ def test_question_card_plain_text_is_inert_markdown() -> None:
         assert markdown_to_text(f"> {question_form}") == expected
         assert markdown_to_text(question_form) == expected
         assert markdown_to_text(f"- {option_form}") == expected
+
+    # A linkified URL is copied verbatim rather than escaped: a backslash
+    # before its ``&`` would change the destination the copied comment links
+    # to, while the visible text stayed the same.
+    url = "https://example.com/?a=1&b=2"
+    card = render_markdown_sections(f"> [!QUESTION] Which host?\n> - {url}\n")
+    forms = [html.unescape(value) for value in re.findall(r'data-text="([^"]*)"', card)]
+    assert forms[1] == url
+    copied = html.unescape(render_markdown(f"- {forms[1]}\n"))
+    assert f'<a href="{url}">{url}</a>' in copied
+    assert markdown_to_text(f"- {forms[1]}") == url
 
     ordinary = render_markdown_sections("> [!QUESTION] In-memory and max_retries\n")
     assert 'data-text="In-memory and max_retries"' in ordinary

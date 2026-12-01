@@ -1139,10 +1139,13 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   else.
 - **Markdown is rendered with raw HTML off, and only that output is marked
   safe.** `webui/markdown.py` runs markdown-it-py with `html=False`, plus
-  tables and no linkify or syntax highlighting; link destinations go through
-  markdown-it's default `validateLink`, and section titles are escaped plain
-  text. `render_markdown` / `render_markdown_sections` are the only producers
-  of `|safe` HTML the templates use; everything else is escaped by Jinja
+  tables and linkify with its fuzzy modes off (an `http:`, `https:` or
+  `mailto:` URL links; a bare domain, file name or email stays text, and the
+  protocol-neutral `//` and `ftp:` schemas are removed) and no syntax
+  highlighting; link destinations go through markdown-it's default
+  `validateLink`, and section titles are escaped plain text.
+  `render_markdown` / `render_markdown_sections` are the only producers of
+  `|safe` HTML the templates use; everything else is escaped by Jinja
   (`autoescape=True`, `StrictUndefined`). Do not add a second renderer or mark
   user data safe. In the agent-reply path only, a top-level
   `> [!QUESTION] ...` callout renders as a question card instead of a quote:
@@ -1153,7 +1156,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `(recommended)` (any case) in a plain text token is removed from its label
   and `data-text`; that `li` then carries `data-recommended` and a
   `<span class="qcard-rec">recommended</span>` between the label and the
-  detail. An option's `data-text` is the whole option, label and detail
+  detail. A `(recommended)` inside a URL's text is part of the address and is
+  left alone. An option's `data-text` is the whole option, label and detail
   (`**Redis**: fast` gives `Redis: fast`), because it is both what a pick
   sends and what the pencil edits; while an option is edited or being
   edited, CSS hides its detail. A code span holding the same words is
@@ -1163,7 +1167,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   escaped so they stay literal Markdown at the start of a line (no link
   definitions, headings, fences, emphasis, block markers or lists), because a
   later stage copies them into a human comment and `*Symphony · ` is the bot
-  footer marker.
+  footer marker. A URL's own text is the one exception: it is copied intact, so
+  the copied comment links to the same address, because escaping its `&` would
+  put a backslash in the href.
   `render_markdown_sections` takes the reply entry's anchor and gives each
   card `id="<anchor>-q<index>"`, with the same index in
   `data-question-index`; without an anchor the HTML is unchanged. When the
