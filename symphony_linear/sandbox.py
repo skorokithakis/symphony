@@ -403,7 +403,12 @@ def run_in_sandbox(
     #    owner isn't root-or-self and aborts with "Bad owner or permissions".
     #    Masking the dir with a tmpfs makes ssh inside the sandbox usable
     #    whenever the user opts in by unhiding ~/.ssh.  Harmless otherwise.
-    bwrap_args.extend(["--tmpfs", "/etc/ssh/ssh_config.d"])
+    #    Only when the dir exists: the root is already bound read-only, so
+    #    bwrap cannot create a missing mount point and would fail every launch
+    #    (hosts without an SSH client, e.g. minimal containers).  A missing
+    #    dir has no symlink to hide.
+    if os.path.isdir("/etc/ssh/ssh_config.d"):
+        bwrap_args.extend(["--tmpfs", "/etc/ssh/ssh_config.d"])
 
     # 8. Essential pseudo-filesystems
     bwrap_args.extend(["--dev", "/dev"])
