@@ -327,6 +327,17 @@ def test_question_card_marks_recommended_options() -> None:
     assert '<span class="qcard-l">Use <em>Redis</em></span>' in cross
     assert '<span class="qcard-l">Use <em>Redis</em> for sessions</span>' in cross
 
+    # A code span is visible text, so the trim must not cross it and eat the
+    # space before it.
+    code = render_markdown_sections(
+        "> [!QUESTION] Commit?\n"
+        "> - Yes, as `docs: Fix it` (recommended)\n"
+        "> - (recommended) `rm` now\n"
+    )
+    assert 'data-text="Yes, as docs: Fix it"' in code
+    assert '<span class="qcard-l">Yes, as <code>docs: Fix it</code></span>' in code
+    assert 'data-text="rm now"' in code
+
     # Removing the marker must not leave a space before punctuation.
     spaced = render_markdown_sections(
         "> [!QUESTION] Which one?\n> - **Redis** (recommended) : slow\n"

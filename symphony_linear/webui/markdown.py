@@ -418,11 +418,22 @@ def _without_checkbox_prefix(children: Sequence[Token]) -> list[Token]:
     return ([first] if first.content else []) + list(children[1:])
 
 
+#: Inline tokens that carry visible content but are not ``text`` tokens.
+_VISIBLE_NON_TEXT = ("code_inline", "image")
+
+
 def _trim_trailing_whitespace(tokens: list[Token]) -> None:
-    """Remove whitespace at the end of *tokens*, crossing inline closers."""
+    """Remove whitespace at the end of *tokens*, crossing inline closers.
+
+    A code span or image is visible content, so trimming stops there: crossing
+    it would eat the space before it (``as `code` (recommended)`` became
+    ``as`code```).
+    """
     index = len(tokens) - 1
     while index >= 0:
         token = tokens[index]
+        if token.type in _VISIBLE_NON_TEXT:
+            return
         if token.type != "text":
             index -= 1
             continue
@@ -435,10 +446,16 @@ def _trim_trailing_whitespace(tokens: list[Token]) -> None:
 
 
 def _trim_leading_whitespace(tokens: list[Token]) -> None:
-    """Remove whitespace at the start of *tokens*, crossing inline openers."""
+    """Remove whitespace at the start of *tokens*, crossing inline openers.
+
+    Stops at a code span or image for the same reason as
+    :func:`_trim_trailing_whitespace`.
+    """
     index = 0
     while index < len(tokens):
         token = tokens[index]
+        if token.type in _VISIBLE_NON_TEXT:
+            return
         if token.type != "text":
             index += 1
             continue
