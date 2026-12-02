@@ -128,7 +128,7 @@ class TestSummariseReply:
         assert 0 < body["max_tokens"] <= 256
         prompt = body["messages"][0]["content"]
         assert "I fixed the widget. Check the logs." in prompt
-        assert "what it needs from the user next" in prompt
+        assert "what you need from them next" in prompt
 
     def test_caps_the_summary_and_the_prompt(self) -> None:
         transport, seen = _capture(lambda request: _reply("word " * 200))

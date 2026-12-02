@@ -43,11 +43,20 @@ logger = logging.getLogger(__name__)
 #: is fixed rather than configurable (unlike model labels): the row has room for
 #: a short paragraph, and a per-workspace prompt would make the pages of two
 #: workspaces describe the same reply differently.
+#:
+#: The prompt casts the model as the reply's author, as the read-aloud prompt
+#: in ``speech.py`` does.  A third-person prompt made the model write "The
+#: agent did X; the agent needs Y", which spends the row's short space on
+#: "the agent".  Only a first-person rule at the end was not enough for the
+#: read-aloud script, so the whole prompt is written as "you".
 _PROMPT = (
-    "Summarise the software-agent reply below for the person who asked for the "
-    "work. Be terse. Reply with the summary only: one line, about 120 "
-    "characters, saying what the agent did and what it needs from the user "
-    "next, no surrounding quotes, no trailing period and no preamble.\n\n"
+    "Below is a reply you wrote to the person who asked you for the work. "
+    'Summarise it for them in the first person, as the reply does ("I '
+    'changed", "I need"). Never say "the agent" and never refer to '
+    "yourself in the third person. Be terse. Reply with the summary only: "
+    "one line, about 120 characters, saying what you did and what you need "
+    "from them next, no surrounding quotes, no trailing period and no "
+    "preamble.\n\n"
     "Reply:\n{reply}"
 )
 
