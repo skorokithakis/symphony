@@ -216,6 +216,7 @@ def api_voice_queue(request: Request) -> Response:
                 "title_speech_url": f"{base}/title-speech",
                 "seen_url": f"{base}/seen",
                 "reply_url": f"{base}/voice-reply",
+                "state_url": f"{base}/state",
             }
         )
     return _json(items)

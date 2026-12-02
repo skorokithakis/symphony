@@ -371,6 +371,7 @@ class TestQueue:
                 "title_speech_url": "/api/tickets/SYM-3/title-speech",
                 "seen_url": "/api/tickets/SYM-3/seen",
                 "reply_url": "/api/tickets/SYM-3/voice-reply",
+                "state_url": "/api/tickets/SYM-3/state",
             },
             {
                 "id": "SYM-1",
@@ -381,6 +382,7 @@ class TestQueue:
                 "title_speech_url": "/api/tickets/SYM-1/title-speech",
                 "seen_url": "/api/tickets/SYM-1/seen",
                 "reply_url": "/api/tickets/SYM-1/voice-reply",
+                "state_url": "/api/tickets/SYM-1/state",
             },
             {
                 "id": "SYM-7",
@@ -391,6 +393,7 @@ class TestQueue:
                 "title_speech_url": "/api/tickets/SYM-7/title-speech",
                 "seen_url": "/api/tickets/SYM-7/seen",
                 "reply_url": "/api/tickets/SYM-7/voice-reply",
+                "state_url": "/api/tickets/SYM-7/state",
             },
         ]
 

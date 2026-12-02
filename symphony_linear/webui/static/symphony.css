@@ -1886,11 +1886,32 @@ dialog.confirm:not([open]) { display: none; }
 .voice-ring .ic { width: 32px; height: 32px; }
 
 .voice-small { display: flex; gap: var(--s2); }
-.voice-small .btn { flex: 1; }
+/* Only the text controls grow.  The state menu is a bordered icon button at
+   the left, square-ish rather than a share of the row, so its popover stays
+   anchored to the row's edge.  The buttons grow from their content width
+   rather than from an equal share, because at 320 px four equal shares would
+   clip "Skip ticket". */
+.voice-small > .btn { flex: 1 1 auto; padding: 0 var(--s2); }
+.voice-small > .state-menu-wrap { flex: none; }
+.voice-small .voice-state-trigger { width: 56px; padding: 0; }
+/* Above the row, as on the ticket page, but aligned to the row's left edge:
+   the button is at the left, and a right-aligned popover would run off a
+   phone screen. */
+.voice-small .state-menu { left: 0; right: auto; }
 
 .voice-hint {
   min-height: 2.8em; font-size: var(--t-sm); line-height: 1.4;
   color: var(--ink-3); text-align: center;
+}
+
+/* Four controls, one of them the icon, have to share 288 px at 320.  The
+   default gaps and padding overflow that by 12 px; a tighter gap and inset
+   buy back 24 px without shrinking the 15 px labels.  The icon narrows to the
+   tap width, which the approved mockup leaves free below 390 px. */
+@container sym (max-width: 389.98px) {
+  .voice-small { gap: var(--s1); }
+  .voice-small > .btn { padding: 0 6px; }
+  .voice-small .voice-state-trigger { width: var(--tap); }
 }
 
 /* The focused page is one column at every width: the dock is gone and there is

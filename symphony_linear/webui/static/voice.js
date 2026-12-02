@@ -42,6 +42,8 @@
   var clearButton = document.getElementById("voice-clear");
   var readButton = document.getElementById("voice-read");
   var skipButton = document.getElementById("voice-skip");
+  var stateButton = document.getElementById("voice-state-button");
+  var stateMenu = document.getElementById("voice-state-menu");
   var hint = document.getElementById("voice-hint");
 
   var QUEUE_URL = root.getAttribute("data-api-queue");
@@ -77,6 +79,12 @@
   /* Comment ids this page session must not offer again: skipped, or already
      heard or answered but whose seen marker may not have reached the store. */
   var skipped = Object.create(null);
+  /* Comment ids with a state change on the way to the daemon.  Kept apart
+     from ``skipped`` because a failed request must make the ticket eligible
+     again; an entry here still excludes the ticket across Off and On, since
+     the late success would otherwise land on a newer view of the same
+     ticket. */
+  var pendingState = Object.create(null);
   var current = null;
   var transcript = "";
   /* The Send idempotency token for the reply being reviewed.  A retry after a
@@ -88,6 +96,10 @@
      cancels the session instead of asking it to finish, which would record a
      moment and send it to Soniox. */
   var dictationRecording = false;
+  /* True while a state change is on its way to the daemon.  The controls are
+     disabled too, but the flag also stops a programmatic second request and
+     an item click that lands while the menu is closing. */
+  var stateBusy = false;
   var screenOn = null;
   var pollTimer = null;
   /* One queue request at a time.  A request that was in flight when the mode
@@ -434,15 +446,45 @@
   }
 
   function hideSmall() {
+    closeStateMenu(false);
     small.hidden = true;
   }
 
   /* Send is one transaction: while it is in flight none of the other review
      actions may start a newer step, or its answer could land on that step. */
   function setSmallDisabled(disabled) {
-    [clearButton, readButton, skipButton].forEach(function (button) {
+    [stateButton, clearButton, readButton, skipButton].forEach(function (button) {
       button.disabled = disabled;
     });
+  }
+
+  /* The state menu is the ticket page's disclosure at this page's size.  The
+     list is a popover, not a step of the mode, so it never changes data-state;
+     only the chosen item does. */
+  function closeStateMenu(focusButton) {
+    if (!stateMenu || stateMenu.hidden) {
+      return;
+    }
+    stateMenu.hidden = true;
+    stateButton.setAttribute("aria-expanded", "false");
+    if (focusButton) {
+      stateButton.focus();
+    }
+  }
+
+  function toggleStateMenu() {
+    if (stateBusy) {
+      return;
+    }
+    var open = stateMenu.hidden;
+    stateMenu.hidden = !open;
+    stateButton.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      var first = stateMenu.querySelector("button");
+      if (first) {
+        first.focus();
+      }
+    }
   }
 
   function updateQueueLine() {
@@ -498,6 +540,7 @@
   }
 
   function showReading() {
+    closeStateMenu(false);
     state = "reading";
     root.setAttribute("data-state", "reading");
     ticketBox.hidden = false;
@@ -515,6 +558,7 @@
   }
 
   function showListening() {
+    closeStateMenu(false);
     state = "listening";
     root.setAttribute("data-state", "listening");
     ticketBox.hidden = false;
@@ -531,6 +575,7 @@
   }
 
   function showReview() {
+    closeStateMenu(false);
     state = "review";
     root.setAttribute("data-state", "review");
     ticketBox.hidden = false;
@@ -558,7 +603,7 @@
 
   function firstEligible() {
     for (var index = 0; index < queue.length; index += 1) {
-      if (!skipped[queue[index].comment_id]) {
+      if (!skipped[queue[index].comment_id] && !pendingState[queue[index].comment_id]) {
         return queue[index];
       }
     }
@@ -1015,12 +1060,100 @@
     });
   }
 
+  /* Move the ticket without leaving voice mode.  The daemon's state endpoint
+     is the same one the ticket page posts to; this page only carries its URL
+     in the queue item.  A state change must never carry the transcript with
+     it: Send to QA on the ticket page deliberately does not post the composer
+     either, and a spoken answer is still unsent until Send.
+
+     Stopping first is not just tidiness.  The daemon may start the QA serve as
+     soon as the state lands, and a reply still playing or a microphone still
+     open would then run beside a process that replaced the checkout.  The
+     transcript is discarded, not kept for later: it was never sent, and the
+     ticket this reply belongs to is about to be behind us. */
+  function changeState(target) {
+    if (!enabled || !current || stateBusy) {
+      return;
+    }
+    if (state !== "reading" && state !== "listening" && state !== "review") {
+      return;
+    }
+    var item = current;
+    var from = state;
+    closeStateMenu(false);
+    stateBusy = true;
+    /* Exclude the ticket from every later queue answer while the request is
+       in flight.  Off and On must not offer it again: the move is still
+       coming, and its success has to do this ticket's bookkeeping even if the
+       page has moved on to another view by then. */
+    pendingState[item.comment_id] = true;
+    /* Invalidates the clip, the dictation callbacks and any earlier request. */
+    var run = ++generation;
+    speech.stop();
+    Sym.stopTone();
+    if (dictation) {
+      var handle = dictation;
+      dictation = null;
+      dictationRecording = false;
+      handle.cancel();
+    }
+    if (from === "listening") {
+      transcript = "";
+      transcriptBox.textContent = "";
+    }
+    action.disabled = true;
+    setSmallDisabled(true);
+    hint.textContent = target === "done" ? "Moving to Done…" : "Sending to QA…";
+    Sym.postJSON(item.state_url, { action: target }).then(
+      function () {
+        /* The ticket did move, so its reply is dealt with and must be marked
+           seen even if Off/On replaced the view meanwhile.  The generation
+           check below only decides whether this page may advance its own
+           step, never whether the original ticket gets its bookkeeping. */
+        delete pendingState[item.comment_id];
+        markSeen(item);
+        skipped[item.comment_id] = true;
+        if (run !== generation) {
+          return;
+        }
+        stateBusy = false;
+        nextItem(
+          target === "done"
+            ? "Moved " + item.identifier + " to Done."
+            : "Sent " + item.identifier + " to QA.",
+        );
+      },
+      function (error) {
+        /* The ticket did not move, so it is eligible again.  A newer view is
+           left untouched, exactly as in the success path. */
+        delete pendingState[item.comment_id];
+        if (run !== generation) {
+          return;
+        }
+        stateBusy = false;
+        /* The audio and dictation were stopped before the request, so Review
+           can still show the unsent transcript and Reading can offer Answer
+           now; the hint carries the server's own message (a 409 explains
+           itself). */
+        if (from === "review" && transcript) {
+          showReview();
+        } else {
+          transcript = "";
+          showReading();
+        }
+        hint.textContent =
+          (error && error.message) || "The ticket could not be moved.";
+      },
+    );
+  }
+
   /* ------------------------------------------------------------------ */
   /* Moving on and the mode switch                                       */
   /* ------------------------------------------------------------------ */
 
   function nextItem(message) {
     ++generation;
+    stateBusy = false;
     speech.stop();
     if (dictation) {
       var handle = dictation;
@@ -1082,6 +1215,7 @@
       return;
     }
     enabled = false;
+    stateBusy = false;
     ++generation;
     advancePollEpoch();
     pollPending = false;
@@ -1139,6 +1273,37 @@
   clearButton.addEventListener("click", clearReview);
   readButton.addEventListener("click", readBack);
   skipButton.addEventListener("click", skipCurrent);
+
+  stateMenu.addEventListener("click", function (event) {
+    var item = event.target.closest("[data-action]");
+    if (!item) {
+      return;
+    }
+    changeState(item.getAttribute("data-action"));
+  });
+
+  /* The menu opens on its button and closes on an outside tap or Escape, the
+     same two gestures the ticket page's menu answers. */
+  document.addEventListener("click", function (event) {
+    if (event.target.closest("#voice-state-button")) {
+      event.preventDefault();
+      toggleStateMenu();
+      return;
+    }
+    if (!event.target.closest("#voice-state-wrap")) {
+      closeStateMenu(false);
+    }
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") {
+      return;
+    }
+    if (stateMenu && !stateMenu.hidden) {
+      event.preventDefault();
+      closeStateMenu(true);
+    }
+  });
 
   /* A reload, or leaving the page, drops the microphone and the audio with the
      document, but the wake lock is a page-lifetime request; releasing it here

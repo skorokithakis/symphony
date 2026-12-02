@@ -35,6 +35,21 @@
     <small class="voice-action-sub" id="voice-action-sub">Tap to turn voice mode on</small>
   </button>
   <div class="voice-small" id="voice-small" hidden>
+    {# The same disclosure as the ticket page's state menu, drawn as one more
+       bordered control in the row.  The items are plain buttons rather than
+       form submits, because this page has no hidden state forms; voice.js
+       posts the action to the queue item's state_url.  The wrapper is the
+       row's only non-growing child, so the text buttons keep the rest of the
+       width. #}
+    <div class="state-menu-wrap" id="voice-state-wrap">
+      <button class="btn voice-state-trigger" type="button" id="voice-state-button" aria-haspopup="menu" aria-expanded="false" aria-controls="voice-state-menu" aria-label="Change state" title="Change state">
+        <svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h12M13 4l3 3-3 3M16 13H4M7 10l-3 3 3 3"></path></svg>
+      </button>
+      <div class="state-menu" id="voice-state-menu" role="menu" aria-labelledby="voice-state-button" hidden>
+        <button class="btn menu-item" type="button" role="menuitem" data-action="done">Done</button>
+        <button class="btn menu-item" type="button" role="menuitem" data-action="qa">Send to QA</button>
+      </div>
+    </div>
     <button class="btn" type="button" id="voice-clear" hidden>Clear</button>
     <button class="btn" type="button" id="voice-read" hidden>Read back</button>
     <button class="btn" type="button" id="voice-skip" hidden>Skip ticket</button>

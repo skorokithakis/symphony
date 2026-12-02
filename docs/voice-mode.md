@@ -65,6 +65,17 @@ Listening or Review does not make it unread again.
   **Skip ticket** moves on without answering. The reply was marked seen when
   its clip played, so this skip does not make it unread again.
 
+The **Change state** button at the left of the small row moves the ticket to
+**Done** or **Send to QA** without leaving the page. It offers the same two
+items, in the same order, as the ticket page's own menu, and it is there in
+Reading, Listening and Review. Choosing one stops the audio and any open
+dictation, and a state change never posts a comment. When the change succeeds,
+it discards the unsent transcript, marks the reply seen, and moves to the next
+ticket, exactly as **Skip ticket** does. If the daemon refuses the change (for
+example because the ticket moved meanwhile), its message appears in the hint,
+the ticket stays on screen, and an unsent transcript in Review is kept so it
+can still be sent.
+
 The reply summary is the one the ticket page's speaker button plays, so it is
 made and cached the same way: the first play costs one Anthropic call and one
 Soniox call, and the audio is kept in memory. See
