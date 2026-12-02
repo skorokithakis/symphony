@@ -16,7 +16,8 @@ does everywhere else in the web UI.
 
 Open Voice mode with the speaker-with-waves button beside **New ticket**: it
 is labelled **Voice mode** in the desktop rail and is icon-only on the phone's
-bottom row. The page takes over the screen and hides the phone dock. Tap the
+bottom row. On a keyboard, `g` then `v` opens it from any page with the
+dock. The page takes over the screen and hides the phone dock. Tap the
 large **Start** button to turn it on; the **Off** switch at the top right turns
 it off again.
 

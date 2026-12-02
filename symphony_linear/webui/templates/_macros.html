@@ -298,7 +298,7 @@
 {% macro dock(current, needs_input_count, speech_enabled=False) -%}
 <nav class="dock" aria-label="Main">
   <a class="btn btn--primary dock-new" href="/new"{% if current == "new" %} aria-current="page"{% endif %} data-shortcut="gn" data-shortcut-key="n" title="New ticket (g n)" aria-label="New ticket"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg><span class="dock-new-label">New ticket</span></a>
-  {% if speech_enabled %}<a class="btn dock-voice" href="/voice" aria-label="Voice mode" title="Voice mode"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8h3l4-3v10l-4-3H4zM14 7.5a4 4 0 010 5M16.5 5a7 7 0 010 10"></path></svg><span class="dock-voice-label">Voice mode</span></a>{% endif %}
+  {% if speech_enabled %}<a class="btn dock-voice" href="/voice" data-shortcut="gv" data-shortcut-key="v" aria-label="Voice mode" title="Voice mode (g v)"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8h3l4-3v10l-4-3H4zM14 7.5a4 4 0 010 5M16.5 5a7 7 0 010 10"></path></svg><span class="dock-voice-label">Voice mode</span></a>{% endif %}
   <div class="dock-links">
     <a class="dock-link" data-shortcut="gt" data-shortcut-key="t" title="Tickets (g t)" href="/"{% if current == "tickets" %} aria-current="page"{% endif %}>Tickets{{ needs_input_dot(needs_input_count) }}</a>
     <button class="dock-link dock-link--more" type="button" popovertarget="dock-more">More</button>
