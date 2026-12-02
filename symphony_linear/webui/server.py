@@ -73,6 +73,7 @@ from symphony_linear.webui.agent_api import (
     error_response,
     is_agent_api_path,
 )
+from symphony_linear.webui.build import BUILD_ID
 from symphony_linear.webui.http_types import (
     Request,
     Response,
@@ -713,6 +714,9 @@ class _WebUIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        # Every response, the agent namespace and error responses included, so
+        # a stale tab notices a restart on whichever request it makes next.
+        self.send_header("X-Symphony-Build", BUILD_ID)
         if self._cors_headers:
             self.send_header("Access-Control-Allow-Origin", "*")
         super().end_headers()

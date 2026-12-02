@@ -1031,8 +1031,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   colon is rejected; bearer for `/api/v1` — see the next bullet);
   same-origin enforcement on every non-GET/HEAD method; route
   resolution; the per-route body cap (1 MiB by default) and body read.
-  `end_headers` adds the CSP, `X-Content-Type-Options: nosniff` and
-  `X-Frame-Options: DENY` to every response, error responses included. The
+  `end_headers` adds the CSP, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY` and `X-Symphony-Build` to every response, error
+  responses included. The
   Origin check requires the Origin netloc to equal `Host` and rejects an
   absent Origin; an `http` Origin is rejected when `X-Forwarded-Proto` says
   `https`, which is why a proxy must forward the original Host. A new page is
@@ -1040,6 +1041,26 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   skips this. GET and HEAD are not same-origin checked and HEAD runs the GET
   view, so a GET view must never write the store, `state.json` or the seen
   marker: saves, state actions and the seen marker are POSTs.
+- **A page reloads itself when a new daemon process is behind it.**
+  `webui/build.py` makes one random `BUILD_ID` per process; `end_headers`
+  sends it as `X-Symphony-Build` and `templates/base.html` renders it as
+  `<meta name="symphony-build">`, and the two must stay equal (the test
+  `test_page_build_id_matches_the_response_header`; a mismatch would reload
+  every tab on every request).  `app.js` reads the meta once and its
+  `fetchJSON` compares the header on every response; a missing header or meta
+  does nothing, and a mismatch only asks the page's registered
+  `Sym.setCanReload` check, again on every later JSON response.  A page without
+  a registration never auto-reloads: the editor, settings and voice pages
+  deliberately do not register, and a page that does not poll (the search page
+  included) simply gets the new version on its next load.  `home.js` (home and
+  archive) always allows it.
+  `ticket.js` allows it only when the reply has no unsaved text, no draft save,
+  Send, Retry or state action is in flight, no upload, dictation or speech is
+  active, no text field has focus and no failed upload waits to be retried;
+  `speech.js` exposes `Sym.speech.isActive()` for the speech flag, and it is
+  true while the audio is still being prepared as well as while it plays.  The
+  id is per process on purpose: Python-only changes alter the API too, so one
+  reload per tab after a settings save is accepted.
 - **`/api/v1` is the one bearer-authenticated namespace.** It is the JSON API
   for the user's personal agent, which runs outside the sandbox and cannot use
   the browser's Basic credentials (`webui/agent_api.py`, guide text in

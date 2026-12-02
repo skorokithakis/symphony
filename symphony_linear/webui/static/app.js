@@ -356,6 +356,51 @@
    * upload on a phone may legitimately take longer. */
   var JSON_DEADLINE_MS = 20000;
 
+  /* ---------- daemon restarts ---------- */
+
+  /* The daemon makes a random id once per process, sends it as
+   * X-Symphony-Build on every response and renders the same id into
+   * <meta name="symphony-build">.  A tab that outlives the process that served
+   * it is running old JavaScript against new pages, fragments and JSON, so it
+   * reloads on the first response that carries a different id.  A page opts in
+   * by registering a check that says whether it may reload right now; without
+   * one it never reloads on its own (the editor's unsaved text and the settings
+   * form must not disappear under the cursor).  A missing header or meta means
+   * a proxy or an old daemon, and doing nothing is what keeps that from
+   * becoming a reload loop. */
+  var buildMeta = document.querySelector('meta[name="symphony-build"]');
+  var buildId = buildMeta ? buildMeta.getAttribute("content") : "";
+  var buildStale = false;
+  var reloading = false;
+  var reloadCheck = null;
+
+  function maybeReload() {
+    if (!buildStale || reloading || typeof reloadCheck !== "function") {
+      return;
+    }
+    if (reloadCheck()) {
+      reloading = true;
+      window.location.reload();
+    }
+  }
+
+  function noteBuild(response) {
+    var header = response.headers.get("X-Symphony-Build");
+    if (!buildId || !header || header === buildId || reloading) {
+      return;
+    }
+    buildStale = true;
+    maybeReload();
+  }
+
+  /* Register the page's "it is safe to reload now" check.  It is asked on the
+   * response that noticed the restart and again on every later JSON response,
+   * so a page that was busy reloads on its first poll after it settles. */
+  Sym.setCanReload = function (check) {
+    reloadCheck = check;
+    maybeReload();
+  };
+
   function fetchJSON(url, options) {
     var controller = new AbortController();
     options.signal = controller.signal;
@@ -363,6 +408,12 @@
       controller.abort();
     }, JSON_DEADLINE_MS);
     return fetch(url, options)
+      .then(function (response) {
+        // Compare before the caller parses or describes the body: the restart
+        // is worth acting on even when the response is an error.
+        noteBuild(response);
+        return response;
+      })
       .catch(function (error) {
         if (error && error.name === "AbortError") {
           throw new Error("The request timed out.");

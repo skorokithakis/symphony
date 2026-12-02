@@ -13,6 +13,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from symphony_linear import __version__
 from symphony_linear.local_tracker import ICON_PATH
+from symphony_linear.webui.build import BUILD_ID
 
 _TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -72,6 +73,9 @@ def _make_environment(template_dir: Path) -> Environment:
     environment.globals["static_url"] = static_url
     environment.globals["icon_url"] = icon_url
     environment.globals["symphony_version"] = __version__
+    # The same id the server sends as X-Symphony-Build; the two must stay
+    # equal, or a tab would reload on every request (see build.py).
+    environment.globals["symphony_build"] = BUILD_ID
     for name in environment.list_templates():
         environment.get_template(name)
     return environment

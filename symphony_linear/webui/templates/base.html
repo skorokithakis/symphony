@@ -2,6 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+{# The build id of the daemon that rendered this page.  app.js compares it with
+   the X-Symphony-Build header on every JSON response and reloads a stale tab;
+   the two must be equal (see webui/build.py). #}
+<meta name="symphony-build" content="{{ symphony_build }}">
 {# viewport-fit=cover lets the page draw behind the Android gesture bar in a
    normal Chrome tab.  The dock pads itself with env(safe-area-inset-bottom),
    which is 0 without it.  An installed app (WebAPK) does not get this: Chrome

@@ -423,6 +423,12 @@
        * or removed: otherwise the request and the server state could disagree
        * about which files belong to the reply. */
       setLocked: setLocked,
+      /* A failed upload that can be retried exists only in its chip: the file
+       * was never registered on the server, so a page reload loses it.  The
+       * ticket page's reload guard checks this. */
+      hasRetryableFailure: function () {
+        return list.querySelector("[data-file-retry]") !== null;
+      },
     };
   }
 

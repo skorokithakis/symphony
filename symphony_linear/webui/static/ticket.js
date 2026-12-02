@@ -107,6 +107,10 @@
   var draftInFlight = null;
   var draftRunning = false;
   var draftQueued = false;
+  /* State actions do not use ``sending`` (which also suppresses the draft
+   * autosave), but a reload must still not cut one off; see the reload check
+   * at the end of the file. */
+  var stateActionsInFlight = 0;
 
   /* ---------- scroll ---------- */
 
@@ -622,6 +626,34 @@
      * disabled for the turn and re-enables it when the poll swaps in a Needs
      * Input or QA action bar. */
     stateSendDisabled = button ? button.disabled : true;
+  }
+
+  /* speech.js loads only when the daemon can read replies aloud, so the guard
+   * has to cope with its absence.  Its active state covers the preparation as
+   * well as audible playback: reloading mid-preparation would drop the
+   * listener's click. */
+  function speechActive() {
+    return Boolean(
+      Sym.speech &&
+        typeof Sym.speech.isActive === "function" &&
+        Sym.speech.isActive()
+    );
+  }
+
+  /* A text field with focus can hold an IME or Android keyboard composition
+   * the element's value does not include yet, so the draft autosave may have
+   * stored a partial word.  Checking the focused element's type is simpler
+   * than tracking composition events, and it also keeps a reload from pulling
+   * the caret out of whatever the human is editing. */
+  function textFieldFocused() {
+    var element = document.activeElement;
+    if (!element || !main.contains(element)) {
+      return false;
+    }
+    if (element.matches("textarea, input")) {
+      return true;
+    }
+    return Boolean(element.closest("[contenteditable]"));
   }
 
   function applyBusyState() {
@@ -1337,6 +1369,7 @@
     closeStateMenu(false);
     var actionField = form.querySelector('input[name="action"]');
     var action = actionField ? actionField.value : "";
+    stateActionsInFlight += 1;
     Sym.postJSON(url, { action: action })
       .then(function () {
         Sym.clearError();
@@ -1344,6 +1377,9 @@
       })
       .catch(function (error) {
         Sym.showError(error.message);
+      })
+      .finally(function () {
+        stateActionsInFlight -= 1;
       });
   });
 
@@ -1424,6 +1460,29 @@
    * when one starts and when it ends, and re-deriving the gate from the live
    * buttons is what keeps a poll's fresh render blocked mid-recording. */
   Sym.dictation.onChange = applyBusyState;
+
+  /* A stale tab (a daemon restart happened under it) may reload only when
+   * nothing the human typed or started would be lost: the reply has no
+   * unsaved text, no save, Send, Retry or state action is in flight, no file
+   * is uploading, nothing is being recorded or read aloud, no text field has
+   * focus, and no failed upload waits to be retried (that file exists only in
+   * its chip).  app.js asks again on every later response and on every poll,
+   * so this becomes true on the first poll after the last of them settles. */
+  Sym.setCanReload(function () {
+    return (
+      !draftDirty &&
+      !draftInFlight &&
+      !draftRunning &&
+      !draftQueued &&
+      !sending &&
+      stateActionsInFlight === 0 &&
+      !uploadBusy &&
+      !Sym.dictation.active &&
+      !speechActive() &&
+      !textFieldFocused() &&
+      !(uploader && uploader.hasRetryableFailure())
+    );
+  });
 
   if (jump) {
     jump.addEventListener("click", scrollToBottom);

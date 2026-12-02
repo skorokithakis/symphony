@@ -738,6 +738,16 @@ class TestTemplates:
             text,
         )
 
+    def test_page_build_id_matches_the_response_header(self, tmp_path: Path) -> None:
+        # app.js reloads a stale tab when the two differ, so a mismatch here
+        # would reload every open page on every request.
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            _status, headers, body = _request(port, "GET", "/")
+
+        meta = re.search(rb'<meta name="symphony-build" content="([^"]+)">', body)
+        assert meta is not None
+        assert headers["X-Symphony-Build"] == meta.group(1).decode()
+
     def test_static_urls_are_versioned_by_the_file_mtime(self, tmp_path: Path) -> None:
         static_dir = Path(templates.__file__).resolve().parent / "static"
 

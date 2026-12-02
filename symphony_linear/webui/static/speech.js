@@ -70,6 +70,15 @@
        "playing"   audible. */
   var stage = "idle";
 
+  /* Whether a listener would lose something if the ticket page reloaded: a
+   * click waiting for the audio, or audio still coming out.  The page's reload
+   * guard (ticket.js) asks this; a failed or stopped attempt is idle again. */
+  window.Sym.speech = {
+    isActive: function () {
+      return stage !== "idle";
+    },
+  };
+
   function setLabel(button, label) {
     button.setAttribute("aria-label", label);
     button.title = label;

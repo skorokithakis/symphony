@@ -12,6 +12,12 @@
     return;
   }
 
+  /* The list holds nothing the human typed or started, so a restart may reload
+   * it at once.  The poll on the new process's response is what notices. */
+  Sym.setCanReload(function () {
+    return true;
+  });
+
   var api = body.getAttribute("data-api");
   var version = body.getAttribute("data-version") || "";
   var baseTitle = document.title.replace(/^\(\d+\)\s*/, "");
