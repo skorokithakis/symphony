@@ -29,6 +29,20 @@
      leave the microphone captured. */
   var CONNECT_TIMEOUT_MS = 10000;
   var FINISH_TIMEOUT_MS = 10000;
+  /* The reply box stops recording by itself after a pause in speech: ten
+     seconds before the first recognised word, because the service takes a
+     moment to answer once audio starts flowing, and three after the last one.
+     It is opt-in through a data attribute on the button, because the editor's
+     box is a deliberate dictation session that should keep recording until the
+     human presses Stop.  The pause is measured from Soniox's tokens rather
+     than the audio.  Silero VAD in the browser was rejected: it needs about
+     12 MB of vendored onnxruntime WebAssembly and a model, 'wasm-unsafe-eval'
+     in the CSP and a second audio pipeline, and it would not remove the
+     dependency on the network, because Soniox does the transcription.
+     Soniox's own endpoint detection was rejected because it is tuned for
+     voice-agent turns and can end the recording after one sentence. */
+  var AUTOSTOP_BEFORE_TOKEN_MS = 10000;
+  var AUTOSTOP_AFTER_TOKEN_MS = 3000;
   /* Two submit controls a recording leaves enabled: the ticket page's Send and
      the editor's Start.  Pressing either stops the recording and acts once
      Soniox has delivered the final text.  Every other submit control (Stop,
@@ -135,6 +149,32 @@
       }
     }
 
+    /* Kept out of clearTimers() because onOpen() calls that while the recording
+       continues: the silence deadline must survive the handshake. */
+    function clearAutostop(session) {
+      if (session.autostopTimer !== null) {
+        window.clearTimeout(session.autostopTimer);
+        session.autostopTimer = null;
+      }
+    }
+
+    /* Restarts the silence deadline from the last speech Soniox reported.  A
+       token, provisional or final, means the human is still talking. */
+    function armAutostop(session) {
+      if (!session.autostop) {
+        return;
+      }
+      clearAutostop(session);
+      session.autostopTimer = window.setTimeout(function () {
+        session.autostopTimer = null;
+        /* A Send or a finished stream may have ended the session meanwhile;
+           stop() itself also refuses to stop twice. */
+        if (active === session) {
+          stop();
+        }
+      }, session.heardToken ? AUTOSTOP_AFTER_TOKEN_MS : AUTOSTOP_BEFORE_TOKEN_MS);
+    }
+
     function restoreForm(session) {
       target.readOnly = session.wasReadOnly;
       if (session.form) {
@@ -153,6 +193,7 @@
       }
       active = null;
       clearTimers(session);
+      clearAutostop(session);
       if (session.recorder && session.recorder.state !== "inactive") {
         try {
           session.recorder.stop();
@@ -261,6 +302,10 @@
         });
         session.preview = nonFinal;
         render(session);
+        if (payload.tokens.length > 0) {
+          session.heardToken = true;
+          armAutostop(session);
+        }
       }
       if (payload.finished === true) {
         session.finished = true;
@@ -381,6 +426,9 @@
         wasReadOnly: target.readOnly,
         connectTimer: null,
         finishTimer: null,
+        autostop: button.hasAttribute("data-dictation-autostop"),
+        autostopTimer: null,
+        heardToken: false,
         submitGuard: function (event) {
           /* Send and Start are the submissions a recording lets through: both
              pages stop the recording and act on the final text.  Everything
@@ -467,6 +515,10 @@
             fail(session, "Could not start recording.");
             return;
           }
+          /* The silence deadline starts with the recording, not with the
+             microphone request: a permission prompt can stay open for as long
+             as the human takes, and it must not count as silence. */
+          armAutostop(session);
           /* The connect deadline starts with the recording, not with the
              socket: it has to cover the key request as well as the handshake,
              because a key request that never answers would otherwise keep the

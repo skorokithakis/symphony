@@ -491,6 +491,12 @@ idle state. Tapping the text box or typing in it while recording also stops it
 the same way. The box becomes editable once Soniox has
 returned the final words, usually a second or two later.
 
+The reply box also stops recording by itself when the speech pauses: ten
+seconds after recording starts if nothing has been recognised yet, and three
+seconds after each burst of recognised words. The final words stay in the box
+and nothing is sent. The editor's ticket-text box keeps recording until you
+click the button.
+
 The long-lived key stays on the daemon. Each recording first asks
 `POST /api/soniox-key` for a single-use temporary key that has 60 seconds in
 which to open the connection; the answer also names the WebSocket URL. The
