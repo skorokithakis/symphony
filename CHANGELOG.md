@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.12.2](https://github.com/skorokithakis/symphony/compare/v0.12.1...v0.12.2) (2026-12-02)
+
+
+### Features
+
+* Add Claude Code as a coding agent ([faba6d9](https://github.com/skorokithakis/symphony/commit/faba6d92c3e8834e7f80ef473e7003cbaac043d7))
+* Add ticket search to the web UI ([145b89b](https://github.com/skorokithakis/symphony/commit/145b89b4b330fb876dc04fba974b5eeaa2e18bbf))
+* Link bare http, https and mailto URLs in web UI Markdown ([8aff823](https://github.com/skorokithakis/symphony/commit/8aff823a5027c6a6e910d4d2f66627fc8882c5f2))
+
+
+### Bug Fixes
+
+* Keep the space before a code span when removing the recommended marker ([f905029](https://github.com/skorokithakis/symphony/commit/f9050295af4abb6a55319a84b300178ad90b404e))
+* Render a question with mixed plain and checkbox options as a choose-many card ([d01cb62](https://github.com/skorokithakis/symphony/commit/d01cb62d187df5b80960545905f9580f490ab7ce))
+* Skip the ssh_config.d mask when the directory is missing ([9615542](https://github.com/skorokithakis/symphony/commit/96155426ddcfc5262e57438c0fe51e4199093b25)), closes [#24](https://github.com/skorokithakis/symphony/issues/24)
+* Use the dark page colour for the installed app's gesture bar ([30ee9f9](https://github.com/skorokithakis/symphony/commit/30ee9f93d6b8294b0b93131c84264576a4dd3d9e))
+
+
+### Documentation
+
+* Record the ticket search design decisions ([a3f34c7](https://github.com/skorokithakis/symphony/commit/a3f34c7a06d8d3219633d08a7d3a708d06415f08))
+* State that the sandbox defends against mistakes, not hostile code ([84a0324](https://github.com/skorokithakis/symphony/commit/84a0324698fb609ef41083a6a22c56efd3dea198))
+
 ## [0.12.1](https://github.com/skorokithakis/symphony/compare/v0.12.0...v0.12.1) (2026-11-30)
 
 
