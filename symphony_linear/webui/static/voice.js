@@ -96,6 +96,8 @@
   var pollInFlight = false;
   var pollPending = false;
   var pollEpoch = 0;
+  /* True from turning the mode on until the first queue answer. */
+  var searching = false;
   var pollController = null;
 
   /* ------------------------------------------------------------------ */
@@ -489,7 +491,9 @@
     hideSmall();
     setSmallDisabled(false);
     setAction("Waiting", "The next reply plays by itself", true);
-    hint.textContent = message || "Nothing waiting. The next reply plays by itself.";
+    hint.textContent =
+      message ||
+      "No unread replies in Needs Input. Replies you have already opened are not read again.";
     updateQueueLine();
   }
 
@@ -640,8 +644,14 @@
               var next = firstEligible();
               if (next) {
                 startReading(next);
+              } else if (searching) {
+                /* "Looking for a ticket" is true only until the first answer
+                   arrives.  Leaving it on screen made an empty queue look like
+                   a page that never finished loading. */
+                showWaiting();
               }
             }
+            searching = false;
             updateQueueLine();
           }
           finishPoll();
@@ -1052,6 +1062,7 @@
     pollPending = false;
     updateToggle();
     Sym.clearError();
+    searching = true;
     showWaiting("Looking for a ticket…");
     schedulePoll(0);
   }
