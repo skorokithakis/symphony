@@ -61,7 +61,10 @@ _PROMPT = (
     "detail that does not help the listener decide.\n"
     "\n"
     "Write for the ear: plain spoken English, full sentences, no Markdown, no "
-    "lists, no headings, no symbols. Do not read out code, commands, file "
+    "lists, no headings, no symbols. Speak as the agent, in the first person, "
+    'exactly as the reply does: say "I did", "I recommend", "I need your '
+    'approval", and address the listener as "you". Never call the speaker '
+    '"the agent" or refer to it in the third person. Do not read out code, commands, file '
     "paths, URLs or identifiers. Say what they are for instead, unless a name "
     "is necessary to answer a question. Always write in English. Reply with "
     "the script only.\n"
