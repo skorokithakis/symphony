@@ -158,8 +158,8 @@
       }
     }
 
-    /* Restarts the silence deadline from the last speech Soniox reported.  A
-       token, provisional or final, means the human is still talking. */
+    /* Restarts the silence deadline from the last change in the recognised
+       text, which is when the human last said something new. */
     function armAutostop(session) {
       if (!session.autostop) {
         return;
@@ -289,6 +289,7 @@
         return;
       }
       if (Array.isArray(payload.tokens)) {
+        var heardBefore = session.committed + session.preview;
         var nonFinal = "";
         payload.tokens.forEach(function (token) {
           if (!token || typeof token.text !== "string") {
@@ -302,7 +303,12 @@
         });
         session.preview = nonFinal;
         render(session);
-        if (payload.tokens.length > 0) {
+        /* Soniox re-sends the provisional tokens in every response until it
+           confirms them, and confirming moves the same text from preview to
+           committed, so neither "a token arrived" nor "a final token arrived"
+           means new speech: both kept the deadline moving through a pause.
+           Only a change in the recognised text does. */
+        if (session.committed + session.preview !== heardBefore) {
           session.heardToken = true;
           armAutostop(session);
         }
