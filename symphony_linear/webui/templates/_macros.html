@@ -43,7 +43,7 @@
 {%- endmacro %}
 
 {% macro ticket_row(row) -%}<li>
-  <a class="row{% if row.failed %} row--failed{% endif %}{% if row.working %} row--working{% endif %}{% if row.unread and not row.failed and not row.working %} row--unread{% endif %}" href="/tickets/{{ row.id }}">
+  <a class="row{% if row.state_class %} row--search{% endif %}{% if row.failed %} row--failed{% endif %}{% if row.working %} row--working{% endif %}{% if row.unread and not row.failed and not row.working %} row--unread{% endif %}" href="/tickets/{{ row.id }}">
     <span class="row-mark">
       {%- if row.failed -%}
       <svg class="ic mark mark--failed" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"></path></svg>
@@ -53,8 +53,9 @@
       <span class="mark mark--unread"></span><span class="sr">Unread.</span>
       {%- endif -%}
     </span>
-    <span class="row-title">{{ row.title }}{% if row.summary %}<span class="row-summary">{{ row.summary }}</span>{% endif %}</span>
+    <span class="row-title">{{ row.title }}{% if row.summary %}<span class="row-summary">{{ row.summary }}</span>{% endif %}{% if row.match_label %}<span class="row-match">{{ row.match_label }}{% if row.match_segments %}: “{% for segment in row.match_segments %}{% if segment.is_match %}<mark>{{ segment.text }}</mark>{% else %}{{ segment.text }}{% endif %}{% endfor %}”{% endif %}</span>{% endif %}</span>
     <span class="row-sub">
+      {%- if row.state_class %}<span class="state {{ row.state_class }}">{{ row.state_label }}</span>{% endif -%}
       <span class="row-id">{{ row.id }}</span>
       <span class="row-repo"{% if row.repo_url %} title="{{ row.repo_url }}"{% endif %}>{{ row.repo }}</span>
       {%- if row.failed %}<span class="row-flag row-flag--failed">Last turn failed</span>{% endif -%}
@@ -234,11 +235,15 @@
 </span>
 {%- endmacro %}
 
-{# The Web Push opt-in bell.  It is rendered only when the daemon has a push
-   store, and push.js reveals it only for a browser that can subscribe and has
-   not subscribed yet.  The VAPID public key rides in a data attribute because
-   the script has to hand it to pushManager.subscribe, and the CSP forbids
-   inline script. #}
+{# The phone search control: a magnifying glass in the header, to the left of
+   the settings gear.  The stylesheet hides it from 800 px up, where the dock
+   carries a Search link instead.  ``current`` marks the search page so the
+   stylesheet can hide the link to the page being read, the way the dock hides
+   its own link. #}
+{% macro search_icon(current="") -%}
+<a class="icon-btn search-icon" href="/search" aria-label="Search" title="Search"{% if current == "search" %} aria-current="page"{% endif %}><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5"></circle><path d="M12.8 12.8L17 17"></path></svg></a>
+{%- endmacro %}
+
 {# The phone settings control: a gear in the header, beside the push bell.  The
    stylesheet hides it from 800 px up, where the dock carries a Settings link
    instead.  ``current`` marks the settings page so the stylesheet can hide the
@@ -247,6 +252,11 @@
 <a class="icon-btn settings-gear" href="/settings" aria-label="Settings" title="Settings"{% if current == "settings" %} aria-current="page"{% endif %}><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.08 7.9L16.89 8.78L16.89 11.22L15.08 12.1L15.73 14.02L14.02 15.73L12.1 15.08L11.22 16.89L8.78 16.89L7.9 15.08L5.98 15.73L4.27 14.02L4.92 12.1L3.11 11.22L3.11 8.78L4.92 7.9L4.27 5.98L5.98 4.27L7.9 4.92L8.78 3.11L11.22 3.11L12.1 4.92L14.02 4.27L15.73 5.98Z"></path><circle cx="10" cy="10" r="2.5"></circle></svg></a>
 {%- endmacro %}
 
+{# The Web Push opt-in bell.  It is rendered only when the daemon has a push
+   store, and push.js reveals it only for a browser that can subscribe and has
+   not subscribed yet.  The VAPID public key rides in a data attribute because
+   the script has to hand it to pushManager.subscribe, and the CSP forbids
+   inline script. #}
 {% macro push_bell(public_key) -%}
 {% if public_key %}
 <button class="icon-btn push-bell" type="button" id="push-bell" data-push-public-key="{{ public_key }}" aria-label="Enable notifications" title="Enable notifications" hidden>
@@ -268,15 +278,27 @@
 
 {# The bottom dock, on every page.  ``current`` names the one link marked
    aria-current: the page's own link, except on the editor (``new``), whose
-   New ticket button is the current one. #}
+   New ticket button is the current one.
+
+   The phone layout is the thumb zone, so only Tickets, More and New ticket
+   sit on its row; Archive and the links after it fold into a native HTML
+   popover.  Its open, light-dismiss-and-Escape behaviour is the browser's, so
+   no script implements a menu.  From 800 px up the More button goes and the
+   popover container becomes part of the rail's link column (``display:
+   contents``), which is why the DOM order here is already the rail's order:
+   Tickets, Archive, Search, Projects, Settings. #}
 {% macro dock(current, needs_input_count) -%}
 <nav class="dock" aria-label="Main">
   <a class="btn btn--primary" href="/new"{% if current == "new" %} aria-current="page"{% endif %} data-shortcut="gn" data-shortcut-key="n" title="New ticket (g n)"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg>New ticket</a>
   <div class="dock-links">
     <a class="dock-link" data-shortcut="gt" data-shortcut-key="t" title="Tickets (g t)" href="/"{% if current == "tickets" %} aria-current="page"{% endif %}>Tickets{{ needs_input_dot(needs_input_count) }}</a>
-    <a class="dock-link" data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)" href="/archive"{% if current == "archive" %} aria-current="page"{% endif %}>Archive</a>
-    <a class="dock-link" data-shortcut="gp" data-shortcut-key="p" title="Projects (g p)" href="/projects"{% if current == "repos" %} aria-current="page"{% endif %}>Projects</a>
-    <a class="dock-link dock-link--settings" data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)" href="/settings"{% if current == "settings" %} aria-current="page"{% endif %}>Settings</a>
+    <button class="dock-link dock-link--more" type="button" popovertarget="dock-more">More</button>
+    <div class="dock-more" id="dock-more" popover>
+      <a class="dock-link" data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)" href="/archive"{% if current == "archive" %} aria-current="page"{% endif %}>Archive</a>
+      <a class="dock-link dock-link--search" data-shortcut="gf" data-shortcut-key="f" title="Search (g f)" href="/search"{% if current == "search" %} aria-current="page"{% endif %}>Search</a>
+      <a class="dock-link" data-shortcut="gp" data-shortcut-key="p" title="Projects (g p)" href="/projects"{% if current == "repos" %} aria-current="page"{% endif %}>Projects</a>
+      <a class="dock-link dock-link--settings" data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)" href="/settings"{% if current == "settings" %} aria-current="page"{% endif %}>Settings</a>
+    </div>
   </div>
   {{ site_footer("dock") }}
 </nav>
@@ -336,4 +358,35 @@
   <p class="group-empty">No done tickets.</p>
   {% endif %}
 </section>
+{%- endmacro %}
+
+{# The search page.  The form is a plain GET, and the page renders no
+   Results group until there is a query: "no results" and "nothing searched
+   yet" are different states, and only the second hides the group. #}
+{% macro search_body(page) -%}
+<div>
+  <h1 class="page-t">Search</h1>
+  <p class="page-sub">Titles, descriptions and comments, in every state.</p>
+</div>
+<form class="search-form" role="search" method="get" action="/search">
+  {# Autofocus only the form-only page: with results on it, the box would hold
+     the keyboard and "j"/"k" and the "g" sequences would type into it. #}
+  <input class="input" type="search" name="q" value="{{ page.query }}"{% if not page.searched %} autofocus{% endif %} placeholder="Search tickets" aria-label="Search tickets">
+  <button class="btn btn--primary" type="submit">Search</button>
+</form>
+{% if page.searched %}
+<section class="group">
+  <h2 class="group-h">
+    <span class="group-t">Results</span>
+    <span class="group-n">{{ page.count }}</span>
+  </h2>
+  {% if page.rows %}
+  <ul class="rows">
+    {% for row in page.rows %}{{ ticket_row(row) }}{% endfor %}
+  </ul>
+  {% else %}
+  <p class="group-empty">No tickets match “{{ page.query }}”.</p>
+  {% endif %}
+</section>
+{% endif %}
 {%- endmacro %}

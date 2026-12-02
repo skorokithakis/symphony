@@ -95,6 +95,22 @@ symphony.example.com {
 }
 ```
 
+## Moving around
+
+The web UI has two layouts. On a wide screen the left rail carries Tickets,
+Archive, Search, Projects and Settings, with the New ticket button above them.
+On a phone the bottom dock keeps three controls within thumb reach: Tickets,
+More and New ticket. **More** opens a small menu above the dock with Archive
+and Projects. The link to the page you are on is hidden on a phone and
+highlighted on the wide screen, and on a phone Search and Settings move into
+the page header instead, as a magnifying glass and a gear. The ticket page and
+the editor hide the phone dock and header, so search and settings are reached
+from a list page there.
+
+With a keyboard, `g` followed by `t`, `a`, `f`, `p` or `s` opens Tickets,
+Archive, Search, Projects or Settings from any page. Those keys work on a phone
+too, including while the More menu is closed, and `?` shows every shortcut.
+
 ## Tickets and states
 
 Tickets are in one of five fixed states:
@@ -154,6 +170,27 @@ nothing appears while a subagent works; pi, OMP and Claude Code show a tool
 when it starts.
 The steps are kept in memory for the length of the turn only, so a finished
 turn shows its reply and no steps.
+
+## Search
+
+The **Search** page (`/search`) finds tickets by what is in them. Every
+whitespace-separated word in the box must appear somewhere in the ticket's
+title, description, your comments or the agent's replies, case-insensitively;
+the words may be spread across fields, so `importer dry-run` finds a ticket
+whose title says "Add --dry-run" and whose description names the importer.
+There is no ranking, query syntax or paging: results are newest activity first,
+and Done tickets are included, so the state tag on each row tells you which
+state it is in.
+
+A result says where the match was: **Title**, or a **Description** or
+**Comment** excerpt around the first matching word, with every query word in
+that excerpt highlighted. Search does not look at the daemon's own notices (the
+workspace, cleanup, error and QA comments), and it ignores the
+`*Symphony · ...*` footer on agent replies, so searching for "symphony" does not
+return every ticket an agent has worked on.
+
+The agent API's ticket list takes the same words as its `q` parameter, with the
+same matching rule; see [Agent API](#agent-api).
 
 ## Reply composer
 
@@ -293,9 +330,8 @@ the sandbox's workspace masking keeps it out of the agent's reach.
 
 ## Settings
 
-On a wide screen every page's dock has a Settings link (shortcut `g s`) that
-opens `/settings`. On a phone the dock hides that link and a gear in the page
-header takes its place; the ticket page and editor hide their headers and
+The Settings link (shortcut `g s`) is in the rail on a wide screen and behind
+the header's gear on a phone. The ticket page and editor hide their headers and
 docks on a phone, so they reach settings by going back to a list first. The
 page edits `config.yaml` from the browser; it is the only page that changes the
 daemon's own configuration, and only the built-in backend has it.
@@ -624,8 +660,8 @@ project, so treat it like the Basic password.
 
 What an agent can do:
 
-- **Tickets:** list them (filtered by `state` and `updated_since`), read one
-  with its comments, create one as a Draft or started straight away, edit,
+- **Tickets:** list them (filtered by `state`, `updated_since` and `q`), read
+  one with its comments, create one as a Draft or started straight away, edit,
   start or delete a Draft, stop it, send it to QA, mark it Done, reopen it,
   and reply to the agent.
 - **Files:** upload one file per request to a Draft's description, delete a

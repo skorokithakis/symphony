@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 
 from symphony_linear import metrics
@@ -22,6 +22,7 @@ from symphony_linear.local_tracker import (
     LocalComment,
     LocalTicket,
     RepoEntry,
+    SearchSegment,
     display_title as _display_title,
     repo_short_name,
 )
@@ -39,6 +40,21 @@ _HOME_GROUPS: tuple[tuple[str, str, str], ...] = (
     (STATE_QA, "state--qa", "Nothing is in QA."),
     (STATE_DRAFT, "state--draft", "No drafts."),
 )
+
+#: The CSS class of each workflow state's tag.  Taken from the home groups so a
+#: search result's tag cannot disagree with the home page's heading, plus Done,
+#: which the archive page renders separately.
+_STATE_CLASSES: dict[str, str] = {
+    state: state_class for state, state_class, _ in _HOME_GROUPS
+}
+_STATE_CLASSES[STATE_DONE] = "state--done"
+
+#: The words a result's match line starts with, keyed by the store's field.
+_MATCH_LABELS: dict[str, str] = {
+    "title": "Title",
+    "description": "Description",
+    "comment": "Comment",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +109,14 @@ class Row:
     working: bool
     failed: bool
     unread: bool
+    #: The ticket's workflow state, shown as a tag on a search result; ``None``
+    #: on every other page, whose rows already sit under a state heading.
+    state_class: str | None = None
+    state_label: str | None = None
+    #: What a search result matched ("Title", "Description" or "Comment") and
+    #: the highlighted excerpt, empty for a title hit.  ``None`` outside search.
+    match_label: str | None = None
+    match_segments: tuple[SearchSegment, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -124,6 +148,19 @@ class ArchiveList:
     count: int
     needs_input_count: int
     version: str
+
+
+@dataclass(frozen=True)
+class SearchPage:
+    """The search form's state and its result rows."""
+
+    query: str
+    #: False for an empty or whitespace-only query, which renders the form
+    #: alone rather than an empty "Results" group.
+    searched: bool
+    rows: tuple[Row, ...]
+    count: int
+    needs_input_count: int
 
 
 # ---------------------------------------------------------------------------
@@ -318,6 +355,42 @@ def archive_list(request: Request) -> ArchiveList:
     )
 
 
+def search_page(request: Request) -> SearchPage:
+    """Build the search page's rows for the query in the URL.
+
+    The store owns the matching rule and the excerpt window; this only turns
+    each hit into a row and adds the ticket's state tag and where it matched.
+    An empty query renders the form alone rather than an empty result group.
+    """
+    values = request.query.get("q") or []
+    query = values[0] if values else ""
+    searched = bool(query.split())
+    hits = request.app.store.search(query) if searched else []
+    state_entries = _state_entries(request)
+    names = repo_names(request.app.store.list_repos())
+    rows = tuple(
+        replace(
+            _row(hit.ticket, state_entries.get(hit.ticket.id), names),
+            # A search row shows where the query matched, never the reply
+            # summary: the summary answers "what is this waiting on" and would
+            # bury the match line, and the match line is what the result is for.
+            summary=None,
+            state_class=_STATE_CLASSES.get(hit.ticket.state),
+            state_label=hit.ticket.state,
+            match_label=_MATCH_LABELS.get(hit.field),
+            match_segments=tuple(hit.excerpt),
+        )
+        for hit in hits
+    )
+    return SearchPage(
+        query=query,
+        searched=searched,
+        rows=rows,
+        count=len(rows),
+        needs_input_count=needs_input_count(request),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Views
 # ---------------------------------------------------------------------------
@@ -343,6 +416,25 @@ def archive(request: Request) -> Response:
     return Response.html(
         render(
             "archive.html",
+            app_class="app app--home",
+            page=page,
+            needs_input_count=page.needs_input_count,
+            push_public_key=request.app.push_public_key,
+        )
+    )
+
+
+def search(request: Request) -> Response:
+    """Render the search form and the tickets matching ``?q=``.
+
+    Read-only: the store's search only copies the tickets it returns, and the
+    query comes from the URL, so a GET never writes the store, state or the
+    seen marker.
+    """
+    page = search_page(request)
+    return Response.html(
+        render(
+            "search.html",
             app_class="app app--home",
             page=page,
             needs_input_count=page.needs_input_count,

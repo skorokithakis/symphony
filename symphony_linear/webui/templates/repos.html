@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import dock, push_bell, settings_gear, site_footer %}
+{% from "_macros.html" import dock, push_bell, search_icon, settings_gear, site_footer %}
 
 {% block title %}Projects · Symphony{% endblock %}
 
@@ -7,6 +7,7 @@
 <header class="bar">
   <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
   <div class="bar-actions">
+    {{ search_icon() }}
     {{ settings_gear() }}
     {{ push_bell(push_public_key) }}
   </div>

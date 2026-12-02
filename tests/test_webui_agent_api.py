@@ -272,6 +272,53 @@ class TestTicketsRead:
         assert payload["tickets"][0]["repo_url"] == "acme/widgets"
         assert payload["tickets"][0]["repo"] == "acme/widgets"
 
+    def test_list_q_restricts_to_matching_tickets(self, tmp_path: Path) -> None:
+        _write_ticket(
+            tmp_path,
+            "SYM-1",
+            state=STATE_NEEDS_INPUT,
+            title="Fix importer",
+            updated_at="2026-11-20T10:00:00+00:00",
+        )
+        _write_ticket(
+            tmp_path,
+            "SYM-2",
+            state=STATE_IN_PROGRESS,
+            title="A job",
+            description="Add a dry-run importer flag.",
+            updated_at="2026-11-20T12:00:00+00:00",
+        )
+        _write_ticket(
+            tmp_path,
+            "SYM-3",
+            state=STATE_NEEDS_INPUT,
+            title="Unrelated",
+            description="Something else.",
+            updated_at="2026-11-20T11:00:00+00:00",
+        )
+
+        with _server(tmp_path) as (port, _t, _s, _wake):
+            status, payload, _headers = _call(port, "GET", "/api/v1/tickets?q=importer")
+            _status, combined, _headers = _call(
+                port, "GET", "/api/v1/tickets?q=importer&state=Needs%20Input"
+            )
+            _status, blank, _headers = _call(port, "GET", "/api/v1/tickets?q=")
+
+        # Search restricts the list without changing its newest-first order.
+        assert status == 200
+        assert [ticket["id"] for ticket in payload["tickets"]] == ["SYM-2", "SYM-1"]
+        # No excerpt is exposed, only the usual summary, even for a search hit.
+        assert "excerpt" not in payload["tickets"][0]
+        assert "matches" not in payload["tickets"][0]
+        # q combines with the other filters instead of replacing them.
+        assert [ticket["id"] for ticket in combined["tickets"]] == ["SYM-1"]
+        # A blank q means no search filter, so every ticket is listed.
+        assert [ticket["id"] for ticket in blank["tickets"]] == [
+            "SYM-2",
+            "SYM-3",
+            "SYM-1",
+        ]
+
     def test_list_filters_strictly_by_updated_since(self, tmp_path: Path) -> None:
         update = "2026-11-20T10:00:00+00:00"
         _write_ticket(

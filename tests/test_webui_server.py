@@ -550,6 +550,99 @@ class TestArchivePage:
         assert 'class="group-n">3</span>' in text
 
 
+class TestSearchPage:
+    def test_results_keep_the_state_tag_and_the_match_line(
+        self, tmp_path: Path
+    ) -> None:
+        # The page mixes states, so each row carries the tag its home group
+        # would otherwise show, and a match line saying where the word was
+        # found.  The description is agent text and must arrive escaped: the
+        # excerpt is built from store segments, never marked safe.
+        _write_ticket(
+            tmp_path,
+            "SYM-1",
+            state=STATE_DONE,
+            title="Alpha release",
+            updated_at="2026-11-21T10:00:00+00:00",
+        )
+        _write_ticket(
+            tmp_path,
+            "SYM-2",
+            state=STATE_DRAFT,
+            title="Other",
+            description="the parser <script>alert(1)</script> before release",
+            updated_at="2026-11-20T10:00:00+00:00",
+        )
+
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            status, _headers, body = _request(port, "GET", "/search?q=release")
+
+        text = body.decode()
+        assert status == 200
+        assert '<span class="state state--done">Done</span>' in text
+        assert '<span class="state state--draft">Draft</span>' in text
+        assert '<span class="row-match">Title</span>' in text
+        assert "Description: “" in text
+        assert "<mark>release</mark>" in text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text
+        assert "<script>alert(1)</script>" not in text
+
+    def test_an_empty_query_renders_only_the_form(self, tmp_path: Path) -> None:
+        _write_ticket(tmp_path, "SYM-1", state=STATE_DRAFT, title="Anything")
+
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            _status, _headers, empty = _request(port, "GET", "/search")
+            _status, _headers, blank = _request(port, "GET", "/search?q=%20%20")
+
+        for body in (empty, blank):
+            text = body.decode()
+            assert 'role="search"' in text
+            assert "Results" not in text
+            assert "No tickets match" not in text
+            assert "SYM-1" not in text
+
+    def test_a_result_shows_the_match_not_the_reply_summary(
+        self, tmp_path: Path
+    ) -> None:
+        # The summary answers "what is this waiting on"; on a result row it would
+        # share the title area with the match line and bury the reason the
+        # ticket matched, so a search row leaves it out even in Needs Input.
+        tracker = LocalTracker(tmp_path)
+        store = tracker.store
+        ticket = store.create_started_draft(
+            title="Harden session storage",
+            description="Move the session keys out of the cookie jar.",
+            repo="git@github.com:acme/shop-api.git",
+        )
+        reply = tracker.post_comment(
+            ticket.id, "I added the login rate limiter.", "final"
+        )
+        assert store.set_comment_summary(
+            ticket.id, reply.id, "This summary must not reach a search row."
+        )
+        store.set_state(ticket.id, STATE_NEEDS_INPUT)
+
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            status, _headers, body = _request(port, "GET", "/search?q=login+rate")
+
+        text = body.decode()
+        assert status == 200
+        assert "This summary must not reach a search row." not in text
+        assert "Comment: “" in text
+
+    def test_only_the_form_autofocuses_the_search_box(self, tmp_path: Path) -> None:
+        # With results on the page, focus must stay out of the box, or the
+        # "j"/"k" list keys and the "g" sequences would type into it.
+        _write_ticket(tmp_path, "SYM-1", state=STATE_DRAFT, title="Release day")
+
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            _status, _headers, form = _request(port, "GET", "/search")
+            _status, _headers, results = _request(port, "GET", "/search?q=release")
+
+        assert "autofocus" in form.decode()
+        assert "autofocus" not in results.decode()
+
+
 class TestNextTicket:
     """GET /next is the "next Needs Input ticket" shortcut's redirect."""
 
@@ -727,8 +820,44 @@ class TestDock:
         text = body.decode()
         assert 'data-shortcut="gt" data-shortcut-key="t" title="Tickets (g t)"' in text
         assert 'data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)"' in text
+        assert 'data-shortcut="gf" data-shortcut-key="f" title="Search (g f)"' in text
         assert 'data-shortcut="gp" data-shortcut-key="p" title="Projects (g p)"' in text
         assert 'data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)"' in text
+
+    def test_the_phone_dock_folds_the_rail_links_into_a_popover(
+        self, tmp_path: Path
+    ) -> None:
+        # The phone row is Tickets, More and New ticket.  The popover is the
+        # rail's own link column from 800 px up, so its DOM order must already
+        # be the rail's, and the More button must not sit inside it.
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            _status, _headers, body = _request(port, "GET", "/")
+
+        text = body.decode()
+        more = text.index('<button class="dock-link dock-link--more"')
+        assert 'popovertarget="dock-more"' in text[more : more + 200]
+        popover = text.index('id="dock-more" popover')
+        assert more < popover
+        assert text.index('href="/archive"') > popover
+        positions = [
+            text.index('data-shortcut="gt"'),
+            text.index('data-shortcut="ga"'),
+            text.index('data-shortcut="gf"'),
+            text.index('data-shortcut="gp"'),
+            text.index('data-shortcut="gs"'),
+        ]
+        assert positions == sorted(positions)
+
+    def test_the_phone_header_puts_search_before_settings(self, tmp_path: Path) -> None:
+        # Both controls are always rendered: the stylesheet keeps the glass and
+        # the gear on the phone and swaps in the dock's Search and Settings
+        # links from 800 px up.  The header order is the phone's.
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            _status, _headers, body = _request(port, "GET", "/")
+
+        text = body.decode()
+        assert 'class="icon-btn search-icon" href="/search"' in text
+        assert text.index("search-icon") < text.index("settings-gear")
 
 
 # ---------------------------------------------------------------------------

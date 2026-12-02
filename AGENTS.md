@@ -778,6 +778,13 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `Send to QA` action is a pure transition and never posts the composer text: a
   fresh human comment would be seen as pending input, resume the agent, and
   pull the ticket out of QA before the serve starts.
+- **Search is an in-memory scan, not an index.** `LocalTicketStore.search`
+  walks the loaded tickets on every query: there is no index and no SQLite, on
+  purpose, because the JSON files under `<workspace>/tickets/` stay the only
+  source of truth. It skips the daemon's own notices (workspace, cleanup, error
+  and QA) and strips the bot footer from agent replies before matching.
+  `GET /search` is read-only, like every GET: the view builds rows and never
+  writes the store, `state.json` or the seen marker.
 - **Web Push for the built-in backend is always on, with no config.** When a
   ticket reaches Needs Input, `LocalTracker.transition_to` sends one encrypted
   push per stored subscription, behind the presence gate (see below). The store

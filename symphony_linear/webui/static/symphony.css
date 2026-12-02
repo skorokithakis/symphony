@@ -245,9 +245,52 @@ body.sym { min-height: 100dvh; }
 .dock-link[aria-current="page"] { display: none; }
 /* Settings takes two forms: a dock link from 800 px up, and a gear in the phone
    header, where the dock is the thumb zone and the header is what a phone
-   sees.  Both are always rendered; these two rules pick one. */
+   sees.  Both are always rendered; these two rules pick one.  The Search link
+   works the same way: the phone's header has the glass, the rail has the link
+   under Archive. */
 .dock-link--settings { display: none; }
+.dock-link--search { display: none; }
 .settings-gear[aria-current="page"] { display: none; }
+.search-icon[aria-current="page"] { display: none; }
+
+/* The phone dock folds Archive and the links after it into one "More"
+   popover, leaving Tickets and New ticket on the thumb row.  The menu is a
+   native popover, so opening, light dismissal and Escape need no script.
+   A top-layer popover is laid out against the viewport rather than against
+   the dock, so the menu is anchored to the dock with CSS anchor positioning.
+   The fixed inset before the @supports block is the fallback for a browser
+   that has popovers but no anchor positioning: the dock is its button's tap
+   height plus its two paddings. */
+.dock-link--more {
+  border: 0; background: transparent; cursor: pointer;
+  appearance: none; font-family: inherit;
+}
+.dock-more {
+  position: fixed;
+  inset: auto var(--s4) calc(var(--s3) * 2 + var(--tap) + env(safe-area-inset-bottom) + var(--s2)) var(--s4);
+  width: auto; height: auto;
+  max-height: 60dvh; overflow-y: auto;
+  margin: 0; padding: var(--s2);
+  border: 1px solid var(--rule-2); border-radius: var(--r3);
+  background: var(--surface); box-shadow: var(--shadow-2);
+}
+@supports (anchor-name: --dock) {
+  .dock { anchor-name: --dock; }
+  .dock-more {
+    position-anchor: --dock;
+    left: anchor(--dock left);
+    right: anchor(--dock right);
+    bottom: anchor(--dock top);
+    margin: 0 var(--s4) var(--s2);
+  }
+}
+/* The closed popover's display:none comes from the user-agent sheet, so a
+   plain display rule here would show the menu on the phone at all times. */
+.dock-more:popover-open { display: flex; flex-direction: column; gap: 2px; }
+/* A popover's backdrop dims the page behind it by default.  This menu is a
+   small extension of the dock, not a modal; the light-dismiss tap still lands
+   on the transparent backdrop. */
+.dock-more::backdrop { background: transparent; }
 /* The Needs Input count badge beside the Tickets links: in the dock, and on
    the ticket page's back link, which is the only Tickets link a phone can
    see there because the phone layout hides that page's dock.  It uses the
@@ -317,6 +360,14 @@ body.sym { min-height: 100dvh; }
   .dock-links { flex-direction: column; gap: 2px; }
   .dock-link { min-height: 36px; }
   .dock-link--settings { display: inline-flex; }
+  /* The rail has room for the whole column, so the phone's More button goes
+     and the popover container dissolves into the column itself.  Its DOM
+     order is the rail's order, and display: contents keeps the column's gap
+     between its links; the popover cannot be opened because its trigger is
+     gone. */
+  .dock-link--more { display: none; }
+  .dock-more { display: contents; }
+  .dock-link--search { display: inline-flex; }
   .dock-link[aria-current="page"] {
     display: inline-flex; background: var(--surface); color: var(--ink); font-weight: 600;
     box-shadow: var(--shadow-1);
@@ -430,17 +481,25 @@ body.sym { min-height: 100dvh; }
   transform: translateY(-2px) rotate(-45deg);
 }
 
-/* ---------- 6. Home and archive: ticket list ---------- */
+/* ---------- 6. Home, archive and search: ticket list ---------- */
 
 .home { gap: var(--s5); padding: var(--s2) var(--s4) var(--s6); }
 .page-t { font-size: var(--t-xl); font-weight: 700; letter-spacing: -0.01em; }
 .page-sub { font-size: var(--t-sm); color: var(--ink-2); }
+
+/* The search page's one-line form: the field grows and the button keeps its
+   width, so the pair fits a phone without the button wrapping under it. */
+.search-form { display: flex; align-items: center; gap: var(--s2); }
+.search-form .input { flex: 1 1 auto; min-width: 0; }
 
 .group { display: flex; flex-direction: column; gap: var(--s1); }
 .group-h { display: flex; align-items: center; gap: var(--s2); padding-bottom: var(--s1); }
 /* Hairline after the state pill and count, so each group reads as its own section. */
 .group-h::after { content: ""; flex: 1; height: 1px; margin-left: var(--s2); background: var(--rule); }
 .group-n { font: 400 var(--t-sm)/1 var(--font-mono); color: var(--ink-3); }
+/* A group heading that is a word rather than a state pill, as on the search
+   page, where the Results group holds tickets in many states. */
+.group-t { font-size: var(--t-sm); font-weight: 600; }
 .group-empty { padding: var(--s3) 0; font-size: var(--t-sm); color: var(--ink-2); }
 
 .rows { display: flex; flex-direction: column; gap: 2px; }
@@ -468,6 +527,21 @@ body.sym { min-height: 100dvh; }
   display: block; margin-top: 1px;
   text-wrap: pretty;
   font-size: var(--t-sm); font-weight: 400; color: var(--ink-2);
+}
+/* Where a search result matched.  It sits inside the title grid area, like the
+   summary, so the phone and desktop layouts place it the same way.  The accent
+   is a fill colour in this stylesheet, so a mark is filled rather than tinted
+   text.  The weight is reset because an unread row bolds its whole title area,
+   and the match line is not part of the title. */
+.row-match {
+  display: block; margin-top: 2px;
+  font-size: var(--t-sm); font-weight: 400; color: var(--ink-2);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.row-match mark {
+  padding: 0 2px; border-radius: 2px;
+  background: var(--accent); color: var(--on-accent);
 }
 .row-sub {
   grid-area: sub; min-width: 0;
@@ -515,6 +589,53 @@ body.sym { min-height: 100dvh; }
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .row-time { align-self: baseline; text-align: right; }
+}
+
+/* A search result carries its ticket's workflow state before its id, because
+   its group mixes states.  It gets one extra column; the home and archive rows
+   keep the shared grid unchanged.  Only the wide layout has room for that
+   column: the state tag and its gap cost about 130 px, and below 1100 px that
+   squeezes the title to a couple of words per line, so a narrow desktop keeps
+   the phone's two-line row and puts the state tag on the metadata line. */
+@container sym (min-width: 1100px) {
+  .row--search {
+    /* Fixed state and id columns, sized for the widest tags ("Needs Input"
+       and "In Progress" are 117 px) and the six-character SYM-n ids.  An
+       auto state column would size each row's tag separately, so a Draft row
+       and a Needs Input row would start their titles at different x. */
+    grid-template-columns: 16px 120px 60px minmax(0, 1fr) auto 120px 80px;
+    grid-template-areas: "mark state id title flag repo time";
+  }
+  /* The id, the state tag and the title share the row's first line, so the
+     tag aligns on the title's baseline instead of floating in the middle of a
+     row whose match line wraps to several lines.  justify-self keeps the pill
+     the width of its text inside the wider fixed column. */
+  .row--search .row-sub > .state {
+    grid-area: state; align-self: baseline; justify-self: start;
+  }
+}
+
+@container sym (min-width: 800px) and (max-width: 1099px) {
+  /* The phone row, restored: a 16 px marker column and the title, with the
+     metadata line under it.  Every property the wide layout changed has to be
+     put back, because the base rules below 800 px no longer apply here. */
+  .row--search {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    grid-template-areas: "mark title title" ". sub time";
+    column-gap: var(--s2); row-gap: 2px;
+    align-items: normal;
+    padding: 10px var(--s3);
+  }
+  .row--search .row-mark { align-self: start; height: 1.35em; }
+  .row--search .row-sub { display: flex; flex-wrap: wrap; column-gap: var(--s3); }
+  .row--search .row-sub > .state { grid-area: auto; align-self: center; }
+  .row--search .row-id,
+  .row--search .row-repo,
+  .row--search .row-flag { grid-area: auto; }
+  .row--search .row-repo {
+    overflow: visible; text-overflow: clip; white-space: normal;
+  }
+  .row--search .row-time { align-self: end; text-align: initial; }
 }
 
 /* ---------- 7. Ticket page: header ---------- */
@@ -1622,6 +1743,8 @@ dialog.confirm:not([open]) { display: none; }
   /* The dock carries Settings on this layout, so the phone's gear goes.  The
      selector needs the extra class to beat .icon-btn, which comes later. */
   .bar .settings-gear { display: none; }
+  /* Same for the phone's search glass: the dock's Search link replaces it. */
+  .bar .search-icon { display: none; }
 }
 
 /* The saved indicator is quiet until it has something to say.  Its two icons

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "_macros.html" import dock, push_bell, search_body, search_icon, settings_gear, site_footer %}
+
+{% block title %}Search · Symphony{% endblock %}
+
+{% block content %}
+<header class="bar">
+  <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
+  <div class="bar-actions">
+    <p class="conn" id="conn" role="status" hidden>Connection lost. Retrying…</p>
+    {{ search_icon("search") }}
+    {{ settings_gear() }}
+    {{ push_bell(push_public_key) }}
+  </div>
+</header>
+<main class="home">
+  {{ search_body(page) }}
+</main>
+{{ site_footer("main") }}
+{{ dock("search", needs_input_count) }}
+{% endblock %}

@@ -515,7 +515,7 @@ def _sorted_by_update(tickets: list[LocalTicket]) -> list[LocalTicket]:
 
 
 def api_tickets(request: Request) -> Response:
-    """List ticket summaries, filtered by state and update time."""
+    """List ticket summaries, filtered by state, update time and search."""
     state = request.query.get("state", [""])[0].strip()
     if state and state not in TICKET_STATES:
         return error_response(
@@ -537,7 +537,20 @@ def api_tickets(request: Request) -> Response:
                 status=400,
             )
 
-    tickets = request.app.store.list_tickets()
+    # An empty or whitespace-only query means "no search filter", not "match
+    # nothing": the store's search returns no hits for an empty query, so
+    # calling it unconditionally would empty the list for a caller that sent a
+    # blank q.
+    query = request.query.get("q", [""])[0].strip()
+
+    if query:
+        # Search already copies the matching tickets, and returns them newest
+        # first.  Filter those copies instead of looking their ids up in a
+        # second list_tickets() snapshot: the two snapshots could disagree, and
+        # the whole-store copy holds every ticket the query did not match.
+        tickets = [hit.ticket for hit in request.app.store.search(query)]
+    else:
+        tickets = request.app.store.list_tickets()
     if state:
         tickets = [ticket for ticket in tickets if ticket.state == state]
     if since is not None:
@@ -546,6 +559,9 @@ def api_tickets(request: Request) -> Response:
             for ticket in tickets
             if (_timestamp(ticket.updated_at) or _EPOCH) > since
         ]
+    # The response keeps the list endpoint's newest-first order: the search
+    # hits already arrive in it, and _sorted_by_update is the same rule the
+    # full-store path applies.
     return json_response(
         {
             "tickets": [

@@ -389,6 +389,22 @@
     });
   }
 
+  // The dock's phone More menu is a native popover: opening, the outside tap
+  // and Escape are the browser's.  A link inside it still has to close it, so
+  // a page the browser restores from the back/forward cache cannot come back
+  // with the menu lying over the page.  hidePopover() on a closed popover does
+  // nothing, and the guard keeps browsers without popovers from calling it.
+  document.addEventListener("click", function (event) {
+    var link = event.target.closest(".dock-more a");
+    if (!link) {
+      return;
+    }
+    var menu = link.closest("[popover]");
+    if (menu && typeof menu.hidePopover === "function") {
+      menu.hidePopover();
+    }
+  });
+
   /* ---------- keyboard shortcuts ---------- */
 
   /* One handler for every page.  A shortcut clicks the real control instead of
@@ -505,7 +521,7 @@
      case-insensitively, as it always was. */
   var PREFIX_SHORTCUTS = {
     s: { n: "sn", q: "sq", d: "sd" },
-    g: { t: "gt", a: "ga", p: "gp", s: "gs", n: "gn" },
+    g: { t: "gt", a: "ga", f: "gf", p: "gp", s: "gs", n: "gn" },
   };
   var PREFIX_SEQUENCE_MS = 1500;
   var pendingReplyText = "";

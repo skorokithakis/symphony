@@ -515,6 +515,178 @@ def _parse_timestamp(value: str) -> datetime:
     return parsed
 
 
+def _searchable_comments(ticket: LocalTicket) -> list[str]:
+    """Return the comment bodies a search may look at, newest first.
+
+    Human comments (``kind is None``) and agent replies are searchable;
+    workspace, cleanup, error and QA notices are not, because they are the
+    daemon talking to itself and matching them would bury real results.  An
+    agent reply's bot footer is removed first: every reply ends with the same
+    ``*Symphony · <kind>*`` line, so searching the stored body verbatim would
+    make "symphony" match every ticket that has ever been worked on.
+    """
+    bodies: list[str] = []
+    for comment in reversed(ticket.comments):
+        if comment.kind is None:
+            bodies.append(comment.body)
+        elif is_agent_kind(comment.kind):
+            bodies.append(_BOT_FOOTER_RE.sub("", comment.body))
+    return bodies
+
+
+def _search_hit(
+    ticket: LocalTicket,
+    patterns: list[re.Pattern[str]],
+    comments: list[str],
+    longest_word: int,
+) -> SearchHit | None:
+    """Report where one already-matching ticket matched.
+
+    The excerpt comes from the first field the search looks at that holds a
+    query word, so a ticket whose title matches is reported as a title hit
+    even when its description matches too: the title is the more useful thing
+    to show.  ``None`` means the ticket matched in none of the inspected
+    fields, which cannot happen while the caller tests the same ``haystacks``
+    order.  ``longest_word`` bounds the excerpt's highlight scan; see
+    :func:`_match_spans`.
+    """
+    if _first_match(patterns, ticket.title) is not None:
+        return SearchHit(ticket=ticket.model_copy(deep=True), field="title")
+    if (match := _first_match(patterns, ticket.description)) is not None:
+        return SearchHit(
+            ticket=ticket.model_copy(deep=True),
+            field="description",
+            excerpt=_excerpt(ticket.description, patterns, match, longest_word),
+        )
+    for body in comments:
+        if (match := _first_match(patterns, body)) is not None:
+            return SearchHit(
+                ticket=ticket.model_copy(deep=True),
+                field="comment",
+                excerpt=_excerpt(body, patterns, match, longest_word),
+            )
+    return None
+
+
+def _first_match(patterns: list[re.Pattern[str]], text: str) -> re.Match[str] | None:
+    """Return the earliest match of any pattern in *text*, or ``None``.
+
+    Compiled per query so the escape and compile cost is paid once rather
+    than once per ticket, and ``re.IGNORECASE`` is what makes the search
+    case-insensitive without lowercasing: a lowered copy would make the
+    match offsets disagree with the original text for characters whose case
+    folding changes their length, which is exactly what the excerpt needs
+    them for.
+    """
+    first: re.Match[str] | None = None
+    for pattern in patterns:
+        match = pattern.search(text)
+        if match is not None and (first is None or match.start() < first.start()):
+            first = match
+    return first
+
+
+def _append_segment(
+    segments: list[SearchSegment], text: str, *, is_match: bool
+) -> None:
+    """Append *text* to *segments*, merging it into a run of the same kind."""
+    if not text:
+        return
+    if segments and segments[-1].is_match == is_match:
+        segments[-1] = SearchSegment(text=segments[-1].text + text, is_match=is_match)
+    else:
+        segments.append(SearchSegment(text=text, is_match=is_match))
+
+
+def _match_spans(
+    patterns: list[re.Pattern[str]], text: str, start: int, end: int, longest_word: int
+) -> list[tuple[int, int]]:
+    """Return the merged match spans of every pattern inside ``text[start:end]``.
+
+    Every occurrence of every query word is highlighted, not just the one the
+    window is centred on, so "login rate" marks both words.  The spans are
+    merged where they overlap, because two query words can cover the same
+    characters ("ab" and "ba" in "aba") and highlighting each separately would
+    break one highlighted run in two.
+
+    The scan is bounded to the window plus ``longest_word - 1`` characters on
+    each side, because a word of length L can start at most L-1 characters
+    before the window and still overlap it.  Scanning the whole field instead
+    would enumerate every occurrence of a one-letter query in a long reply,
+    under the store lock; this keeps one query proportional to its excerpt.
+    """
+    margin = longest_word - 1
+    scan_start = max(0, start - margin)
+    scan_end = min(len(text), end + margin)
+    spans: list[tuple[int, int]] = []
+    for pattern in patterns:
+        for match in pattern.finditer(text, scan_start, scan_end):
+            if match.end() <= start or match.start() >= end:
+                continue
+            spans.append((max(match.start(), start), min(match.end(), end)))
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    for span_start, span_end in spans:
+        if merged and span_start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], span_end))
+        else:
+            merged.append((span_start, span_end))
+    return merged
+
+
+def _excerpt(
+    text: str, patterns: list[re.Pattern[str]], first: re.Match[str], longest_word: int
+) -> list[SearchSegment]:
+    """Build the highlighted excerpt around *first* in *text*.
+
+    The window is cut on character offsets, so a match in a long word is not
+    pushed out of view; whitespace runs inside it are collapsed to one space
+    so a reply's Markdown paragraph breaks do not become blank lines in a
+    result row, and the collapsed runs carry the match flag only when a match
+    overlapped them.  Every query word is marked inside the window, not only
+    the ``first`` that centred it.  ``longest_word`` bounds the highlight scan;
+    see :func:`_match_spans`.
+    """
+    start = max(0, first.start() - _EXCERPT_CONTEXT_CHARS)
+    end = min(len(text), first.end() + _EXCERPT_CONTEXT_CHARS)
+    window = text[start:end]
+    spans = _match_spans(patterns, text, start, end, longest_word)
+
+    def is_match(offset: int) -> bool:
+        position = start + offset
+        return any(span_start <= position < span_end for span_start, span_end in spans)
+
+    segments: list[SearchSegment] = []
+    index = 0
+    while index < len(window):
+        if window[index].isspace():
+            run_match = False
+            while index < len(window) and window[index].isspace():
+                run_match = run_match or is_match(index)
+                index += 1
+            _append_segment(segments, " ", is_match=run_match)
+            continue
+        run_match = is_match(index)
+        run_start = index
+        while (
+            index < len(window)
+            and not window[index].isspace()
+            and is_match(index) == run_match
+        ):
+            index += 1
+        _append_segment(segments, window[run_start:index], is_match=run_match)
+
+    if segments and segments[0].text == " ":
+        segments.pop(0)
+    if segments and segments[-1].text == " ":
+        segments.pop()
+    if start > 0:
+        segments.insert(0, SearchSegment(text="…"))
+    if end < len(text):
+        segments.append(SearchSegment(text="…"))
+    return segments
+
+
 def repo_short_name(url: str) -> str:
     """Derive the ``owner/name`` display name from a repository value.
 
@@ -739,6 +911,51 @@ class LocalTicket(BaseModel):
         return self.id
 
 
+#: The three places a search match can be reported from, in the order the
+#: search looks at them.  A hit names the first one that holds a query word,
+#: so a title match is reported as a title even when the description also
+#: matches.
+SEARCH_FIELDS: tuple[str, ...] = ("title", "description", "comment")
+
+#: Characters of context shown on each side of the match in an excerpt.
+#: Chosen to fit a search result row on one phone line without the page
+#: having to truncate the excerpt again.
+_EXCERPT_CONTEXT_CHARS = 60
+
+#: The footer ``post_comment`` appends to a bot comment.  Matched only at the
+#: end of the body, because a reply can legitimately quote an older bot
+#: comment, and stripping that quoted one would hide real reply text.
+_BOT_FOOTER_RE = re.compile(r"\n\n\*Symphony · [^\n]*\*\s*$")
+
+
+class SearchSegment(BaseModel):
+    """One run of excerpt text, either a match or the text around it.
+
+    Kept as segments rather than as plain text plus spans so a template can
+    highlight a match without ever marking agent-written text safe: it
+    escapes each segment's ``text`` and wraps only the ``is_match`` ones.
+    """
+
+    text: str
+    is_match: bool = False
+
+
+class SearchHit(BaseModel):
+    """One ticket returned by :meth:`LocalTicketStore.search`.
+
+    ``field`` is one of ``SEARCH_FIELDS``.  ``excerpt`` is the raw Markdown of
+    the matching description or comment, never rendered, with the window
+    around the first match already collapsed to a single line and cut with an
+    ellipsis where text was dropped; it is empty for a title hit, because the
+    title is on the ticket itself and an excerpt of it would just repeat it.
+    ``ticket`` is a deep copy, like every other store read.
+    """
+
+    ticket: LocalTicket
+    field: str
+    excerpt: list[SearchSegment] = Field(default_factory=list)
+
+
 def display_title(ticket: LocalTicket) -> str:
     """Return the title to show, falling back to the first non-empty line.
 
@@ -844,6 +1061,50 @@ class LocalTicketStore:
         """Return copies of every ticket, lowest id first."""
         with self._lock:
             return [t.model_copy(deep=True) for t in self._sorted_tickets()]
+
+    # ------------------------------------------------------------------
+    # Search
+    # ------------------------------------------------------------------
+
+    def search(self, query: str) -> list[SearchHit]:
+        """Return the tickets matching *query*, newest activity first.
+
+        Every whitespace-separated word must appear somewhere in the ticket's
+        title, description, human comments or agent replies, case-insensitively;
+        the words may be spread across different fields.  There is no ranking,
+        stemming or query syntax: the first hit is simply the most recently
+        updated one, including Done tickets, and an empty query has no hits.
+
+        The scan runs under the store lock and deep-copies only the tickets it
+        returns, because search runs while web threads and turns are writing.
+
+        A word repeated in either case is folded to one pattern: it can neither
+        match nor highlight anything twice, and every extra pattern is another
+        scan of the same text.
+        """
+        unique: dict[str, str] = {}
+        for word in query.split():
+            unique.setdefault(word.casefold(), word)
+        if not unique:
+            return []
+        words = list(unique.values())
+        patterns = [re.compile(re.escape(word), re.IGNORECASE) for word in words]
+        longest_word = max(len(word) for word in words)
+        hits: list[SearchHit] = []
+        with self._lock:
+            for ticket in self._tickets.values():
+                comments = _searchable_comments(ticket)
+                haystacks = [ticket.title, ticket.description, *comments]
+                if not all(
+                    any(pattern.search(text) for text in haystacks)
+                    for pattern in patterns
+                ):
+                    continue
+                hit = _search_hit(ticket, patterns, comments, longest_word)
+                if hit is not None:
+                    hits.append(hit)
+        hits.sort(key=lambda hit: _parse_timestamp(hit.ticket.updated_at), reverse=True)
+        return hits
 
     # ------------------------------------------------------------------
     # Managed repository list

@@ -283,17 +283,24 @@ The response body is this document.
 
 ### `GET /api/v1/tickets`
 
-List ticket summaries, newest `updated_at` first. Both filters are optional.
+List ticket summaries, newest `updated_at` first. All filters are optional.
 
 - `state`: one of `Draft`, `In Progress`, `Needs Input`, `QA`, `Done`.
 - `updated_since`: an ISO-8601 timestamp. Only tickets whose `updated_at` is
   strictly greater are returned, so poll with the largest `updated_at` you
   have already seen.
+- `q`: search words. A ticket matches when every whitespace-separated word
+  appears, case-insensitively, somewhere in its title, description, human
+  comments or agent replies; the words may be spread across fields. There is
+  no ranking or query syntax, and the order is still newest `updated_at`
+  first. An empty or absent `q` means no search filter. Search covers Done
+  tickets too, so combine it with `state` when you want a narrower result.
 
 ```bash
 curl -sG "$BASE/api/v1/tickets" \
   --data-urlencode "state=Needs Input" \
   --data-urlencode "updated_since=2026-11-25T08:00:00+00:00" \
+  --data-urlencode "q=importer dry-run" \
   -H "Authorization: Bearer $SYMPHONY_TOKEN"
 ```
 

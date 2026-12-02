@@ -26,6 +26,7 @@ from symphony_linear.local_tracker import (
     LocalTracker,
     QuestionAnswer,
     ReplyAnswers,
+    SearchSegment,
     image_content_type,
     markdown_link_text,
     stored_file_name,
@@ -675,6 +676,119 @@ class TestComments:
         assert stored is not None
         assert len(stored.comments) == 1
         assert sum(result is not None for result in created) == 1
+
+
+# ---------------------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------------------
+
+
+class TestSearch:
+    def test_every_word_must_appear_somewhere_across_fields(
+        self, store: LocalTicketStore
+    ) -> None:
+        matching = store.create_draft(
+            title="Fix login", description="the parser drops tokens"
+        )
+        store.create_draft(title="Fix login", description="nothing about parsers")
+
+        hits = store.search("LOGIN tokens")
+
+        assert [hit.ticket.id for hit in hits] == [matching.id]
+        assert hits[0].field == "title"
+
+    def test_human_comments_match(self, store: LocalTicketStore) -> None:
+        ticket = store.create_draft(title="Unrelated", description="nothing here")
+        store.add_human_comment(ticket.id, "the flibbertigibbet broke")
+
+        hits = store.search("flibbertigibbet")
+
+        assert [(hit.ticket.id, hit.field) for hit in hits] == [(ticket.id, "comment")]
+
+    def test_empty_query_finds_nothing(self, store: LocalTicketStore) -> None:
+        store.create_draft(title="Anything", description="at all")
+
+        assert store.search("") == []
+        assert store.search("   \n\t ") == []
+
+    def test_notices_never_match(
+        self, tracker: LocalTracker, store: LocalTicketStore
+    ) -> None:
+        ticket = store.create_draft(title="Unrelated", description="nothing here")
+        tracker.post_comment(ticket.id, "workspace at /tmp/abc", "workspace")
+        tracker.post_comment(ticket.id, "a cleanup happened", "cleanup")
+
+        assert store.search("workspace") == []
+        assert store.search("cleanup") == []
+
+    def test_agent_footer_never_matches_but_reply_body_does(
+        self, tracker: LocalTracker, store: LocalTicketStore
+    ) -> None:
+        ticket = store.create_draft(title="Unrelated", description="nothing here")
+        tracker.post_comment(ticket.id, "the flibbertigibbet broke", "final")
+
+        assert store.search("symphony") == []
+        assert store.search("final") == []
+        assert store.search("flibbertigibbet")[0].field == "comment"
+
+    def test_excerpt_collapses_whitespace_and_marks_every_word(
+        self, store: LocalTicketStore
+    ) -> None:
+        store.create_draft(
+            title="Unrelated",
+            description="first line\nsecond line with needle inside\nthird",
+        )
+
+        hits = store.search("line needle")
+
+        assert hits[0].field == "description"
+        assert hits[0].excerpt == [
+            SearchSegment(text="first "),
+            SearchSegment(text="line", is_match=True),
+            SearchSegment(text=" second "),
+            SearchSegment(text="line", is_match=True),
+            SearchSegment(text=" with "),
+            SearchSegment(text="needle", is_match=True),
+            SearchSegment(text=" inside third"),
+        ]
+
+    def test_overlapping_matches_are_highlighted_as_one_run(
+        self, store: LocalTicketStore
+    ) -> None:
+        store.create_draft(title="Unrelated", description="aba")
+
+        hits = store.search("ab ba")
+
+        assert hits[0].excerpt == [SearchSegment(text="aba", is_match=True)]
+
+    def test_excerpt_is_cut_with_ellipses_around_the_match(
+        self, store: LocalTicketStore
+    ) -> None:
+        store.create_draft(
+            title="Unrelated",
+            description="a" * 200 + " needle " + "b" * 200,
+        )
+
+        hits = store.search("needle")
+
+        assert hits[0].excerpt == [
+            SearchSegment(text="…"),
+            SearchSegment(text="a" * 59 + " "),
+            SearchSegment(text="needle", is_match=True),
+            SearchSegment(text=" " + "b" * 59),
+            SearchSegment(text="…"),
+        ]
+
+    def test_results_are_newest_first_and_include_done(
+        self, store: LocalTicketStore
+    ) -> None:
+        older = store.create_draft(title="Shared word", description="older")
+        store.set_state(older.id, STATE_DONE)
+        newer = store.create_draft(title="Shared word", description="newer")
+
+        hits = store.search("shared")
+
+        assert [hit.ticket.id for hit in hits] == [newer.id, older.id]
 
 
 # ---------------------------------------------------------------------------
