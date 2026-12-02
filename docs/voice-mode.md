@@ -8,17 +8,17 @@ there is no voice mode for a Linear or GitHub daemon.
 It needs both `webui.anthropic_api_key` and `webui.soniox_api_key`. The
 Anthropic key writes the listening script for each reply, the same one the
 speaker button plays. The Soniox key speaks it and transcribes your answer.
-Without both keys the daemon does not serve `/voice`, and neither the ticket
-list's header button nor the desktop rail's Voice mode link is rendered. The
-page also needs HTTPS (or localhost), because the browser allows the microphone
-and a screen wake lock only in a secure context. `webui.soniox_region` applies to the speech and dictation hosts, as it
+Without both keys the daemon does not serve `/voice`, and the Voice mode
+button is not rendered. The page also needs HTTPS (or localhost), because the
+browser allows the microphone and a screen wake lock only in a secure context.
+`webui.soniox_region` applies to the speech and dictation hosts, as it
 does everywhere else in the web UI.
 
-On a phone, open Voice mode with the speaker-with-waves button in the ticket
-list's header; on a desktop it is **Voice mode** in the rail navigation, with
-the header button hidden. The page takes over the screen and hides the phone
-dock. Tap the large **Start** button to turn it on; the **Off** switch at the
-top right turns it off again.
+Open Voice mode with the speaker-with-waves button beside **New ticket**: it
+is labelled **Voice mode** in the desktop rail and is icon-only on the phone's
+bottom row. The page takes over the screen and hides the phone dock. Tap the
+large **Start** button to turn it on; the **Off** switch at the top right turns
+it off again.
 
 The first tap unlocks the page's audio, so the clips a later request produces
 are allowed to play. The microphone is not opened until the page starts

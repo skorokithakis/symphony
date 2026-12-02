@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import dock, home_body, push_bell, search_icon, settings_gear, site_footer, voice_link %}
+{% from "_macros.html" import dock, home_body, push_bell, search_icon, settings_gear, site_footer %}
 
 {% block title %}Tickets · Symphony{% endblock %}
 
@@ -10,7 +10,6 @@
   <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
   <div class="bar-actions">
     <p class="conn" id="conn" role="status" hidden>Connection lost. Retrying…</p>
-    {% if speech_enabled %}{{ voice_link() }}{% endif %}
     {{ search_icon() }}
     {{ settings_gear() }}
     {{ push_bell(push_public_key) }}

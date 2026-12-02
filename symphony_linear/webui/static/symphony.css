@@ -229,11 +229,27 @@ body.sym { min-height: 100dvh; }
 /* dock: the thumb zone on the phone, part of the rail on the desktop */
 .dock {
   position: sticky; bottom: 0; z-index: 2;
-  display: flex; align-items: center; gap: var(--s4);
+  display: flex; align-items: center; gap: var(--s3);
   padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom));
   background: var(--paper); border-top: 1px solid var(--rule);
 }
 .dock > .btn { flex: 1; order: 2; }
+/* Voice mode sits beside New ticket on the thumb row: icon only, between More
+   and New ticket.  New ticket keeps order 2, and the link column stays at
+   order 0, so the row reads Tickets, More, the speaker, New ticket.  At 800 px
+   up the stylesheet below turns the label back on and stacks the pair at the
+   top of the rail. */
+.dock > .dock-voice { flex: none; order: 1; width: var(--tap); padding: 0; }
+.dock-voice-label { display: none; }
+/* The narrowest phones put Tickets, More, the speaker and New ticket on one
+   row, and four labelled controls do not fit.  The speaker's label is already
+   gone, and here New ticket's goes too; its aria-label keeps the name.  The
+   button still fills the rest of the row, so it stays the primary target.
+   The threshold is the common 390 px phone: from there up the label fits even
+   with a three-digit Needs Input count. */
+@container sym (max-width: 389.98px) {
+  .dock-new-label { display: none; }
+}
 .dock-links { display: flex; gap: var(--s1); }
 .dock-link {
   display: inline-flex; align-items: center; gap: var(--s2);
@@ -250,18 +266,15 @@ body.sym { min-height: 100dvh; }
    under Archive. */
 .dock-link--settings { display: none; }
 .dock-link--search { display: none; }
-/* Voice mode is a rail destination, not a thumb-row one: the phone keeps the
-   header's speaker icon (and hides this link), while the rail shows the link
-   and hides the icon. */
-.dock-link--voice { display: none; }
 .settings-gear[aria-current="page"] { display: none; }
 .search-icon[aria-current="page"] { display: none; }
 
 /* The phone dock folds Archive and the links after it into one "More"
-   popover, leaving Tickets and New ticket on the thumb row.  The menu is a
-   native popover, so opening, light dismissal and Escape need no script.
-   A top-layer popover is laid out against the viewport rather than against
-   the dock, so the menu is anchored to the dock with CSS anchor positioning.
+   popover, leaving Tickets, More, the optional speaker and New ticket on the
+   thumb row.  The menu is a native popover, so opening, light dismissal and
+   Escape need no script.  A top-layer popover is laid out against the viewport
+   rather than against the dock, so the menu is anchored to the dock with CSS
+   anchor positioning.
    The fixed inset before the @supports block is the fallback for a browser
    that has popovers but no anchor positioning: the dock is its button's tap
    height plus its two paddings. */
@@ -361,6 +374,13 @@ body.sym { min-height: 100dvh; }
     overflow-y: auto;
   }
   .dock > .btn { flex: none; order: 0; min-height: 40px; }
+  /* The rail stacks the two buttons as one pair: the negative margin cancels
+     most of the column's 24 px gap, leaving the 8 px between them. */
+  .dock > .dock-voice {
+    width: auto; padding: 0 var(--s4);
+    margin-top: calc(var(--s2) - var(--s5));
+  }
+  .dock-voice-label { display: inline; }
   .dock-links { flex-direction: column; gap: 2px; }
   .dock-link { min-height: 36px; }
   .dock-link--settings { display: inline-flex; }
@@ -1753,10 +1773,6 @@ dialog.confirm:not([open]) { display: none; }
   .bar .settings-gear { display: none; }
   /* Same for the phone's search glass: the dock's Search link replaces it. */
   .bar .search-icon { display: none; }
-  /* The rail's Voice mode link replaces the header's speaker, whose extra
-     icon pushed the Push bell onto a second row at 232 px. */
-  .bar .voice-link { display: none; }
-  .dock-link--voice { display: inline-flex; }
 }
 
 /* The saved indicator is quiet until it has something to say.  Its two icons

@@ -198,21 +198,26 @@ class TestGate:
 
 
 # ---------------------------------------------------------------------------
-# The home link and the page
+# The dock button and the page
 # ---------------------------------------------------------------------------
 
 
 class TestPage:
-    def test_the_home_page_links_to_voice_only_with_speech(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_dock_offers_voice_mode_only_with_speech(self, tmp_path: Path) -> None:
+        # The button is a mode beside New ticket, not a rail link or a header
+        # icon, and the one element serves both layouts.  It is rendered only
+        # when /voice exists, because without it the href would be a 404.
         with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
             port,
             _tracker,
             _state,
         ):
             _status, _headers, body = _request(port, "GET", "/")
-        assert 'href="/voice"' in body.decode()
+        text = body.decode()
+        assert 'class="btn dock-voice" href="/voice"' in text
+        assert 'aria-label="Voice mode"' in text
+        assert "dock-link--voice" not in text
+        assert "voice-link" not in text
 
         with _running_server(tmp_path / "bare", **{"soniox_api_key": _SONIOX_KEY}) as (
             port,

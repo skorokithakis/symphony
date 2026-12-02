@@ -827,9 +827,10 @@ class TestDock:
     def test_the_phone_dock_folds_the_rail_links_into_a_popover(
         self, tmp_path: Path
     ) -> None:
-        # The phone row is Tickets, More and New ticket.  The popover is the
-        # rail's own link column from 800 px up, so its DOM order must already
-        # be the rail's, and the More button must not sit inside it.
+        # The phone row is Tickets, More, the optional speaker and New ticket.
+        # The popover is the rail's own link column from 800 px up, so its DOM
+        # order must already be the rail's, and the More button must not sit
+        # inside it.
         with _running_server(tmp_path) as (port, _tracker, _state):
             _status, _headers, body = _request(port, "GET", "/")
 
