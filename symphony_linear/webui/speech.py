@@ -40,31 +40,36 @@ from symphony_linear.soniox import SpeechStream
 
 logger = logging.getLogger(__name__)
 
-#: The design's prompt, verbatim.  ``{reply}`` is replaced with the agent's
-#: reply text and nothing else may contain braces: it is one ``str.format``.
+#: ``{reply}`` is replaced with the agent's reply text and nothing else may
+#: contain braces: it is one ``str.format``.  The prompt casts the model as the
+#: reply's author and every instruction says "you did", "you recommend": an
+#: earlier version described "the agent" in the third person and added a
+#: first-person rule at the end, and the model still opened its scripts with
+#: "Here's what the agent did" before switching to "I" part of the way through.
 _PROMPT = (
-    "You turn a software agent's written reply into a script that is read "
-    "aloud to the person who asked for the work. That person is driving. "
-    "They cannot see the screen, they hear the script once, and they will "
-    "answer by voice afterwards.\n"
+    "Below is a reply you wrote to the person who asked you for the work. "
+    "Rewrite it as a script that you will read aloud to them yourself. That "
+    "person is driving. They cannot see the screen, they hear the script "
+    "once, and they will answer by voice afterwards.\n"
     "\n"
-    "Say what they need in order to understand the reply and to answer it:\n"
-    "- Start with what the agent did or found, in one or two sentences.\n"
+    "Say what they need in order to understand your reply and to answer it:\n"
+    "- Start with what you did or found, in one or two sentences.\n"
     "- Give the context needed to judge each decision: the problem, the "
-    "options, their trade-offs, and the risks the agent raised.\n"
-    "- State every question the agent asks, in full, and number them "
+    "options, their trade-offs, and the risks you raised.\n"
+    "- State every question you ask, in full, and number them "
     '("Question one"). For each question, read the options in order and say '
-    "which one the agent recommends.\n"
-    "- If the agent asks for an approval, say exactly what is to be approved.\n"
+    "which one you recommend.\n"
+    "- If you ask for an approval, say exactly what is to be approved.\n"
     "\n"
     "Use as many words as this needs, and at most about 250 words. Leave out "
     "detail that does not help the listener decide.\n"
     "\n"
+    'Speak in the first person, as the reply does ("I changed", "I '
+    'recommend"), and address the listener as "you". Never say "the agent" '
+    "and never refer to yourself in the third person.\n"
+    "\n"
     "Write for the ear: plain spoken English, full sentences, no Markdown, no "
-    "lists, no headings, no symbols. Speak as the agent, in the first person, "
-    'exactly as the reply does: say "I did", "I recommend", "I need your '
-    'approval", and address the listener as "you". Never call the speaker '
-    '"the agent" or refer to it in the third person. Do not read out code, commands, file '
+    "lists, no headings, no symbols. Do not read out code, commands, file "
     "paths, URLs or identifiers. Say what they are for instead, unless a name "
     "is necessary to answer a question. Always write in English. Reply with "
     "the script only.\n"
