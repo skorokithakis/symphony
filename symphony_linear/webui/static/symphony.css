@@ -1420,6 +1420,10 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
   background: var(--surface); font-size: var(--t-sm);
   border: 1px solid var(--rule); border-bottom: 0; border-radius: var(--r3) var(--r3) 0 0;
 }
+/* On a phone the text fills the first line and Reopen wraps to a line of its
+   own, where space-between alone puts it on the left.  The auto margin keeps
+   it on the right, under the thumb where Start and Stop sit on other tickets. */
+.readonly > form { margin-left: auto; }
 
 /* large composer: the page becomes one screen. The end of the thread stays visible above the text. */
 .app:has(.ticket[data-composer="large"]) { height: 100dvh; overflow: hidden; }
