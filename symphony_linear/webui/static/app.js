@@ -741,6 +741,24 @@
         return false;
       }
     }
+    // The search shortcut targets a form, because the same control is a rail
+    // field on the wide layout and a link to the search page on a phone.
+    // Clicking a form does nothing, so the form branches: focus its field
+    // when the page renders one, and otherwise go to its action.  Neither is
+    // a submit; Enter still belongs to the user.
+    if (element.tagName === "FORM") {
+      var field = element.querySelector("input");
+      if (field && field.getClientRects().length > 0) {
+        field.focus();
+        return true;
+      }
+      var action = element.getAttribute("action");
+      if (!action) {
+        return false;
+      }
+      window.location.assign(action);
+      return true;
+    }
     element.click();
     return true;
   }
@@ -995,9 +1013,24 @@
     if (awaitingPrefix) {
       var shortcut = prefixShortcut(pendingPrefix, key);
       if (shortcut && activate(shortcut, pendingPrefix === "s")) {
+        // A held "f" would repeat into the field the search shortcut just
+        // focused, so claim it until its keyup, exactly like a question-card
+        // shortcut claims the key that focuses one of its fields.
+        if (shortcut === "gf") {
+          claimedRepeatKey = event.key;
+        }
         pendingReplyText = "";
         disarmPrefix();
         event.preventDefault();
+        return;
+      }
+      if (shortcut === "gf") {
+        // Voice mode has no dock, so no form carries the shortcut there.
+        // Search is still a destination, so the sequence keeps working.
+        pendingReplyText = "";
+        disarmPrefix();
+        event.preventDefault();
+        window.location.assign("/search");
         return;
       }
     }
@@ -1119,6 +1152,25 @@
       indicator.hidden = true;
     }
   };
+
+  /* The search page puts autofocus on its own field only before a search has
+     run.  From 800 px up that form is hidden and the rail's field is the
+     visible one, so the browser's autofocus has nowhere to land: focus the
+     rail field instead.  With results on the page there is no autofocus
+     attribute and nothing moves, which keeps the "j"/"k" and "g" keys typing
+     into the page rather than the box. */
+  function moveSearchAutofocus() {
+    var source = document.querySelector(".home > .search-form input[autofocus]");
+    if (!source || source.getClientRects().length > 0) {
+      return;
+    }
+    var rail = document.querySelector(".dock-search input");
+    if (rail && rail.getClientRects().length > 0) {
+      rail.focus();
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", moveSearchAutofocus);
 
   Sym.formatTimes(document);
   document.addEventListener("visibilitychange", function () {

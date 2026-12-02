@@ -642,6 +642,20 @@ class TestSearchPage:
         assert "autofocus" in form.decode()
         assert "autofocus" not in results.decode()
 
+    def test_the_rail_field_carries_the_query(self, tmp_path: Path) -> None:
+        # The wide layout's only visible field is the rail's, so it has to show
+        # the query the page is displaying results for.
+        _write_ticket(tmp_path, "SYM-1", state=STATE_DRAFT, title="Release day")
+
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            _status, _headers, body = _request(port, "GET", "/search?q=release")
+
+        text = body.decode()
+        start = text.index('class="dock-search search-form"')
+        rail = text[start : text.index("</form>", start)]
+        assert 'name="q"' in rail
+        assert 'value="release"' in rail
+
 
 class TestNextTicket:
     """GET /next is the "next Needs Input ticket" shortcut's redirect."""
@@ -819,9 +833,9 @@ class TestDock:
     def test_the_dock_links_carry_their_navigation_shortcuts(
         self, tmp_path: Path
     ) -> None:
-        # app.js clicks these links by name from every page, including the
-        # ticket and editor pages whose layout hides the dock, so a missing
-        # data-shortcut would silently disable "g" there.
+        # app.js activates these controls by name from every page, including
+        # the ticket and editor pages whose layout hides the dock, so a
+        # missing data-shortcut would silently disable "g" there.
         _write_ticket(tmp_path, "SYM-1", state=STATE_IN_PROGRESS, title="Running")
 
         with _running_server(tmp_path) as (port, _tracker, _state):
@@ -830,9 +844,28 @@ class TestDock:
         text = body.decode()
         assert 'data-shortcut="gt" data-shortcut-key="t" title="Tickets (g t)"' in text
         assert 'data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)"' in text
-        assert 'data-shortcut="gf" data-shortcut-key="f" title="Search (g f)"' in text
+        assert 'data-shortcut="gf" data-shortcut-key="f"' in text
         assert 'data-shortcut="gp" data-shortcut-key="p" title="Projects (g p)"' in text
         assert 'data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)"' in text
+
+    def test_the_search_field_sits_above_new_ticket_and_replaces_the_link(
+        self, tmp_path: Path
+    ) -> None:
+        # The wide rail's search is a field on every page, not a link in the
+        # popover.  It comes before New ticket in the rail's column, and the
+        # form, never the input, carries the shortcut badge.
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            _status, _headers, body = _request(port, "GET", "/")
+
+        text = body.decode()
+        assert "dock-link--search" not in text
+        form = text.index('class="dock-search search-form" role="search"')
+        assert form < text.index('class="btn btn--primary dock-new"')
+        search = text[form : text.index("</form>", form)]
+        assert 'method="get"' in search
+        assert 'action="/search"' in search
+        assert 'name="q"' in search
+        assert 'data-shortcut="gf" data-shortcut-key="f"' in search
 
     def test_the_phone_dock_folds_the_rail_links_into_a_popover(
         self, tmp_path: Path
@@ -853,7 +886,6 @@ class TestDock:
         positions = [
             text.index('data-shortcut="gt"'),
             text.index('data-shortcut="ga"'),
-            text.index('data-shortcut="gf"'),
             text.index('data-shortcut="gp"'),
             text.index('data-shortcut="gs"'),
         ]
@@ -861,8 +893,8 @@ class TestDock:
 
     def test_the_phone_header_puts_search_before_settings(self, tmp_path: Path) -> None:
         # Both controls are always rendered: the stylesheet keeps the glass and
-        # the gear on the phone and swaps in the dock's Search and Settings
-        # links from 800 px up.  The header order is the phone's.
+        # the gear on the phone and swaps in the rail's search field and the
+        # dock's Settings link from 800 px up.  The header order is the phone's.
         with _running_server(tmp_path) as (port, _tracker, _state):
             _status, _headers, body = _request(port, "GET", "/")
 

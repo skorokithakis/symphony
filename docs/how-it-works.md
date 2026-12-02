@@ -156,7 +156,7 @@ change.
   browser notification for a ticket that reaches Needs Input once you allow it.
   There is no email or webhook notification and nothing is sent for other
   events (replies, QA, Done).
-- **No search and no grouping by project.** The web UI groups tickets by
+- **No grouping by project.** The web UI groups tickets by
   state only. Saved projects have names, but the ticket list does not group
   or filter tickets by project.
 - **No auto-retry.** A failed turn is not run again by itself. The ticket

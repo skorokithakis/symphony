@@ -97,19 +97,21 @@ symphony.example.com {
 
 ## Moving around
 
-The web UI has two layouts. On a wide screen the left rail carries Tickets,
-Archive, Search, Projects and Settings, with the New ticket button above them.
-On a phone the bottom dock keeps three controls within thumb reach: Tickets,
-More and New ticket. **More** opens a small menu above the dock with Archive
-and Projects. The link to the page you are on is hidden on a phone and
+The web UI has two layouts. On a wide screen the left rail carries a search
+field above the New ticket button, then Tickets, Archive, Projects and
+Settings. On a phone the bottom dock keeps three controls within thumb reach:
+Tickets, More and New ticket. **More** opens a small menu above the dock with
+Archive and Projects. The link to the page you are on is hidden on a phone and
 highlighted on the wide screen, and on a phone Search and Settings move into
 the page header instead, as a magnifying glass and a gear. The ticket page and
 the editor hide the phone dock and header, so search and settings are reached
 from a list page there.
 
 With a keyboard, `g` followed by `t`, `a`, `f`, `p` or `s` opens Tickets,
-Archive, Search, Projects or Settings from any page. Those keys work on a phone
-too, including while the More menu is closed, and `?` shows every shortcut.
+Archive, Search, Projects or Settings from any page. On a wide screen `g f`
+puts the cursor in the rail's search field; on a phone it opens the Search page
+with its field focused. Those keys work on a phone too, including while the More
+menu is closed, and `?` shows every shortcut.
 
 ## Tickets and states
 
@@ -173,14 +175,18 @@ turn shows its reply and no steps.
 
 ## Search
 
-The **Search** page (`/search`) finds tickets by what is in them. Every
-whitespace-separated word in the box must appear somewhere in the ticket's
-title, description, your comments or the agent's replies, case-insensitively;
-the words may be spread across fields, so `importer dry-run` finds a ticket
-whose title says "Add --dry-run" and whose description names the importer.
-There is no ranking, query syntax or paging: results are newest activity first,
-and Done tickets are included, so the state tag on each row tells you which
-state it is in.
+The **Search** page (`/search`) finds tickets by what is in them. On a wide
+screen the box is the field at the top of the left rail, so every page that
+shows the rail has it, and the Search page itself shows only the heading and
+the results. Voice mode has no rail, so there `g f` opens the Search page. On a
+phone the Search page opens from the header's magnifying glass and carries its
+own box and button. Every whitespace-separated word in the box must appear
+somewhere in the ticket's title, description, your comments or the agent's
+replies, case-insensitively; the words may be spread across fields, so
+`importer dry-run` finds a ticket whose title says "Add --dry-run" and whose
+description names the importer. There is no ranking, query syntax or paging:
+results are newest activity first, and Done tickets are included, so the state
+tag on each row tells you which state it is in.
 
 A result says where the match was: **Title**, or a **Description** or
 **Comment** excerpt around the first matching word, with every query word in

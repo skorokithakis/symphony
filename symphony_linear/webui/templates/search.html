@@ -17,5 +17,5 @@
   {{ search_body(page) }}
 </main>
 {{ site_footer("main") }}
-{{ dock("search", needs_input_count, speech_enabled) }}
+{{ dock("search", needs_input_count, speech_enabled, page.query) }}
 {% endblock %}

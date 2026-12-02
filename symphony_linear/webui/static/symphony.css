@@ -251,6 +251,12 @@ body.sym { min-height: 100dvh; }
   .dock-new-label { display: none; }
 }
 .dock-links { display: flex; gap: var(--s1); }
+/* The rail's search field, above New ticket from 800 px up.  It is hidden on
+   a phone, where the header's magnifying glass opens the search page and that
+   page keeps its own field and button.  The two-class selector beats the
+   .search-form display rule; the desktop block's copy comes later and wins
+   back the display. */
+.dock > .dock-search { display: none; }
 .dock-link {
   display: inline-flex; align-items: center; gap: var(--s2);
   min-height: var(--tap); padding: 0 var(--s3); border-radius: var(--r2);
@@ -261,11 +267,10 @@ body.sym { min-height: 100dvh; }
 .dock-link[aria-current="page"] { display: none; }
 /* Settings takes two forms: a dock link from 800 px up, and a gear in the phone
    header, where the dock is the thumb zone and the header is what a phone
-   sees.  Both are always rendered; these two rules pick one.  The Search link
-   works the same way: the phone's header has the glass, the rail has the link
-   under Archive. */
+   sees.  Both are always rendered; these two rules pick one.  Search is the
+   header's glass on a phone and a field in the rail from 800 px up, so its
+   field is hidden here and shown in the desktop block below. */
 .dock-link--settings { display: none; }
-.dock-link--search { display: none; }
 .settings-gear[aria-current="page"] { display: none; }
 .search-icon[aria-current="page"] { display: none; }
 
@@ -345,7 +350,7 @@ body.sym { min-height: 100dvh; }
   .app {
     --tap: 36px;
     display: grid;
-    grid-template-columns: 272px minmax(0, 1fr);
+    grid-template-columns: 312px minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas: "bar main" "dock main";
     height: 100dvh; overflow: hidden;
@@ -396,7 +401,10 @@ body.sym { min-height: 100dvh; }
      gone. */
   .dock-link--more { display: none; }
   .dock-more { display: contents; }
-  .dock-link--search { display: inline-flex; }
+  .dock > .dock-search { display: flex; }
+  /* The search page keeps its heading and its results from 800 px up; its own
+     field and button would duplicate the rail's, so only the rail field shows. */
+  .home > .search-form { display: none; }
   .dock-link[aria-current="page"] {
     display: inline-flex; background: var(--surface); color: var(--ink); font-weight: 600;
     box-shadow: var(--shadow-1);
@@ -517,7 +525,9 @@ body.sym { min-height: 100dvh; }
 .page-sub { font-size: var(--t-sm); color: var(--ink-2); }
 
 /* The search page's one-line form: the field grows and the button keeps its
-   width, so the pair fits a phone without the button wrapping under it. */
+   width, so the pair fits a phone without the button wrapping under it.  The
+   rail's field reuses this layout but sets its own display in the dock's
+   section, because it is hidden on a phone. */
 .search-form { display: flex; align-items: center; gap: var(--s2); }
 .search-form .input { flex: 1 1 auto; min-width: 0; }
 
@@ -1545,7 +1555,7 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
   .ticket {
     display: grid;
     padding-right: var(--s7);
-    grid-template-columns: 272px minmax(0, var(--measure));
+    grid-template-columns: 312px minmax(0, var(--measure));
     grid-template-rows: 1fr auto;
     grid-template-areas: "thead thread" "thead composer";
     column-gap: var(--s8);
@@ -1669,7 +1679,7 @@ textarea.input--big { flex: 1 0 auto; min-height: 13rem; padding: var(--s3) var(
   .editor {
     display: grid;
     padding-right: var(--s7);
-    grid-template-columns: 272px minmax(0, var(--measure));
+    grid-template-columns: 312px minmax(0, var(--measure));
     grid-template-rows: auto 1fr auto;
     grid-template-areas: "thead body" "side body" "side actions";
     column-gap: var(--s8);
@@ -1813,7 +1823,7 @@ dialog.confirm:not([open]) { display: none; }
   /* The dock carries Settings on this layout, so the phone's gear goes.  The
      selector needs the extra class to beat .icon-btn, which comes later. */
   .bar .settings-gear { display: none; }
-  /* Same for the phone's search glass: the dock's Search link replaces it. */
+  /* Same for the phone's search glass: the rail's search field replaces it. */
   .bar .search-icon { display: none; }
 }
 

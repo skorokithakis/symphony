@@ -236,8 +236,8 @@
 {%- endmacro %}
 
 {# The phone search control: a magnifying glass in the header, to the left of
-   the settings gear.  The stylesheet hides it from 800 px up, where the dock
-   carries a Search link instead.  ``current`` marks the search page so the
+   the settings gear.  The stylesheet hides it from 800 px up, where the rail
+   carries the search field instead.  ``current`` marks the search page so the
    stylesheet can hide the link to the page being read, the way the dock hides
    its own link. #}
 {% macro search_icon(current="") -%}
@@ -287,7 +287,12 @@
    implements a menu.  From 800 px up the More button goes and the popover
    container becomes part of the rail's link column (``display: contents``),
    which is why the DOM order here is already the rail's order: Tickets,
-   Archive, Search, Projects, Settings.
+   Archive, Projects, Settings.
+
+   Search is a field rather than a destination on the wide layout, so the
+   plain GET form comes first and sits above New ticket in the rail.  It is
+   hidden on a phone, where the header's magnifying glass opens the search
+   page and that page keeps its own field and button.
 
    Voice mode is a mode rather than a destination, so its button lives beside
    New ticket instead of in the link column.  One element serves both
@@ -295,8 +300,13 @@
    only the icon, while the rail stacks it directly under New ticket with its
    label.  It is rendered only when speech is enabled, because /voice is
    registered only then and an unconfigured daemon answers 404 for it. #}
-{% macro dock(current, needs_input_count, speech_enabled=False) -%}
+{% macro dock(current, needs_input_count, speech_enabled=False, search_query="") -%}
 <nav class="dock" aria-label="Main">
+  {# ``data-shortcut-key`` sits on the form rather than the input: an input
+     cannot carry the ::after badge, and the form is what app.js focuses. #}
+  <form class="dock-search search-form" role="search" method="get" action="/search" data-shortcut="gf" data-shortcut-key="f">
+    <input class="input" type="search" name="q" value="{{ search_query }}" placeholder="Search tickets" aria-label="Search tickets">
+  </form>
   <a class="btn btn--primary dock-new" href="/new"{% if current == "new" %} aria-current="page"{% endif %} data-shortcut="gn" data-shortcut-key="n" title="New ticket (g n)" aria-label="New ticket"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg><span class="dock-new-label">New ticket</span></a>
   {% if speech_enabled %}<a class="btn dock-voice" href="/voice" data-shortcut="gv" data-shortcut-key="v" aria-label="Voice mode" title="Voice mode (g v)"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8h3l4-3v10l-4-3H4zM14 7.5a4 4 0 010 5M16.5 5a7 7 0 010 10"></path></svg><span class="dock-voice-label">Voice mode</span></a>{% endif %}
   <div class="dock-links">
@@ -304,7 +314,6 @@
     <button class="dock-link dock-link--more" type="button" popovertarget="dock-more">More</button>
     <div class="dock-more" id="dock-more" popover>
       <a class="dock-link" data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)" href="/archive"{% if current == "archive" %} aria-current="page"{% endif %}>Archive</a>
-      <a class="dock-link dock-link--search" data-shortcut="gf" data-shortcut-key="f" title="Search (g f)" href="/search"{% if current == "search" %} aria-current="page"{% endif %}>Search</a>
       <a class="dock-link" data-shortcut="gp" data-shortcut-key="p" title="Projects (g p)" href="/projects"{% if current == "repos" %} aria-current="page"{% endif %}>Projects</a>
       <a class="dock-link dock-link--settings" data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)" href="/settings"{% if current == "settings" %} aria-current="page"{% endif %}>Settings</a>
     </div>
