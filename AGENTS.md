@@ -1239,7 +1239,25 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `render_markdown` / `render_markdown_sections` are the only producers of
   `|safe` HTML the templates use; everything else is escaped by Jinja
   (`autoescape=True`, `StrictUndefined`). Do not add a second renderer or mark
-  user data safe. In the agent-reply path only, a top-level
+  user data safe. Every rendered code block carries a copy control. The
+  `fence` and `code_block` rules wrap markdown-it's own output, so escaping
+  and the `language-*` class stay its, in
+  `<div class="code"><button class="icon-btn code-copy" type="button"
+  data-copy-code aria-label="Copy the code">…</button><pre><code>…`. The
+  button holds no value: `app.js`'s one delegated copy handler reads the
+  sibling `<pre>`'s `textContent`, and duplicating the source into an
+  attribute would double the payload. The wrapper, not the `<pre>`, carries
+  the block's ground and insets the `<pre>` by the button's column: padding on
+  the scrolling `<pre>` does not keep a long line from passing under the
+  button. `render_markdown(text,
+  copy_buttons=False)` turns the control off through the markdown-it env, and
+  `ticket.step_view` passes it, because a step is live output the poll
+  replaces. Every copy button is hidden by the stylesheet and
+  revealed by `html.has-clipboard`, which `app.js` sets only when
+  `navigator.clipboard` exists: the API is absent outside a secure context,
+  and a button that could only fail must not flash on plain http. On a
+  hover-capable device the code button stays hidden until its block is
+  hovered or holds focus. In the agent-reply path only, a top-level
   `> [!QUESTION] ...` callout renders as a question card instead of a quote:
   `<div class="qcard" data-kind="choose-one|choose-many|free-text"
   data-question-index="N">` holding `<p class="qcard-q" data-text="...">`, an

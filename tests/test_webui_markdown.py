@@ -90,6 +90,29 @@ def test_bare_url_in_a_code_span_stays_text() -> None:
     assert "<code>curl https://example.com</code>" in rendered
 
 
+def test_code_blocks_get_a_copy_control() -> None:
+    rendered = render_markdown("```python\nx = 1 < 2\n```\n\n    indented <b>\n")
+
+    assert rendered.count('<div class="code">') == 2
+    assert rendered.count("data-copy-code") == 2
+    assert (
+        '<div class="code"><button class="icon-btn code-copy" type="button"' in rendered
+    )
+    assert 'aria-label="Copy the code"' in rendered
+    # markdown-it's own escaping and language class are kept by delegation.
+    assert '<code class="language-python">x = 1 &lt; 2\n</code>' in rendered
+    assert "<code>indented &lt;b&gt;\n</code>" in rendered
+    # The button copies the block's own content, so the source must not be
+    # duplicated into an attribute.
+    assert "data-copy=" not in rendered
+
+
+def test_code_copy_control_can_be_turned_off() -> None:
+    rendered = render_markdown("```\nx\n```\n", copy_buttons=False)
+
+    assert rendered == "<pre><code>x\n</code></pre>\n"
+
+
 def test_sections_split_on_h1_and_are_closed_by_default() -> None:
     rendered = render_markdown_sections("# One\n\nfirst body\n\n# Two\n\nsecond body\n")
 

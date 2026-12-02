@@ -87,6 +87,58 @@ _MD.renderer.rules["table_open"] = _table_open
 _MD.renderer.rules["table_close"] = _table_close
 
 
+#: The copy control on a rendered code block.  Its handler is delegated in
+#: ``static/app.js``, which copies the sibling ``<pre>``'s text, so the source
+#: is not repeated in a ``data-`` attribute: that would double the payload of
+#: every block for no gain.
+_CODE_COPY_BUTTON = (
+    '<button class="icon-btn code-copy" type="button" data-copy-code '
+    'aria-label="Copy the code">'
+    '<svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true">'
+    '<path d="M7 7h9v9H7zM4 13V4h9"></path></svg></button>'
+)
+
+#: The renderer's own rules, kept so the wrapping rules below can delegate to
+#: them: the escaping and the language class must stay exactly as markdown-it
+#: emits them, since this module's output is the only HTML marked safe.
+_fence_rule = _MD.renderer.rules["fence"]
+_code_block_rule = _MD.renderer.rules["code_block"]
+
+
+def _wrap_code_block(rendered: str) -> str:
+    """Put the copy control and a positioning wrapper around one block."""
+    return f'<div class="code">{_CODE_COPY_BUTTON}{rendered}</div>'
+
+
+def _fence_with_copy(
+    tokens: Sequence[Token], idx: int, options: OptionsDict, env: EnvType
+) -> str:
+    """Render a fenced block with its copy control.
+
+    ``env["code_copy"]`` is how :func:`render_markdown` turns the control off;
+    a caller that renders without setting it gets the control, which is what
+    every surface wants except a live turn's steps.
+    """
+    rendered = _fence_rule(tokens, idx, options, env)
+    if not env.get("code_copy", True):
+        return rendered
+    return _wrap_code_block(rendered)
+
+
+def _code_block_with_copy(
+    tokens: Sequence[Token], idx: int, options: OptionsDict, env: EnvType
+) -> str:
+    """Render an indented block with its copy control."""
+    rendered = _code_block_rule(tokens, idx, options, env)
+    if not env.get("code_copy", True):
+        return rendered
+    return _wrap_code_block(rendered)
+
+
+_MD.renderer.rules["fence"] = _fence_with_copy
+_MD.renderer.rules["code_block"] = _code_block_with_copy
+
+
 def _question_card_render(
     tokens: Sequence[Token], idx: int, options: OptionsDict, env: EnvType
 ) -> str:
@@ -188,9 +240,16 @@ def _heading_level(token: Token) -> int | None:
     return int(token.tag[1:])
 
 
-def render_markdown(text: str) -> str:
-    """Render *text* as safe HTML: CommonMark plus tables, no raw HTML."""
-    return _MD.render(text)
+def render_markdown(text: str, *, copy_buttons: bool = True) -> str:
+    """Render *text* as safe HTML: CommonMark plus tables, no raw HTML.
+
+    ``copy_buttons`` puts a copy control on every code block.  The running
+    turn's steps turn it off: a step is transient live output that the poll
+    replaces mid-scroll, so a button there would appear and vanish with it.
+    """
+    env: EnvType = {"code_copy": copy_buttons}
+    tokens = _MD.parse(text, env)
+    return _MD.renderer.render(tokens, _MD.options, env)
 
 
 def markdown_to_text(text: str) -> str:

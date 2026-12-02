@@ -815,10 +815,14 @@ def step_view(step: TurnStep) -> StepView:
     A text step is rendered with the plain Markdown renderer, never with
     ``render_markdown_sections``: steps must never contain a question card,
     because ``questions.js`` attaches answer controls to cards and a step is
-    not something a human can answer.
+    not something a human can answer.  ``copy_buttons=False`` is for the same
+    reason: the poll replaces a step's HTML as the turn moves on, so a copy
+    control there would come and go with the text it copies.
     """
     if step.kind == "text":
-        return StepView(kind="text", html=render_markdown(step.text))
+        return StepView(
+            kind="text", html=render_markdown(step.text, copy_buttons=False)
+        )
     return StepView(kind="tool", tool=step.tool or "", summary=step.text)
 
 

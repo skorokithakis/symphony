@@ -470,17 +470,37 @@
 
   /* ---------- one-off behaviours, present only on their own pages ---------- */
 
-  /* Copy buttons: the Details workspace path and session id, and each thread
-   * entry's stored Markdown.  Delegated, so the entries the ticket page's poll
-   * appends get a working button too; a per-button listener would miss them.
-   * The button's original icon is captured once and restored after the check
-   * mark, so clicking again during the feedback does not replace the check
-   * with itself. */
+  /* Copy buttons: the Details workspace path and session id, each thread
+   * entry's stored Markdown, and each rendered code block.  Delegated, so the
+   * entries the ticket page's poll appends get a working button too; a
+   * per-button listener would miss them.
+   *
+   * A code button names no value: its text is the sibling <pre>'s content, so
+   * the block is not copied into a second attribute.  The button's original
+   * icon is captured once and restored after the check mark, so clicking again
+   * during the feedback does not replace the check with itself.
+   *
+   * The Clipboard API is missing outside a secure context, so the stylesheet
+   * hides every copy button until this class is present.  Hidden by default,
+   * rather than shown and then removed, keeps a button from flashing on plain
+   * http where it could only fail. */
+  if (navigator.clipboard) {
+    document.documentElement.classList.add("has-clipboard");
+  }
+
   var copyRestore = new WeakMap();
   document.addEventListener("click", function (event) {
-    var button = event.target.closest("[data-copy]");
-    var text = button && button.getAttribute("data-copy");
-    if (!text || !navigator.clipboard) {
+    var button = event.target.closest("[data-copy], [data-copy-code]");
+    if (!button || !navigator.clipboard) {
+      return;
+    }
+    var text = button.getAttribute("data-copy");
+    if (button.hasAttribute("data-copy-code")) {
+      var block = button.closest(".code");
+      var pre = block && block.querySelector("pre");
+      text = pre ? pre.textContent : null;
+    }
+    if (text === null) {
       return;
     }
     navigator.clipboard

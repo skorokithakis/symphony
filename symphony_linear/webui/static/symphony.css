@@ -1114,6 +1114,43 @@ body.sym { min-height: 100dvh; }
   font: 400 13px/1.55 var(--font-mono); color: var(--ink); tab-size: 4;
 }
 .md pre code { background: none; padding: 0; font: inherit; }
+
+/* A copy control on every code block.  The wrapper carries the block's own
+   ground and insets the <pre> from its right edge, so the button's column is
+   never part of the scrolling code.  Right padding on the <pre> alone cannot
+   do that: a long line scrolls under the padding at the far end of the
+   content, which leaves the button sitting on top of text.  The button stays
+   out of the <pre> so that the copied textContent never includes it. */
+.code {
+  position: relative;
+  background: var(--sunken); border-radius: var(--r2);
+}
+.code > pre { background: none; }
+.alert .code { background: var(--paper); }
+.code .code-copy {
+  position: absolute; top: var(--s2); right: var(--s2);
+  width: 32px; height: 32px; border-radius: var(--r1);
+  background: var(--surface); color: var(--ink-2); box-shadow: var(--shadow-1);
+  transition: opacity var(--dur) var(--ease), background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+/* The gutter and the height the button needs exist only where the button can
+   work.  Without the Clipboard API app.js never reveals it, and the block
+   keeps its previous full width and height; an empty block would otherwise be
+   too short for a button that is not drawn. */
+html.has-clipboard .code { padding-right: 44px; min-height: var(--tap); }
+/* A device with a pointer can hover to reveal the button, so it stays quiet
+   over the code until then; a touch device has no hover, so it is always
+   visible there. */
+@media (hover: hover) {
+  .code .code-copy { opacity: 0; }
+  .code:hover .code-copy, .code:focus-within .code-copy { opacity: 1; }
+}
+
+/* Every copy button needs the asynchronous Clipboard API, which exists only
+   in a secure context.  Hidden by default and revealed by the class app.js
+   puts on <html>, so none of them appears on plain http. */
+[data-copy], [data-copy-code] { display: none; }
+html.has-clipboard [data-copy], html.has-clipboard [data-copy-code] { display: inline-flex; }
 .scroll-x { overflow-x: auto; }
 .md table { border-collapse: collapse; min-width: 100%; font-size: var(--t-sm); }
 /* Cells wrap at every width. The minimum width keeps a many-column table from

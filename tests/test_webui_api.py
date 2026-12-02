@@ -475,6 +475,10 @@ class TestTicketStepsPoll:
                 ticket.id,
                 AgentStep(kind="tool", tool="<b>bash</b>", text="a & b"),
             )
+            activity.record_step(
+                ticket.id,
+                AgentStep(kind="text", text="```\nprint(1)\n```"),
+            )
 
             data = _get_json(port, f"/api/tickets/{ticket.id}")
 
@@ -483,6 +487,10 @@ class TestTicketStepsPoll:
         assert "qcard" not in html
         assert "&lt;b&gt;bash&lt;/b&gt;" in html
         assert "a &amp; b" in html
+        # A step is live output the poll replaces, so its code blocks carry no
+        # copy control.
+        assert "print(1)" in html
+        assert "data-copy-code" not in html
 
 
 # ---------------------------------------------------------------------------
