@@ -250,6 +250,10 @@ body.sym { min-height: 100dvh; }
    under Archive. */
 .dock-link--settings { display: none; }
 .dock-link--search { display: none; }
+/* Voice mode is a rail destination, not a thumb-row one: the phone keeps the
+   header's speaker icon (and hides this link), while the rail shows the link
+   and hides the icon. */
+.dock-link--voice { display: none; }
 .settings-gear[aria-current="page"] { display: none; }
 .search-icon[aria-current="page"] { display: none; }
 
@@ -1749,6 +1753,10 @@ dialog.confirm:not([open]) { display: none; }
   .bar .settings-gear { display: none; }
   /* Same for the phone's search glass: the dock's Search link replaces it. */
   .bar .search-icon { display: none; }
+  /* The rail's Voice mode link replaces the header's speaker, whose extra
+     icon pushed the Push bell onto a second row at 232 px. */
+  .bar .voice-link { display: none; }
+  .dock-link--voice { display: inline-flex; }
 }
 
 /* The saved indicator is quiet until it has something to say.  Its two icons
@@ -1767,3 +1775,118 @@ dialog.confirm:not([open]) { display: none; }
 /* A failed request, shown above the composer rather than as a browser error
    page.  It is outside the form, so showing it cannot disturb the text. */
 #page-error { margin: var(--s3) var(--s4); }
+
+/* ---------- Voice mode ----------
+
+   A focused page: one large action, one ticket card, one transcript.  The page
+   hides its dock, so this is the screen for as long as the mode runs.
+
+   The large action is the mode's only primary control and changes with the
+   state, so the styling hangs off the page's data-state rather than off classes
+   the script would have to keep in step.  The waiting action is deliberately
+   dashed and inert: it is a status, not something to tap. */
+
+.voice-toggle {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  min-height: var(--tap); padding: 0 var(--s3);
+  border: 1px solid var(--rule-2); border-radius: var(--r-round);
+  background: var(--surface); color: var(--ink-2);
+  font: 500 var(--t-sm)/1 var(--font-text); cursor: pointer;
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.voice-toggle:hover { border-color: var(--ink-3); color: var(--ink); }
+.voice-toggle-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
+.voice-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--ink); }
+.voice-toggle[aria-pressed="true"] .voice-toggle-dot { background: var(--accent); }
+
+.voice {
+  display: flex; flex-direction: column; gap: var(--s3);
+  flex: 1 0 auto; min-height: 0;
+  padding: var(--s3) var(--s4) calc(var(--s4) + env(safe-area-inset-bottom));
+}
+/* The script shows and hides controls with the hidden attribute, which the
+   display rules below would otherwise beat. */
+.voice > [hidden], .voice-small > [hidden] { display: none; }
+
+.voice-queue { font-size: var(--t-sm); color: var(--ink-3); text-align: center; }
+
+.voice-ticket {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--rule); border-radius: var(--r3);
+  background: var(--surface);
+}
+.voice-id { font: 400 var(--t-xs)/1.4 var(--font-mono); color: var(--ink-3); }
+.voice-title { font-size: var(--t-lg); font-weight: 600; line-height: var(--lh-tight); }
+
+.voice-transcript {
+  flex: 0 1 auto; min-height: 110px; max-height: 30dvh; overflow-y: auto;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--rule); border-radius: var(--r2);
+  background: var(--sunken); color: var(--ink);
+  font-size: var(--t-lg); line-height: 1.45;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.voice-transcript:empty::before { content: "Listening…"; color: var(--ink-3); }
+
+.voice-action {
+  flex: 1 1 auto; min-height: 200px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--s2); padding: var(--s5);
+  border: 2px solid var(--rule-2); border-radius: 28px;
+  background: var(--surface); color: var(--ink); cursor: pointer;
+  font: 600 30px/1.1 var(--font-text);
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.voice-action:active { transform: translateY(1px); }
+.voice-action-sub { font-size: var(--t-sm); font-weight: 400; opacity: 0.72; }
+
+/* Start and Answer now are the page's primary actions; Send is the one
+   action that changes anything outside this page, so it takes the accent. */
+.voice[data-state="off"] .voice-action,
+.voice[data-state="reading"] .voice-action {
+  background: var(--ink); border-color: var(--ink); color: var(--paper);
+}
+.voice[data-state="review"] .voice-action {
+  background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+}
+.voice[data-state="waiting"] .voice-action {
+  border-style: dashed; background: transparent; color: var(--ink-3); cursor: default;
+}
+.voice[data-state="listening"] .voice-action { border-color: var(--accent); }
+
+/* The microphone replaces the label's usual weight while listening.  The
+   ring is decoration only; the ring's animation is suppressed for anyone who
+   asked for reduced motion by the shared stylesheet rule. */
+.voice-ring {
+  display: none; width: 76px; height: 76px; border-radius: 50%;
+  border: 3px solid var(--accent);
+  align-items: center; justify-content: center;
+  box-shadow: 0 0 0 10px color-mix(in srgb, var(--accent) 15%, transparent),
+    0 0 0 22px color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.voice[data-state="listening"] .voice-ring { display: flex; }
+.voice-ring .ic { width: 32px; height: 32px; }
+
+.voice-small { display: flex; gap: var(--s2); }
+.voice-small .btn { flex: 1; }
+
+.voice-hint {
+  min-height: 2.8em; font-size: var(--t-sm); line-height: 1.4;
+  color: var(--ink-3); text-align: center;
+}
+
+/* The focused page is one column at every width: the dock is gone and there is
+   nothing for the rail to hold, so the grid layout the other pages use would
+   leave an empty column.  The action stays the largest thing on the screen. */
+@container sym (min-width: 800px) {
+  .app--voice { display: flex; height: 100dvh; overflow: hidden; }
+  .app--voice > .bar { flex: none; padding: var(--s3) var(--s5); background: transparent; }
+  .app--voice > .voice {
+    width: 100%; max-width: var(--measure); margin: 0 auto;
+    padding: var(--s2) var(--s5) var(--s5);
+  }
+  .voice-action { min-height: 280px; }
+  .voice-hint { min-height: 1.4em; }
+}

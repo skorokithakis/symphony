@@ -18,6 +18,9 @@ _CONTENT_TYPES = {
     # The composer's select chevron: an image, so a wrong type makes it
     # invisible rather than broken-looking.
     ".svg": "image/svg+xml",
+    # The dictation cue tones.  A wrong type makes the browser refuse to play
+    # them, which is silent on the page and easy to miss.
+    ".wav": "audio/wav",
     ".webmanifest": "application/manifest+json",
     ".woff2": "font/woff2",
     ".txt": "text/plain; charset=utf-8",

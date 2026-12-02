@@ -252,6 +252,13 @@
 <a class="icon-btn settings-gear" href="/settings" aria-label="Settings" title="Settings"{% if current == "settings" %} aria-current="page"{% endif %}><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.08 7.9L16.89 8.78L16.89 11.22L15.08 12.1L15.73 14.02L14.02 15.73L12.1 15.08L11.22 16.89L8.78 16.89L7.9 15.08L5.98 15.73L4.27 14.02L4.92 12.1L3.11 11.22L3.11 8.78L4.92 7.9L4.27 5.98L5.98 4.27L7.9 4.92L8.78 3.11L11.22 3.11L12.1 4.92L14.02 4.27L15.73 5.98Z"></path><circle cx="10" cy="10" r="2.5"></circle></svg></a>
 {%- endmacro %}
 
+{# The voice mode link on the home header.  It is rendered only when speech is
+   enabled, because /voice is registered only then and an unconfigured daemon
+   answers 404 for it. #}
+{% macro voice_link() -%}
+<a class="icon-btn voice-link" href="/voice" aria-label="Voice mode" title="Voice mode"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8h3l4-3v10l-4-3H4zM14 7.5a4 4 0 010 5M16.5 5a7 7 0 010 10"></path></svg></a>
+{%- endmacro %}
+
 {# The Web Push opt-in bell.  It is rendered only when the daemon has a push
    store, and push.js reveals it only for a browser that can subscribe and has
    not subscribed yet.  The VAPID public key rides in a data attribute because
@@ -287,7 +294,7 @@
    popover container becomes part of the rail's link column (``display:
    contents``), which is why the DOM order here is already the rail's order:
    Tickets, Archive, Search, Projects, Settings. #}
-{% macro dock(current, needs_input_count) -%}
+{% macro dock(current, needs_input_count, speech_enabled=False) -%}
 <nav class="dock" aria-label="Main">
   <a class="btn btn--primary" href="/new"{% if current == "new" %} aria-current="page"{% endif %} data-shortcut="gn" data-shortcut-key="n" title="New ticket (g n)"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg>New ticket</a>
   <div class="dock-links">
@@ -296,6 +303,7 @@
     <div class="dock-more" id="dock-more" popover>
       <a class="dock-link" data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)" href="/archive"{% if current == "archive" %} aria-current="page"{% endif %}>Archive</a>
       <a class="dock-link dock-link--search" data-shortcut="gf" data-shortcut-key="f" title="Search (g f)" href="/search"{% if current == "search" %} aria-current="page"{% endif %}>Search</a>
+      {% if speech_enabled %}<a class="dock-link dock-link--voice" href="/voice"{% if current == "voice" %} aria-current="page"{% endif %}>Voice mode</a>{% endif %}
       <a class="dock-link" data-shortcut="gp" data-shortcut-key="p" title="Projects (g p)" href="/projects"{% if current == "repos" %} aria-current="page"{% endif %}>Projects</a>
       <a class="dock-link dock-link--settings" data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)" href="/settings"{% if current == "settings" %} aria-current="page"{% endif %}>Settings</a>
     </div>

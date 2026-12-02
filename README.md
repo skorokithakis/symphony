@@ -42,6 +42,10 @@ For a quick tour with more screenshots, see
   when a ticket needs you.
 - **Dictation.** Speak the ticket or the reply instead of typing it (needs a
   [Soniox](https://soniox.com) key).
+- **Voice mode.** On your phone, a single page reads each unread Needs Input
+  reply aloud, listens to your answer and sends it when you tap Send (needs
+  Anthropic and Soniox keys). See
+  [Voice mode](https://github.com/skorokithakis/symphony/blob/master/docs/voice-mode.md).
 - **Attachments.** Add screenshots and files to a ticket or a reply. Images go
   to the model as image input.
 - **Titles and summaries.** With an Anthropic key, tickets get a title
@@ -199,6 +203,9 @@ The full list is in
 - [Web UI](https://github.com/skorokithakis/symphony/blob/master/docs/web-ui.md):
   ticket states, the reply box, projects, models, attachments, titles,
   dictation, notifications, the agent API and the reverse proxy.
+- [Voice mode](https://github.com/skorokithakis/symphony/blob/master/docs/voice-mode.md):
+  reading unread replies aloud from a phone, answering by voice, and what it
+  needs.
 - [Configuration](https://github.com/skorokithakis/symphony/blob/master/docs/configuration.md):
   the annotated `config.yaml`, model names, per-repository setup scripts,
   secrets and manual QA.

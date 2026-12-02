@@ -109,8 +109,10 @@ _SERVE_POLL_INTERVAL = 0.1  # seconds — keeps stop() responsive in tests
 #: configured: the speak button plays the audio from this server's streamed
 #: ``GET`` (the ``'self'`` source), falls back to a fetched blob, and unlocks
 #: the audio element with a very short ``data:`` clip.  Those are the only
-#: media sources it needs.  Every other page keeps the original policy, byte
-#: for byte.
+#: media sources it needs.  Dictation alone needs ``'self'`` and ``data:``: the
+#: cue tones are two static WAVs and the tone element is unlocked by the same
+#: short silent ``data:`` clip.  Every other page keeps the original policy,
+#: byte for byte.
 
 
 def _build_csp(
@@ -119,7 +121,12 @@ def _build_csp(
     connect_src = "connect-src 'self'"
     if dictation:
         connect_src = f"{connect_src} {transcription_websocket_origin(region)}"
-    media_src = "media-src 'self' blob: data:; " if speech else ""
+    if speech:
+        media_src = "media-src 'self' blob: data:; "
+    elif dictation:
+        media_src = "media-src 'self' data:; "
+    else:
+        media_src = ""
     return (
         "default-src 'none'; "
         "script-src 'self'; "

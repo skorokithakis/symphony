@@ -1652,6 +1652,23 @@ class TestSonioxDictation:
         assert "script-src 'self';" in policy
         assert "frame-ancestors 'none'" in policy
 
+    def test_csp_allows_the_dictation_tones_with_a_key(self, tmp_path: Path) -> None:
+        # The cue tones are static WAVs and the tone element is unlocked with
+        # a silent data: clip.  Without both sources default-src 'none' blocks
+        # them silently, which nobody would notice until a phone stayed quiet.
+        with _running_server(tmp_path, soniox_api_key="long-lived-soniox-key") as (
+            port,
+            _tracker,
+            _state,
+        ):
+            _status, headers, _body = _request(port, "GET", "/")
+
+        policy = headers["Content-Security-Policy"]
+        assert "media-src 'self' data:;" in policy
+        # The blob: fallback belongs to reading replies aloud, not to a cue.
+        assert "blob:" not in policy
+        assert "connect-src 'self' wss://stt-rt.soniox.com;" in policy
+
     def test_temporary_key_route_is_absent_without_a_key(self, tmp_path: Path) -> None:
         with _running_server(tmp_path) as (port, _tracker, _state):
             status, _headers, _body = _request(
@@ -1815,6 +1832,18 @@ class TestStaticFiles:
         assert status == 200
         assert headers["Content-Type"] == "image/svg+xml"
         assert b"<svg" in body
+
+    @pytest.mark.parametrize("name", ["tone-start.wav", "tone-stop.wav"])
+    def test_dictation_tones_are_served_as_wav(self, name: str, tmp_path: Path) -> None:
+        # A wrong content type is blocked by nosniff, so the cue would silently
+        # never play; WAV is the one format every browser decodes without a
+        # codec negotiation.
+        with _running_server(tmp_path) as (port, _tracker, _state):
+            status, headers, body = _request(port, "GET", f"/static/{name}")
+
+        assert status == 200
+        assert headers["Content-Type"] == "audio/wav"
+        assert body.startswith(b"RIFF")
 
     @pytest.mark.parametrize(
         ("name", "marker"),

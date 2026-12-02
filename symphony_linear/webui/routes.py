@@ -104,6 +104,15 @@ from symphony_linear.webui.ticket import (
     ticket_page,
 )
 from symphony_linear.webui.views import archive, home, metrics_page, next_ticket, search
+from symphony_linear.webui.voice import (
+    api_speech_text,
+    api_speech_text_audio,
+    api_title_speech,
+    api_title_speech_audio,
+    api_voice_queue,
+    api_voice_reply,
+    voice_page,
+)
 
 _TICKET_EDIT = re.compile(r"^/tickets/(?P<ticket_id>[^/]+)/edit$")
 _TICKET_START = re.compile(r"^/tickets/(?P<ticket_id>[^/]+)/start$")
@@ -126,6 +135,14 @@ _API_TICKET_FILE = re.compile(
 _API_TICKET_COMMENT_SPEECH = re.compile(
     r"^/api/tickets/(?P<ticket_id>[^/]+)/comments/(?P<comment_id>[^/]+)/speech$"
 )
+_API_TICKET_TITLE_SPEECH = re.compile(
+    r"^/api/tickets/(?P<ticket_id>[^/]+)/title-speech$"
+)
+#: Voice mode's reply, separate from the composer's Send because it must not
+#: consume another tab's draft, answers or pending files.
+_API_TICKET_VOICE_REPLY = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/voice-reply$")
+_API_SPEECH_TEXT = re.compile(r"^/api/speech/text$")
+_API_SPEECH_TEXT_AUDIO = re.compile(r"^/api/speech/text/(?P<digest>[0-9a-f]{64})$")
 
 _FILES = re.compile(r"^/files/(?P<ticket_id>[^/]+)/(?P<name>[^/]+)$")
 
@@ -272,25 +289,52 @@ SONIOX_KEY_ROUTE: Route = Route(
 #: Reading an agent reply aloud needs both the Anthropic key (the listening
 #: script) and the Soniox key (the audio), so it is absent unless both are set.
 #: The POST starts generation and costs money; the GET on the same path streams
-#: the entry it made, which is why the two are separate routes.
+#: the entry it made, which is why the two are separate routes.  The page shell,
+#: the voice queue and the two clips that need no script (the ticket title and a
+#: capped read-back) share that gate, so a daemon without the keys answers 404
+#: for all of them.
+VOICE_PAGE_ROUTE: Route = Route("GET", re.compile(r"^/voice$"), voice_page)
+VOICE_QUEUE_ROUTE: Route = Route(
+    "GET", re.compile(r"^/api/voice/queue$"), api_voice_queue
+)
+VOICE_REPLY_ROUTE: Route = Route("POST", _API_TICKET_VOICE_REPLY, api_voice_reply)
 SPEECH_ROUTE: Route = Route("POST", _API_TICKET_COMMENT_SPEECH, api_speech)
 SPEECH_AUDIO_ROUTE: Route = Route("GET", _API_TICKET_COMMENT_SPEECH, api_speech_audio)
+TITLE_SPEECH_ROUTE: Route = Route("POST", _API_TICKET_TITLE_SPEECH, api_title_speech)
+TITLE_SPEECH_AUDIO_ROUTE: Route = Route(
+    "GET", _API_TICKET_TITLE_SPEECH, api_title_speech_audio
+)
+SPEECH_TEXT_ROUTE: Route = Route("POST", _API_SPEECH_TEXT, api_speech_text)
+SPEECH_TEXT_AUDIO_ROUTE: Route = Route(
+    "GET", _API_SPEECH_TEXT_AUDIO, api_speech_text_audio
+)
 
 
 def routes_for(config: AppConfig) -> tuple[Route, ...]:
     """Return the routes enabled by *config*.
 
-    Two routes are conditional today.  Without ``webui.soniox_api_key`` the
+    Three routes are conditional today.  Without ``webui.soniox_api_key`` the
     temporary-key route is absent, so ``/api/soniox-key`` is an unknown route
-    and the page never renders the microphone button.  The speak routes are
-    present only when both ``webui.anthropic_api_key`` and
-    ``webui.soniox_api_key`` are set, for the same reason: a click must not
-    reach an endpoint that cannot produce audio.
+    and the page never renders the microphone button.  The speak routes, the
+    voice page and its endpoints are present only when both
+    ``webui.anthropic_api_key`` and ``webui.soniox_api_key`` are set, for the
+    same reason: a click must not reach an endpoint that cannot produce audio.
     """
     webui = config.webui
     routes = ROUTES
     if webui is not None and webui.soniox_api_key is not None:
         routes = (*routes, SONIOX_KEY_ROUTE)
     if speech_is_enabled(config):
-        routes = (*routes, SPEECH_ROUTE, SPEECH_AUDIO_ROUTE)
+        routes = (
+            *routes,
+            VOICE_PAGE_ROUTE,
+            VOICE_QUEUE_ROUTE,
+            VOICE_REPLY_ROUTE,
+            SPEECH_ROUTE,
+            SPEECH_AUDIO_ROUTE,
+            TITLE_SPEECH_ROUTE,
+            TITLE_SPEECH_AUDIO_ROUTE,
+            SPEECH_TEXT_ROUTE,
+            SPEECH_TEXT_AUDIO_ROUTE,
+        )
     return routes

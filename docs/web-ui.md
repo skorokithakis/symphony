@@ -498,6 +498,12 @@ seconds after the recognised text last changed. The final words stay in the box
 and nothing is sent. The editor's ticket-text box keeps recording until you
 click the button.
 
+Recording beeps as well. One short tone sounds when the microphone is ready,
+and another when the reply box stops by itself after the pause. A manual stop,
+a Send or a Start stays quiet, because you asked for it. The tones are small
+local audio files and the first tap on the page unlocks them; a browser that
+blocks them still records normally.
+
 The long-lived key stays on the daemon. Each recording first asks
 `POST /api/soniox-key` for a single-use temporary key that has 60 seconds in
 which to open the connection; the answer also names the WebSocket URL. The
@@ -571,6 +577,10 @@ permissions. Without it Soniox refuses the request and the button shows
 Soniox's message, which says that the key does not have the permission. A
 change to the key's permissions takes effect on the next click. Speech needs
 JavaScript; without it the button does nothing.
+
+Voice mode builds on the same two clips and the same dictation session to answer
+from a phone: it reads each unread Needs Input reply, listens, and sends on a
+tap. It is on its own page, [Voice mode](voice-mode.md).
 
 ## Notifications
 

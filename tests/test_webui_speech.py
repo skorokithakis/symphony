@@ -254,12 +254,15 @@ class TestGate:
         [
             {},
             {"anthropic_api_key": _ANTHROPIC_KEY},
-            {"soniox_api_key": _SONIOX_KEY},
         ],
     )
     def test_csp_gains_no_media_sources_without_both_keys(
         self, tmp_path: Path, keys: dict[str, str]
     ) -> None:
+        # The Soniox-only case is left out on purpose: it enables dictation,
+        # whose cue tones need media-src 'self' data: (asserted in
+        # tests/test_webui_server.py's TestSonioxDictation).  Speech itself is
+        # still absent here, so its blob: fallback must not appear.
         with _running_server(tmp_path, **keys) as (port, _tracker, _state):
             _status, headers, _body = _request(port, "GET", "/")
 

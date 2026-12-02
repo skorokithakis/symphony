@@ -98,9 +98,10 @@ symphony_linear/
 docs/               End-user reference, one file per topic; docs/images/ holds the screenshots
 site/               Public project page: plain HTML and CSS, no build step, linking the fonts,
                     icon and docs/images by symbolic link
-misc/screenshots.py Regenerates the eleven web UI screenshots in docs/images/ from fake tickets:
-                    editor-desktop, images-desktop, steps-desktop and four phone demo frames join
-                    the four shots of the ticket list and a ticket
+misc/screenshots.py Regenerates the thirteen web UI screenshots in docs/images/ from fake tickets:
+                    editor-desktop, images-desktop, steps-desktop, two voice-mode phone
+                    frames and four phone demo frames join the four shots of the ticket
+                    list and a ticket
 tests/              pytest, mostly unit with mocks; integration tests marked `integration` (shell out to `bwrap`/`git` — they never call the real `opencode`, `omp`, `pi` or `claude` binary or any LLM)
 ```
 
@@ -973,7 +974,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   producer that fails mid-stream (Soniox drops the connection) removes the
   entry, wakes the readers so their responses end, and the next click
   generates again. The mp3 lives in `WebUIApp.speech_cache` (in memory, newest
-  50, keyed by comment id and body) and is never written to disk; a restart
+  50, keyed by a prefixed id and body) and is never written to disk; a restart
   regenerates it. `static/speech.js` drives the button through one page-wide
   `Audio` element: the click starts that element with a short silent `data:`
   clip before the POST, which is what makes the later `play()` allowed on
@@ -1006,6 +1007,21 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   key provided". The temporary-key answer carries the WebSocket URL so the
   page holds no host, and `_build_csp` takes the region for its dictation
   origin. An unknown region is rejected by the config model.
+  Voice mode adds two more clips and one page behind the same gate.
+  `GET /voice` is the page shell and `GET /api/voice/queue` lists the tickets to
+  read — the home page's Needs Input group, in its order, without failed
+  tickets and keeping only a ticket whose newest agent reply is unread by the
+  seen marker — each item naming that comment and the POST URLs the page needs.
+  Both are read-only GETs. `POST /api/tickets/<ticket>/title-speech` speaks
+  `Ticket: <display title>` with no Anthropic call and takes only the ticket
+  id. The read-back endpoint is the one exception to "a comment id, never
+  text": `POST /api/speech/text` takes `{"text": ...}` capped at 2000
+  characters, behind Basic auth and the same-origin check like every write, and
+  answers with `GET /api/speech/text/<sha256>` so the address carries a hash of
+  the text rather than the text itself. All three kinds share
+  `speech_cache`, so only a comment id is an unprefixed cache key; the title
+  and read-back entries are prefixed `title:` and `text:` and can never collide
+  with one.
 - **Every web UI request goes through one dispatch choke point.**
   `_WebUIHandler.handle_one_request` parses the request and `_dispatch` does,
   in order: authentication (Basic for the browser routes, including static

@@ -19,11 +19,11 @@ through the normal tracker methods, so bot comments get their real footer.
 The live steps are seeded into a :class:`TurnActivity` directly, which is the
 same in-memory record the orchestrator writes while a turn runs.
 
-Eleven PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
+Thirteen PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
 ticket (desktop and phone), the ticket editor, a ticket whose text and agent
-reply both carry a screenshot, a page showing a running turn's steps, and four
-phone frames of one ticket updating live.  Everything else is deleted with the
-temporary workspace.
+reply both carry a screenshot, a page showing a running turn's steps, two
+phone frames of voice mode, and four phone frames of one ticket updating live.
+Everything else is deleted with the temporary workspace.
 
 The four phone frames are a flipbook: the demo ticket's page is rendered at
 the same viewport in every frame, with the step list growing from frame to
@@ -964,6 +964,84 @@ def _scroll_ticket(page: Page, *, mode: Literal["human", "end", "text"]) -> None
     page.wait_for_timeout(250)
 
 
+#: The answer the Review frame shows.  It is a plausible reply to the first
+#: seeded Needs Input ticket, and it is fixed here because the page's real
+#: dictation needs a microphone and Soniox.
+_VOICE_ANSWER = "Return 429 with a Retry-After header, and make the limit configurable."
+
+
+def _capture_voice(
+    browser: Browser,
+    url: str,
+    *,
+    reading_path: Path,
+    review_path: Path,
+    transcript: str,
+) -> None:
+    """Capture the voice page in its Reading and Review states.
+
+    The page is driven through its real controls.  Only the two things that
+    would leave this machine are stubbed: the start and reply clips' POSTs
+    never answer, so the page stays in Reading with the ticket on screen, and
+    ``Sym.dictate`` answers with *transcript* at once, so Review is reached
+    without a microphone.  The queue itself is still fetched from the daemon,
+    which keeps the identifiers and titles in step with the seeded store.
+
+    Reading is where the site's first phone frame comes from, and the same
+    page's Answer now button then leads to Review.  One context produces both
+    images, so they are the same session and the queue line agrees.
+    """
+    context = browser.new_context(
+        viewport={"width": 390, "height": 844},
+        device_scale_factor=2,
+        color_scheme="dark",
+        http_credentials={"username": _USERNAME, "password": _PASSWORD},
+    )
+    try:
+        page = context.new_page()
+        page.goto(url, wait_until="load")
+        _settle(page)
+        # The real app.js has already published window.Sym, and voice.js holds
+        # that same object, so replacing methods here intercepts every later
+        # call without touching the page's own copy of the script.
+        page.evaluate(
+            """transcript => {
+              const Sym = window.Sym;
+              Sym.postJSON = function (url) {
+                if (url.indexOf("speech") !== -1) {
+                  return new Promise(function () {});
+                }
+                return Promise.resolve({});
+              };
+              Sym.playTone = function () { return Promise.resolve(); };
+              Sym.dictate = function (options) {
+                if (options && typeof options.onText === "function") {
+                  options.onText(transcript);
+                }
+                return {
+                  promise: Promise.resolve(transcript),
+                  stop: function () {},
+                  cancel: function () {},
+                };
+              };
+            }""",
+            transcript,
+        )
+        page.click("#voice-toggle")
+        page.wait_for_selector('#voice[data-state="reading"]')
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(reading_path), type="png", animations="disabled")
+        # Answer now stops a clip that is not playing and starts the stubbed
+        # dictation, which resolves with the transcript, so Review follows
+        # without any waiting on the audio.
+        page.click("#voice-action")
+        page.wait_for_selector('#voice[data-state="review"]')
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(review_path), type="png", animations="disabled")
+    finally:
+        context.close()
+
+
 def _capture(
     browser: Browser,
     url: str,
@@ -1093,6 +1171,18 @@ def main() -> None:
                         # leaving a group heading with no visible ticket.
                         height=900,
                         color_scheme="dark",
+                    )
+                    # Voice mode comes before the ticket page is opened: that
+                    # page marks the agent replies it shows as seen, which would
+                    # shrink the voice queue to one ticket before it is shot.
+                    # The queue here is the seeded Needs Input group, so the
+                    # frame shows "Ticket 1 of 2".
+                    _capture_voice(
+                        browser,
+                        base + "/voice",
+                        reading_path=_IMAGES / "voice-reading-mobile.png",
+                        review_path=_IMAGES / "voice-review-mobile.png",
+                        transcript=_VOICE_ANSWER,
                     )
                     _capture(
                         browser,

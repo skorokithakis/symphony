@@ -83,6 +83,7 @@ def _render(request: Request, page: ReposPage, *, status: int = 200) -> Response
             app_class="app app--home",
             page=page,
             needs_input_count=needs_input_count(request),
+            speech_enabled=request.app.speech_enabled,
             push_public_key=request.app.push_public_key,
         ),
         status=status,

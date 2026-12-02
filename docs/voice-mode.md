@@ -1,0 +1,94 @@
+# Voice mode
+
+Voice mode is one page in the built-in web UI that reads your unread Needs
+Input replies aloud, one at a time, and turns your spoken answer into a reply.
+It is for answering from a phone without typing. It needs the web UI backend:
+there is no voice mode for a Linear or GitHub daemon.
+
+It needs both `webui.anthropic_api_key` and `webui.soniox_api_key`. The
+Anthropic key writes the listening script for each reply, the same one the
+speaker button plays. The Soniox key speaks it and transcribes your answer.
+Without both keys the daemon does not serve `/voice`, and neither the ticket
+list's header button nor the desktop rail's Voice mode link is rendered. The
+page also needs HTTPS (or localhost), because the browser allows the microphone
+and a screen wake lock only in a secure context. `webui.soniox_region` applies to the speech and dictation hosts, as it
+does everywhere else in the web UI.
+
+On a phone, open Voice mode with the speaker-with-waves button in the ticket
+list's header; on a desktop it is **Voice mode** in the rail navigation, with
+the header button hidden. The page takes over the screen and hides the phone
+dock. Tap the large **Start** button to turn it on; the **Off** switch at the
+top right turns it off again.
+
+The first tap unlocks the page's audio, so the clips a later request produces
+are allowed to play. The microphone is not opened until the page starts
+listening, and the browser asks for permission the first time.
+
+## The queue
+
+Voice mode works through the tickets that are in Needs Input and whose newest
+agent reply you have not heard yet, in the same order as the Needs Input list on
+the home page. A failed ticket is never read, and neither is a ticket with no
+agent reply to read. "Unheard" is the same marker the ticket list uses to show
+a reply as new.
+
+While the page is open it checks the queue every three seconds, so a reply that
+arrives during a session joins the queue without a reload. A ticket leaves the
+queue once its reply has been read to the end or you have answered it. Skipping
+a ticket before its reply has played leaves it unread, and it is offered again
+the next time you open the page. Once the reply has played (to the end, or up
+to **Answer now**) it is marked seen before listening, so skipping later in
+Listening or Review does not make it unread again.
+
+## Reading, listening and review
+
+- **Reading.** The page shows the ticket's identifier and title, plays a short
+  title clip, and then plays the reply's spoken summary. When the reply ends,
+  it is marked seen and the page starts listening on the same ticket.
+  **Answer now** does the same after stopping the audio part-way; either way,
+  the reply counts as heard. **Skip ticket** moves on and leaves the reply
+  unread. If a clip fails, stalls, or never starts, the ticket is skipped for
+  the rest of this page session with a short message in the hint. It is not
+  marked seen, so a later visit offers it again; nothing retries by itself.
+- **Listening.** A short tone marks the microphone becoming ready, and the
+  recognised words appear as you speak. Listening stops by itself after three
+  seconds without a new word, or ten seconds if nothing has been recognised, and
+  a second tone marks that stop. The large button also stops it when you tap
+  it. Say only "skip" to move to the next ticket without answering; punctuation
+  and case do not matter.
+- **Review.** The transcript is shown, and nothing has been sent. **Send** posts
+  it as your reply, which resumes the agent's session; **Clear** throws the
+  transcript away and listens again; **Read back** speaks the transcript;
+  **Skip ticket** moves on without answering. The reply was marked seen when
+  its clip played, so this skip does not make it unread again.
+
+The reply summary is the one the ticket page's speaker button plays, so it is
+made and cached the same way: the first play costs one Anthropic call and one
+Soniox call, and the audio is kept in memory. See
+[Speech](web-ui.md#speech) for the voice and speed settings.
+
+## Tones
+
+The tones let you use the page without looking at it. A short tone marks
+listening starting, and another marks the automatic stop at the pause. The reply
+box and the editor's ticket text also use tones for dictation: one when the
+microphone is ready and one when the reply box stops by itself after the pause.
+A manual stop, a Send or a Start stays quiet.
+
+The tones are ordinary audio clips, so a browser that blocks autoplay keeps
+working without them. The first tap on the page is what unlocks the audio
+element they play through.
+
+## The screen
+
+While voice mode runs, the page asks the browser for a screen wake lock. The
+lock only holds while the page is visible and in front: locking the phone,
+switching to another app or tab, or closing the page releases it, and the
+browser asks for it again when you come back. Keep the page open and in front
+for a hands-free session.
+
+## Testing
+
+Voice mode has been tested on Android Chrome. The audio follows the same rules
+as the ticket page's speak button, including a whole-file fallback when a
+browser will not play the streamed clip, but iPhone Safari has not been tested.

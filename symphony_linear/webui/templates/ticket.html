@@ -134,7 +134,7 @@
   <span class="compact-title" id="compact-title">{{ page.title }}</span>
   <span class="state {{ page.state_class }}" id="compact-state-tag">{{ page.state_label }}</span>
 </div>
-{{ dock("tickets", needs_input_count) }}
+{{ dock("tickets", needs_input_count, speech_enabled) }}
 {% endblock %}
 
 {% block overlay %}

@@ -181,7 +181,12 @@ class SpeechEntry:
 
 
 class SpeechCache:
-    """Audio for one agent reply, keyed by comment id.
+    """Generated audio, keyed by an id and compared against a body.
+
+    The ticket page keys an entry by comment id and compares the reply text.
+    Voice mode adds two kinds (``webui/voice.py``) and keeps them apart with a
+    ``title:`` or ``text:`` key prefix, so a comment id can never be mistaken
+    for one of its clips.
 
     An entry holds the body the audio was made from beside the chunks, so a
     reply whose body changed is generated again instead of playing stale

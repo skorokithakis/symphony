@@ -679,6 +679,32 @@ h2 {
   color: var(--ink-2);
 }
 
+/* The voice band's short list.  The site resets every list, so the marker is
+   drawn here; a disc keeps it on the baseline of the first line of each item. */
+.band-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin-top: var(--s4);
+  color: var(--ink-2);
+}
+
+.band-list li {
+  position: relative;
+  padding-left: var(--s4);
+}
+
+.band-list li::before {
+  content: "";
+  position: absolute;
+  top: 0.66em;
+  left: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
 .phone-shots {
   display: flex;
   align-items: flex-start;

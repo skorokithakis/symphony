@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_macros.html" import push_bell %}
+
+{% block title %}Voice · Symphony{% endblock %}
+
+{% block scripts %}<script src="{{ static_url('dictation.js') }}" defer></script><script src="{{ static_url('voice.js') }}" defer></script>{% endblock %}
+
+{# The voice mode page.  The addresses it needs ride in data attributes so the
+   script never has to assemble a URL, and the server's route table is the only
+   place they are enabled.  The markup holds every control for every state and
+   voice.js shows the ones the current state uses; without JavaScript the page
+   is a heading and a dead button, which is why this mode is progressive
+   enhancement only. #}
+{% block content %}
+<header class="bar">
+  <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
+  <div class="bar-actions">
+    <p class="conn" id="conn" role="status" hidden>Connection lost. Retrying…</p>
+    <button class="voice-toggle" type="button" id="voice-toggle" aria-pressed="false" aria-label="Turn voice mode on"><span class="voice-toggle-dot" aria-hidden="true"></span><span id="voice-toggle-label">Off</span></button>
+    {{ push_bell(push_public_key) }}
+  </div>
+</header>
+<main class="voice" id="voice" data-state="off"
+      data-api-queue="/api/voice/queue"
+      data-api-text="/api/speech/text">
+  <p class="voice-queue" id="voice-queue" hidden></p>
+  <section class="voice-ticket" id="voice-ticket" hidden>
+    <p class="voice-id" id="voice-id"></p>
+    <h1 class="voice-title" id="voice-title"></h1>
+  </section>
+  <p class="voice-transcript" id="voice-transcript" hidden></p>
+  <button class="voice-action" type="button" id="voice-action">
+    <span class="voice-ring" aria-hidden="true"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5a2.5 2.5 0 012.5 2.5v4a2.5 2.5 0 01-5 0V6A2.5 2.5 0 0110 3.5zM5.5 9.5a4.5 4.5 0 009 0M10 14v2.5M7.5 16.5h5"></path></svg></span>
+    <span class="voice-action-main" id="voice-action-main">Start</span>
+    <small class="voice-action-sub" id="voice-action-sub">Tap to turn voice mode on</small>
+  </button>
+  <div class="voice-small" id="voice-small" hidden>
+    <button class="btn" type="button" id="voice-clear" hidden>Clear</button>
+    <button class="btn" type="button" id="voice-read" hidden>Read back</button>
+    <button class="btn" type="button" id="voice-skip" hidden>Skip ticket</button>
+  </div>
+  <p class="voice-hint" id="voice-hint">Turn voice mode on to hear your tickets.</p>
+</main>
+{% endblock %}

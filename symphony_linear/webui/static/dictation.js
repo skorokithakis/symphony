@@ -1,13 +1,48 @@
-/* Live dictation into a textarea through the Soniox WebSocket API.
+/* Live dictation through the Soniox WebSocket API.
  *
  * The long-lived Soniox key never leaves the daemon.  Each recording asks
  * POST /api/soniox-key for a single-use temporary key, then streams the
  * microphone directly to Soniox; the daemon only relays the key request.
  *
- * Everything is optional: the button is rendered hidden and stays hidden when
- * the page is not a secure context, the browser has no microphone API or no
- * supported recording format, or the daemon has no Soniox key (in which case
- * the template does not render the button at all). */
+ * The session core is exposed as ``Sym.dictate(options)`` so a page can run
+ * one recording without a textarea and a button: voice mode uses the same
+ * key, recorder, socket and timers instead of copying them.  It returns a
+ * handle at once:
+ *
+ *   var handle = Sym.dictate({
+ *     autostop: false,               // 10 s before the first token, 3 s after
+ *     onText: function (text) {},    // full recognised text, preview included
+ *     onStart: function () {},       // microphone recording; button may act
+ *     onReady: function () {},       // socket open and audio flowing
+ *     onStop: function () {},        // a stop began (manual, Send or autostop)
+ *     onAutoStop: function () {},    // that stop was the silence deadline
+ *   });
+ *   handle.stop();      // finish normally; the promise resolves with the text
+ *   handle.cancel();    // end now, no text; the promise rejects (AbortError)
+ *   handle.promise      // resolves with the final text, "" when nothing was
+ *                       // heard, so the 10 s no-token case is an empty string
+ *
+ * The call throws when the browser lacks the microphone or a supported
+ * recording format.  The promise rejects with a readable ``message`` on every
+ * failure; the caller shows it, because the core is not tied to this page.
+ *
+ * Tones are not part of the core: the caller plays ``Sym.playTone`` when
+ * ``onReady`` or ``onAutoStop`` says so.  The tone element in app.js is
+ * separate from speech.js's, so on an iPhone a cue may take the audio session
+ * from a reply being read aloud and pause it; the alternative, one shared
+ * element, would let a cue replace the reply's source outright.  Only a cue
+ * that coincides with playback is affected, and neither script is left in a
+ * broken state.
+ *
+ * The tones and the silent unlock clip need ``media-src`` in the CSP; without
+ * it the browser refuses them silently, which is why every tone failure here is
+ * swallowed.
+ *
+ * Everything below is optional on the page: the button is rendered hidden and
+ * stays hidden when the page is not a secure context, the browser has no
+ * microphone API or no supported recording format, or the daemon has no
+ * Soniox key (in which case the template does not render the button at all).
+ * */
 (function () {
   "use strict";
 
@@ -89,6 +124,501 @@
     return null;
   }
 
+  function noop() {}
+
+  /* One recording, from the microphone request to Soniox's final response.
+     The returned handle is the only way to stop it and the promise is the only
+     way to read the result, so a page that shows no textarea still gets the
+     audio and the teardown this file already had. */
+  function dictate(options) {
+    var settings = options || {};
+    var mimeType = pickMimeType();
+    if (!supported() || !mimeType) {
+      throw new Error("Dictation is not supported.");
+    }
+    var reportText =
+      typeof settings.onText === "function" ? settings.onText : noop;
+    var reportStart =
+      typeof settings.onStart === "function" ? settings.onStart : noop;
+    var reportReady =
+      typeof settings.onReady === "function" ? settings.onReady : noop;
+    var reportStop =
+      typeof settings.onStop === "function" ? settings.onStop : noop;
+    var reportAutoStop =
+      typeof settings.onAutoStop === "function" ? settings.onAutoStop : noop;
+
+    var session = {
+      socket: null,
+      recorder: null,
+      stream: null,
+      stopping: false,
+      stopRequested: false,
+      recorderStopped: false,
+      endSent: false,
+      pending: [],
+      committed: "",
+      preview: "",
+      chunksSent: false,
+      readyReported: false,
+      settled: false,
+      connectTimer: null,
+      finishTimer: null,
+      autostop: settings.autostop === true,
+      autostopTimer: null,
+      heardToken: false,
+      screenOn: null,
+    };
+
+    var resolvePromise;
+    var rejectPromise;
+    var promise = new Promise(function (resolve, reject) {
+      resolvePromise = resolve;
+      rejectPromise = reject;
+    });
+
+    function stopTracks() {
+      if (!session.stream) {
+        return;
+      }
+      session.stream.getTracks().forEach(function (track) {
+        track.stop();
+      });
+      session.stream = null;
+    }
+
+    function clearTimers() {
+      if (session.connectTimer !== null) {
+        window.clearTimeout(session.connectTimer);
+        session.connectTimer = null;
+      }
+      if (session.finishTimer !== null) {
+        window.clearTimeout(session.finishTimer);
+        session.finishTimer = null;
+      }
+    }
+
+    /* Kept out of clearTimers() because onOpen() calls that while the recording
+       continues: the silence deadline must survive the handshake. */
+    function clearAutostop() {
+      if (session.autostopTimer !== null) {
+        window.clearTimeout(session.autostopTimer);
+        session.autostopTimer = null;
+      }
+    }
+
+    /* Restarts the silence deadline from the last change in the recognised
+       text, which is when the human last said something new. */
+    function armAutostop() {
+      if (!session.autostop) {
+        return;
+      }
+      clearAutostop();
+      session.autostopTimer = window.setTimeout(function () {
+        session.autostopTimer = null;
+        /* A Send or a finished stream may have ended the session meanwhile;
+           stop() itself also refuses to stop twice. */
+        if (session.settled || session.stopping) {
+          return;
+        }
+        /* The cue is decoration: a caller's broken cue must never leave the
+           microphone recording, and a stop that throws is a failure, not a
+           cue. */
+        if (stop()) {
+          try {
+            reportAutoStop();
+          } catch (error) {
+            /* Nothing to do: the recording has already been ended. */
+          }
+        }
+      }, session.heardToken ? AUTOSTOP_AFTER_TOKEN_MS : AUTOSTOP_BEFORE_TOKEN_MS);
+    }
+
+    function emitText() {
+      reportText(session.committed + session.preview);
+    }
+
+    /* Every ending path runs this exactly once.  An empty transcript resolves
+       with "", which is how a caller tells the 10 s no-token case apart from a
+       failure without looking at the page. */
+    function teardown(error) {
+      if (session.settled) {
+        return;
+      }
+      session.settled = true;
+      clearTimers();
+      clearAutostop();
+      if (session.screenOn) {
+        session.screenOn.release();
+        session.screenOn = null;
+      }
+      if (session.recorder && session.recorder.state !== "inactive") {
+        try {
+          session.recorder.stop();
+        } catch (stopError) {
+          /* Already stopped; nothing to release. */
+        }
+      }
+      session.recorder = null;
+      /* A session being torn down never sends its audio, so the queue goes
+         with it instead of holding the recorded blobs until the page collects
+         them. */
+      session.pending = [];
+      stopTracks();
+      if (session.socket) {
+        var closing = session.socket;
+        session.socket = null;
+        try {
+          closing.close();
+        } catch (closeError) {
+          /* The socket was already closing. */
+        }
+      }
+      if (error) {
+        rejectPromise(error);
+      } else {
+        resolvePromise(session.committed);
+      }
+    }
+
+    function fail(message) {
+      if (session.settled) {
+        return;
+      }
+      /* Never keep text the service had not confirmed. */
+      session.preview = "";
+      emitText();
+      teardown(new Error(message));
+    }
+
+    function onMessage(event) {
+      if (session.settled) {
+        return;
+      }
+      var payload;
+      try {
+        payload = JSON.parse(event.data);
+      } catch (parseError) {
+        return;
+      }
+      if (!payload || typeof payload !== "object") {
+        return;
+      }
+      if (payload.error_code || payload.error_message) {
+        fail(
+          typeof payload.error_message === "string" && payload.error_message
+            ? payload.error_message
+            : "Dictation failed.",
+        );
+        return;
+      }
+      if (Array.isArray(payload.tokens)) {
+        var heardBefore = session.committed + session.preview;
+        var nonFinal = "";
+        payload.tokens.forEach(function (token) {
+          if (!token || typeof token.text !== "string") {
+            return;
+          }
+          if (token.is_final) {
+            session.committed += token.text;
+          } else {
+            nonFinal += token.text;
+          }
+        });
+        session.preview = nonFinal;
+        emitText();
+        /* Soniox re-sends the provisional tokens in every response until it
+           confirms them, and confirming moves the same text from preview to
+           committed, so neither "a token arrived" nor "a final token arrived"
+           means new speech: both kept the deadline moving through a pause.
+           Only a change in the recognised text does. */
+        if (session.committed + session.preview !== heardBefore) {
+          session.heardToken = true;
+          armAutostop();
+        }
+      }
+      if (payload.finished === true) {
+        /* After the finished response there is nothing more to confirm; a
+           dangling preview would be text the service never finalised. */
+        session.preview = "";
+        emitText();
+        teardown(null);
+      }
+    }
+
+    /* The stream may only be ended after the socket has the config and every
+       queued chunk, so this runs both when the recorder stops and when a
+       socket that was still connecting finally opens. */
+    function finishIfReady() {
+      if (
+        session.settled ||
+        !session.recorderStopped ||
+        session.endSent ||
+        !session.socket ||
+        session.socket.readyState !== WebSocket.OPEN
+      ) {
+        return;
+      }
+      session.endSent = true;
+      /* The final audio chunk is already on its way: the recorder's last
+         dataavailable fires before its stop event, and the flush in onOpen
+         keeps the order.  The empty text frame is how the stream is ended;
+         the final responses, including finished, arrive afterwards. */
+      session.socket.send("");
+      session.finishTimer = window.setTimeout(function () {
+        fail("Soniox did not finish the transcription.");
+      }, FINISH_TIMEOUT_MS);
+    }
+
+    /* "Ready" is the cue the button uses for its start tone: the socket has
+       taken the config and at least one audio chunk, and the recorder is still
+       running.  Announcing on the handshake alone would let a cue play before
+       any audio had gone out, including when the human had already asked to
+       stop. */
+    function maybeReady() {
+      if (session.readyReported || session.settled) {
+        return;
+      }
+      if (!session.chunksSent) {
+        return;
+      }
+      if (!session.socket || session.socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      if (
+        !session.recorder ||
+        session.recorder.state !== "recording" ||
+        session.stopping ||
+        session.stopRequested
+      ) {
+        return;
+      }
+      session.readyReported = true;
+      reportReady();
+    }
+
+    function onOpen() {
+      if (session.settled || !session.socket) {
+        return;
+      }
+      clearTimers();
+      /* The key travels in the connection's subprotocol list, not here. */
+      session.socket.send(
+        JSON.stringify({ model: "stt-rt-v6", audio_format: "auto" }),
+      );
+      /* Audio recorded while the key was fetched and the handshake ran waits
+         here in order; it has to reach the service before anything the
+         recorder produces from now on. */
+      var pending = session.pending;
+      session.pending = [];
+      pending.forEach(function (chunk) {
+        session.socket.send(chunk);
+        session.chunksSent = true;
+      });
+      finishIfReady();
+      maybeReady();
+    }
+
+    function onClose() {
+      if (session.settled) {
+        return;
+      }
+      /* Reaching here means the server closed the stream before the finished
+         response, while connecting, recording or stopping.  The error frame
+         that normally precedes it was handled in onMessage; anything else is
+         an unexpected stop. */
+      fail("Dictation stopped before the transcription finished.");
+    }
+
+    function stop() {
+      if (session.settled || session.stopping) {
+        return false;
+      }
+      if (!session.recorder) {
+        /* The microphone is still being acquired, which only a Send or Start
+           does while it is happening (the button is disabled until then).
+           Ending the recording the moment it exists keeps the microphone from
+           running on after the reply was requested. */
+        session.stopRequested = true;
+        return false;
+      }
+      session.stopping = true;
+      reportStop();
+      try {
+        session.recorder.stop();
+      } catch (error) {
+        fail("Recording stopped unexpectedly.");
+        return false;
+      }
+      return true;
+    }
+
+    function cancel() {
+      if (session.settled) {
+        return;
+      }
+      var error = new Error("Dictation cancelled.");
+      /* A cancellation is the caller's own choice, not a failure to show; the
+         name lets it be told apart from a real error. */
+      error.name = "AbortError";
+      teardown(error);
+    }
+
+    /* The microphone is acquired first: the temporary key is good for 60
+       seconds, and a slow permission prompt must not consume that. */
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then(function (media) {
+        if (session.settled) {
+          media.getTracks().forEach(function (track) {
+            track.stop();
+          });
+          return;
+        }
+        session.stream = media;
+        /* Recording starts before the key request and the WSS handshake
+           (~2s together) so onStart fires as soon as the microphone is live;
+           those chunks wait in session.pending until the service can take
+           them. */
+        try {
+          session.recorder = new MediaRecorder(session.stream, {
+            mimeType: mimeType,
+          });
+        } catch (error) {
+          /* A browser that advertises MediaRecorder can still reject this
+             stream; leaving the microphone open would strand it. */
+          fail("Could not start recording.");
+          return;
+        }
+        session.recorder.addEventListener("dataavailable", function (event) {
+          if (session.settled || !event.data || !event.data.size) {
+            return;
+          }
+          if (session.socket && session.socket.readyState === WebSocket.OPEN) {
+            session.socket.send(event.data);
+            session.chunksSent = true;
+            maybeReady();
+            return;
+          }
+          /* Dropping a chunk here loses audio, and the first one carries
+             the container header Soniox needs to decode the stream, so the
+             queue is flushed in order before anything is sent live. */
+          session.pending.push(event.data);
+        });
+        session.recorder.addEventListener("error", function () {
+          fail("Recording failed.");
+        });
+        session.recorder.addEventListener("stop", function () {
+          if (session.settled) {
+            return;
+          }
+          if (!session.stopping) {
+            fail("Recording stopped unexpectedly.");
+            return;
+          }
+          session.recorderStopped = true;
+          stopTracks();
+          /* A stop while the socket is still connecting is not a failure:
+             the end frame follows the queued audio once it opens. */
+          finishIfReady();
+        });
+        try {
+          session.recorder.start(TIMESLICE_MS);
+        } catch (error) {
+          fail("Could not start recording.");
+          return;
+        }
+        /* The silence deadline starts with the recording, not with the
+           microphone request: a permission prompt can stay open for as long
+           as the human takes, and it must not count as silence. */
+        armAutostop();
+        /* Asked for once the recorder runs, not when the button is pressed: a
+           permission prompt the human ignores can stay open for good, and
+           nothing would end the session to release the lock.  teardown(),
+           which every ending path runs, releases it. */
+        session.screenOn = Sym.keepScreenOn();
+        /* The connect deadline starts with the recording, not with the
+           socket: it has to cover the key request as well as the handshake,
+           because a key request that never answers would otherwise keep the
+           microphone live and a waiting Send unresolved forever.  Expiry goes
+           through fail() and its teardown like every other failure. */
+        session.connectTimer = window.setTimeout(function () {
+          fail("Could not connect to Soniox in time.");
+        }, CONNECT_TIMEOUT_MS);
+        reportStart();
+        /* A Send during the permission prompt asked for the recording to
+           end, so acquire the microphone and close the stream straight away
+           instead of recording after the reply was requested. */
+        if (session.stopRequested) {
+          stop();
+        }
+        return Sym.postJSON(KEY_URL, {}).then(function (payload) {
+          if (session.settled) {
+            return;
+          }
+          if (
+            !payload ||
+            typeof payload.api_key !== "string" ||
+            !payload.api_key
+          ) {
+            throw new Error("No temporary key was returned.");
+          }
+          if (
+            typeof payload.websocket_url !== "string" ||
+            !payload.websocket_url
+          ) {
+            throw new Error("Could not connect to Soniox.");
+          }
+          var socket;
+          try {
+            socket = new WebSocket(payload.websocket_url, [
+              "soniox-api-key",
+              payload.api_key,
+            ]);
+          } catch (error) {
+            throw new Error("Could not connect to Soniox.");
+          }
+          session.socket = socket;
+          socket.addEventListener("open", function () {
+            onOpen();
+          });
+          socket.addEventListener("message", function (event) {
+            onMessage(event);
+          });
+          socket.addEventListener("error", function () {
+            fail("Could not connect to Soniox.");
+          });
+          socket.addEventListener("close", function () {
+            onClose();
+          });
+        });
+      })
+      .catch(function (error) {
+        if (session.settled) {
+          return;
+        }
+        var name = error && error.name;
+        if (name === "NotAllowedError") {
+          fail("Microphone access was denied.");
+        } else if (name === "NotFoundError") {
+          fail("No microphone was found.");
+        } else {
+          fail(
+            error && error.message
+              ? error.message
+              : "Could not start dictation.",
+          );
+        }
+      });
+
+    return {
+      stop: stop,
+      cancel: cancel,
+      promise: promise,
+    };
+  }
+
+  Sym.dictate = dictate;
+
   /* Pages gate their own submit controls on this flag and re-apply that gating
      when it changes.  The ticket page's poll replaces its action buttons while
      a recording runs, which is why the page has to re-derive the gate from the
@@ -114,6 +644,11 @@
     }
   }
 
+  /* The reply box and the editor's box: the same core, with the textarea and
+     the buttons this page owns wrapped around it.  Exactly one session is live
+     per button; every callback compares its captured session with ``active``,
+     so a promise that settles after the page moved on cannot touch a newer
+     recording. */
   function wire(button) {
     var target = document.getElementById(button.getAttribute("data-dictation"));
     var mimeType = pickMimeType();
@@ -122,104 +657,40 @@
     }
     button.hidden = false;
 
-    /* Exactly one session is live at a time.  Every asynchronous callback
-       holds its own session object and does nothing once a different one is
-       current, so a late close/stop event cannot tear down a newer
-       recording. */
     var active = null;
-
-    function stopTracks(session) {
-      if (!session.stream) {
-        return;
-      }
-      session.stream.getTracks().forEach(function (track) {
-        track.stop();
-      });
-      session.stream = null;
-    }
-
-    function clearTimers(session) {
-      if (session.connectTimer !== null) {
-        window.clearTimeout(session.connectTimer);
-        session.connectTimer = null;
-      }
-      if (session.finishTimer !== null) {
-        window.clearTimeout(session.finishTimer);
-        session.finishTimer = null;
-      }
-    }
-
-    /* Kept out of clearTimers() because onOpen() calls that while the recording
-       continues: the silence deadline must survive the handshake. */
-    function clearAutostop(session) {
-      if (session.autostopTimer !== null) {
-        window.clearTimeout(session.autostopTimer);
-        session.autostopTimer = null;
-      }
-    }
-
-    /* Restarts the silence deadline from the last change in the recognised
-       text, which is when the human last said something new. */
-    function armAutostop(session) {
-      if (!session.autostop) {
-        return;
-      }
-      clearAutostop(session);
-      session.autostopTimer = window.setTimeout(function () {
-        session.autostopTimer = null;
-        /* A Send or a finished stream may have ended the session meanwhile;
-           stop() itself also refuses to stop twice. */
-        if (active === session) {
-          stop();
-        }
-      }, session.heardToken ? AUTOSTOP_AFTER_TOKEN_MS : AUTOSTOP_BEFORE_TOKEN_MS);
-    }
 
     function restoreForm(session) {
       target.readOnly = session.wasReadOnly;
       if (session.form) {
         session.form.removeEventListener("submit", session.submitGuard, true);
       }
-      if (session.committed === "") {
+      if (session.text === "") {
         /* An empty transcript must leave the original text and selection
            exactly as they were. */
         target.setSelectionRange(session.startIndex, session.endIndex);
       }
     }
 
-    function teardown(session, message) {
-      if (active !== session) {
+    function render(session) {
+      var value = session.prefix + session.text + session.suffix;
+      if (target.value === value) {
         return;
       }
+      var cursor = session.prefix.length + session.text.length;
+      target.value = value;
+      target.setSelectionRange(cursor, cursor);
+      /* The reply autosave, the editor autosave and Send all read the
+         textarea's current value; the input event is what tells them it
+         changed. */
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    function finalize(session, error) {
+      if (active !== session || session.finished) {
+        return;
+      }
+      session.finished = true;
       active = null;
-      clearTimers(session);
-      clearAutostop(session);
-      if (session.screenOn) {
-        session.screenOn.release();
-        session.screenOn = null;
-      }
-      if (session.recorder && session.recorder.state !== "inactive") {
-        try {
-          session.recorder.stop();
-        } catch (error) {
-          /* Already stopped; nothing to release. */
-        }
-      }
-      session.recorder = null;
-      /* A session being torn down never sends its audio, so the queue goes
-         with it instead of holding the recorded blobs until the page
-         collects them. */
-      session.pending = [];
-      stopTracks(session);
-      if (session.socket) {
-        var closing = session.socket;
-        session.socket = null;
-        try {
-          closing.close();
-        } catch (error) {
-          /* The socket was already closing. */
-        }
-      }
       restoreForm(session);
       setRecording(button, false);
       button.disabled = false;
@@ -231,175 +702,14 @@
            without looking at the page error. */
         var done = session.done;
         session.done = null;
-        if (message) {
-          done.reject(new Error(message));
+        if (error) {
+          done.reject(error);
         } else {
           done.resolve();
         }
       }
-      if (message) {
-        Sym.showError(message);
-      }
-    }
-
-    function fail(session, message) {
-      if (active !== session) {
-        return;
-      }
-      /* Never keep text the service had not confirmed. */
-      session.preview = "";
-      render(session);
-      teardown(session, message);
-    }
-
-    function render(session) {
-      var value =
-        session.prefix + session.committed + session.preview + session.suffix;
-      if (target.value === value) {
-        return;
-      }
-      var cursor =
-        session.prefix.length +
-        session.committed.length +
-        session.preview.length;
-      target.value = value;
-      target.setSelectionRange(cursor, cursor);
-      /* The reply autosave, the editor autosave and Send all read the
-         textarea's current value; the input event is what tells them it
-         changed. */
-      target.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-
-    function onMessage(session, event) {
-      if (active !== session) {
-        return;
-      }
-      var payload;
-      try {
-        payload = JSON.parse(event.data);
-      } catch (error) {
-        return;
-      }
-      if (!payload || typeof payload !== "object") {
-        return;
-      }
-      if (payload.error_code || payload.error_message) {
-        fail(
-          session,
-          typeof payload.error_message === "string" && payload.error_message
-            ? payload.error_message
-            : "Dictation failed.",
-        );
-        return;
-      }
-      if (Array.isArray(payload.tokens)) {
-        var heardBefore = session.committed + session.preview;
-        var nonFinal = "";
-        payload.tokens.forEach(function (token) {
-          if (!token || typeof token.text !== "string") {
-            return;
-          }
-          if (token.is_final) {
-            session.committed += token.text;
-          } else {
-            nonFinal += token.text;
-          }
-        });
-        session.preview = nonFinal;
-        render(session);
-        /* Soniox re-sends the provisional tokens in every response until it
-           confirms them, and confirming moves the same text from preview to
-           committed, so neither "a token arrived" nor "a final token arrived"
-           means new speech: both kept the deadline moving through a pause.
-           Only a change in the recognised text does. */
-        if (session.committed + session.preview !== heardBefore) {
-          session.heardToken = true;
-          armAutostop(session);
-        }
-      }
-      if (payload.finished === true) {
-        session.finished = true;
-        /* After the finished response there is nothing more to confirm; a
-           dangling preview would be text the service never finalised. */
-        session.preview = "";
-        render(session);
-        teardown(session);
-      }
-    }
-
-    /* The stream may only be ended after the socket has the config and every
-       queued chunk, so this runs both when the recorder stops and when a
-       socket that was still connecting finally opens. */
-    function finishIfReady(session) {
-      if (
-        !session.recorderStopped ||
-        session.endSent ||
-        !session.socket ||
-        session.socket.readyState !== WebSocket.OPEN
-      ) {
-        return;
-      }
-      session.endSent = true;
-      /* The final audio chunk is already on its way: the recorder's last
-         dataavailable fires before its stop event, and the flush in onOpen
-         keeps the order.  The empty text frame is how the stream is ended;
-         the final responses, including finished, arrive afterwards. */
-      session.socket.send("");
-      session.finishTimer = window.setTimeout(function () {
-        fail(session, "Soniox did not finish the transcription.");
-      }, FINISH_TIMEOUT_MS);
-    }
-
-    function onOpen(session) {
-      if (active !== session || !session.socket) {
-        return;
-      }
-      clearTimers(session);
-      /* The key travels in the connection's subprotocol list, not here. */
-      session.socket.send(
-        JSON.stringify({ model: "stt-rt-v6", audio_format: "auto" }),
-      );
-      /* Audio recorded while the key was fetched and the handshake ran waits
-         here in order; it has to reach the service before anything the
-         recorder produces from now on. */
-      var pending = session.pending;
-      session.pending = [];
-      pending.forEach(function (chunk) {
-        session.socket.send(chunk);
-      });
-      finishIfReady(session);
-    }
-
-    function onClose(session) {
-      if (active !== session) {
-        return;
-      }
-      /* Reaching here means the server closed the stream before the finished
-         response, while connecting, recording or stopping.  The error frame
-         that normally precedes it was handled in onMessage; anything else is
-         an unexpected stop. */
-      fail(session, "Dictation stopped before the transcription finished.");
-    }
-
-    function stop() {
-      var session = active;
-      if (!session || session.stopping) {
-        return;
-      }
-      if (!session.recorder) {
-        /* The microphone is still being acquired, which only a Send or Start
-           does while it is happening (the button is disabled until then).
-           Ending the recording the moment it exists keeps the microphone from
-           running on after the reply was requested. */
-        session.stopRequested = true;
-        return;
-      }
-      session.stopping = true;
-      button.disabled = true;
-      try {
-        session.recorder.stop();
-      } catch (error) {
-        fail(session, "Recording stopped unexpectedly.");
+      if (error) {
+        Sym.showError(error.message);
       }
     }
 
@@ -416,30 +726,16 @@
          every submission but Send out, so the insertion needs no range
          tracking beyond the cursor captured here. */
       var session = {
-        socket: null,
-        recorder: null,
-        stream: null,
-        stopping: false,
-        stopRequested: false,
-        recorderStopped: false,
-        endSent: false,
-        pending: [],
-        finished: false,
-        done: null,
         prefix: target.value.slice(0, startIndex),
         suffix: target.value.slice(endIndex),
-        committed: "",
-        preview: "",
         startIndex: startIndex,
         endIndex: endIndex,
         form: target.form,
         wasReadOnly: target.readOnly,
-        connectTimer: null,
-        finishTimer: null,
-        autostop: button.hasAttribute("data-dictation-autostop"),
-        autostopTimer: null,
-        heardToken: false,
-        screenOn: null,
+        text: "",
+        done: null,
+        finished: false,
+        handle: null,
         submitGuard: function (event) {
           /* Send and Start are the submissions a recording lets through: both
              pages stop the recording and act on the final text.  Everything
@@ -463,153 +759,61 @@
          page's gating disables its submit controls and the submit guard below
          catches the ones a page does not own. */
       setDictating(true);
-
-      /* The microphone is acquired first: the temporary key is good for 60
-         seconds, and a slow permission prompt must not consume that. */
-      navigator.mediaDevices
-        .getUserMedia({ audio: true })
-        .then(function (media) {
-          if (active !== session) {
-            media.getTracks().forEach(function (track) {
-              track.stop();
-            });
-            return;
-          }
-          session.stream = media;
-          /* Recording starts before the key request and the WSS handshake
-             (~2s together) so the button turns into Stop as soon as the
-             microphone is live; those chunks wait in session.pending until
-             the service can take them. */
-          try {
-            session.recorder = new MediaRecorder(session.stream, {
-              mimeType: mimeType,
-            });
-          } catch (error) {
-            /* A browser that advertises MediaRecorder can still reject this
-               stream; leaving the microphone open would strand it. */
-            fail(session, "Could not start recording.");
-            return;
-          }
-          session.recorder.addEventListener("dataavailable", function (event) {
-            if (active !== session || !event.data || !event.data.size) {
-              return;
-            }
-            if (session.socket && session.socket.readyState === WebSocket.OPEN) {
-              session.socket.send(event.data);
-              return;
-            }
-            /* Dropping a chunk here loses audio, and the first one carries
-               the container header Soniox needs to decode the stream, so the
-               queue is flushed in order before anything is sent live. */
-            session.pending.push(event.data);
-          });
-          session.recorder.addEventListener("error", function () {
-            fail(session, "Recording failed.");
-          });
-          session.recorder.addEventListener("stop", function () {
+      try {
+        session.handle = Sym.dictate({
+          autostop: button.hasAttribute("data-dictation-autostop"),
+          onText: function (text) {
             if (active !== session) {
               return;
             }
-            if (!session.stopping) {
-              fail(session, "Recording stopped unexpectedly.");
-              return;
-            }
-            session.recorderStopped = true;
-            stopTracks(session);
-            /* A stop while the socket is still connecting is not a failure:
-               the end frame follows the queued audio once it opens. */
-            finishIfReady(session);
-          });
-          try {
-            session.recorder.start(TIMESLICE_MS);
-          } catch (error) {
-            fail(session, "Could not start recording.");
-            return;
-          }
-          /* The silence deadline starts with the recording, not with the
-             microphone request: a permission prompt can stay open for as long
-             as the human takes, and it must not count as silence. */
-          armAutostop(session);
-          /* Asked for once the recorder runs, not when the button is pressed: a
-             permission prompt the human ignores can stay open for good, and
-             nothing would end the session to release the lock.  teardown(),
-             which every ending path runs, releases it. */
-          session.screenOn = Sym.keepScreenOn();
-          /* The connect deadline starts with the recording, not with the
-             socket: it has to cover the key request as well as the handshake,
-             because a key request that never answers would otherwise keep the
-             microphone live and a waiting Send unresolved forever.  Expiry
-             goes through fail() and its teardown like every other failure. */
-          session.connectTimer = window.setTimeout(function () {
-            fail(session, "Could not connect to Soniox in time.");
-          }, CONNECT_TIMEOUT_MS);
-          setRecording(button, true);
-          button.disabled = false;
-          /* A Send during the permission prompt asked for the recording to
-             end, so acquire the microphone and close the stream straight
-             away instead of recording after the reply was requested. */
-          if (session.stopRequested) {
-            stop();
-          }
-          return Sym.postJSON(KEY_URL, {}).then(function (payload) {
+            session.text = text;
+            render(session);
+          },
+          onStart: function () {
             if (active !== session) {
               return;
             }
-            if (
-              !payload ||
-              typeof payload.api_key !== "string" ||
-              !payload.api_key
-            ) {
-              throw new Error("No temporary key was returned.");
+            /* The button turns into Stop as soon as the microphone is live,
+               before the key request finishes. */
+            setRecording(button, true);
+            button.disabled = false;
+          },
+          onReady: function () {
+            if (active !== session) {
+              return;
             }
-            if (
-              typeof payload.websocket_url !== "string" ||
-              !payload.websocket_url
-            ) {
-              throw new Error("Could not connect to Soniox.");
+            /* The start cue is the page's, not the core's: voice mode has no
+               dictation button and should decide for itself. */
+            Sym.playTone("start");
+          },
+          onStop: function () {
+            if (active !== session) {
+              return;
             }
-            var socket;
-            try {
-              socket = new WebSocket(payload.websocket_url, [
-                "soniox-api-key",
-                payload.api_key,
-              ]);
-            } catch (error) {
-              throw new Error("Could not connect to Soniox.");
+            button.disabled = true;
+          },
+          onAutoStop: function () {
+            if (active !== session) {
+              return;
             }
-            session.socket = socket;
-            socket.addEventListener("open", function () {
-              onOpen(session);
-            });
-            socket.addEventListener("message", function (event) {
-              onMessage(session, event);
-            });
-            socket.addEventListener("error", function () {
-              fail(session, "Could not connect to Soniox.");
-            });
-            socket.addEventListener("close", function () {
-              onClose(session);
-            });
-          });
-        })
-        .catch(function (error) {
-          if (active !== session) {
-            return;
-          }
-          var name = error && error.name;
-          if (name === "NotAllowedError") {
-            fail(session, "Microphone access was denied.");
-          } else if (name === "NotFoundError") {
-            fail(session, "No microphone was found.");
-          } else {
-            fail(
-              session,
-              error && error.message
-                ? error.message
-                : "Could not start dictation.",
-            );
-          }
+            /* Only the silence deadline beeps: a manual stop, Send, Start and
+               an error are the human's or the network's doing and stay
+               quiet. */
+            Sym.playTone("stop");
+          },
         });
+      } catch (error) {
+        finalize(session, error);
+        return;
+      }
+      session.handle.promise.then(
+        function () {
+          finalize(session, null);
+        },
+        function (error) {
+          finalize(session, error);
+        },
+      );
     }
 
     /* Ends an active recording from outside the dictation button.  The ticket
@@ -620,8 +824,8 @@
        path.  The promise resolves once the final text is in the textarea and
        the form is restored, and rejects when the recording failed; the caller
        must not send then, and the error is already on the page.  A stop during
-       the microphone permission prompt is remembered and applied as soon as the
-       recorder exists, because the dictation button is disabled until then. */
+       the microphone permission prompt is remembered and applied as soon as
+       the recorder exists. */
     function finishActive() {
       var session = active;
       if (!session || session.finished) {
@@ -635,9 +839,7 @@
         });
       }
       var promise = session.done.promise;
-      if (!session.stopping && !session.stopRequested) {
-        stop();
-      }
+      session.handle.stop();
       return promise;
     }
 
@@ -645,9 +847,14 @@
 
     button.addEventListener("click", function () {
       if (!active) {
+        /* The click is the gesture that unlocks the page's tone element for
+           the autostop cue, which happens later with no gesture of its own.
+           unlockAudio() runs before start() so nothing asynchronous can get
+           between the gesture and play(). */
+        Sym.unlockAudio();
         start();
-      } else if (active.recorder && !active.stopping && !active.finished) {
-        stop();
+      } else {
+        active.handle.stop();
       }
     });
 
@@ -668,7 +875,7 @@
 
     function stopForTyping() {
       if (active && !active.finished) {
-        stop();
+        active.handle.stop();
       }
     }
     target.addEventListener("click", stopForTyping);

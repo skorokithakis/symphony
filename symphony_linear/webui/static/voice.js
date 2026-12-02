@@ -1,0 +1,1133 @@
+/* Voice mode: read one unread Needs Input reply at a time, then listen for the
+ * answer and post it.
+ *
+ * The page hands the driving user one ticket at a time.  Reading plays a title
+ * clip and then the reply's audio, which is the same streamed Soniox audio the
+ * ticket page's speak button uses.  Listening is one Sym.dictate session from
+ * dictation.js, so this page never copies the microphone or WebSocket code.
+ * Nothing is sent until the human taps Send.
+ *
+ * Two page-wide audio elements are in play.  app.js owns the cue tones and
+ * speech.js owns the ticket page's reply playback; voice mode needs neither
+ * script on this page, so it keeps its own speech element here with the same
+ * iOS rules (unlock inside a gesture, a media element rather than Web Audio,
+ * and a whole-file fallback when the streamed GET will not play).  The tone
+ * element is app.js's, unlocked by Sym.unlockAudio() in the first tap.
+ *
+ * Every asynchronous continuation checks ``generation`` against the value it
+ * captured.  Skip, Answer now, Off and a new ticket all bump it, so a late
+ * speech answer, dictation result or queue poll cannot touch the state that
+ * replaced it.
+ */
+(function () {
+  "use strict";
+
+  var Sym = window.Sym;
+  var root = document.getElementById("voice");
+  if (!Sym || !root) {
+    return;
+  }
+
+  var toggle = document.getElementById("voice-toggle");
+  var toggleLabel = document.getElementById("voice-toggle-label");
+  var ticketBox = document.getElementById("voice-ticket");
+  var idText = document.getElementById("voice-id");
+  var titleText = document.getElementById("voice-title");
+  var queueText = document.getElementById("voice-queue");
+  var transcriptBox = document.getElementById("voice-transcript");
+  var action = document.getElementById("voice-action");
+  var actionMain = document.getElementById("voice-action-main");
+  var actionSub = document.getElementById("voice-action-sub");
+  var small = document.getElementById("voice-small");
+  var clearButton = document.getElementById("voice-clear");
+  var readButton = document.getElementById("voice-read");
+  var skipButton = document.getElementById("voice-skip");
+  var hint = document.getElementById("voice-hint");
+
+  var QUEUE_URL = root.getAttribute("data-api-queue");
+  var TEXT_URL = root.getAttribute("data-api-text");
+
+  /* The mockup's "checks every 3 s" cadence.  A poll that errors keeps the same
+     interval: the orchestrator's own loop is the retry mechanism, and a
+     backoff here would only delay a ticket that came back. */
+  var POLL_MS = 3000;
+  /* A queue answer is a few hundred bytes.  The deadline covers the headers and
+     the body parse: a response that sends headers and then stalls must not hold
+     the single-flight slot forever. */
+  var POLL_DEADLINE_MS = 20000;
+
+  /* iPhone Safari may accept the streamed source and never play it: no error
+     event and no rejected play().  Eight seconds is far past a working
+     browser, where the daemon has the first bytes before the POST answers. */
+  var STREAM_START_TIMEOUT_MS = 8000;
+
+  /* 0.1 seconds of 8-bit silence at 8 kHz, copied from speech.js.  It is never
+     meant to be heard; it carries the first tap's gesture into the speech
+     element so the audio a POST produces later may play. */
+  var SILENT_SOURCE =
+    "data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==";
+
+  /* off, reading, listening, review or waiting.  It mirrors the mockup and is
+     also the value of data-state on the page, which the stylesheet keys on. */
+  var state = "off";
+  var enabled = false;
+  /* Bumped by every path that abandons the current step. */
+  var generation = 0;
+  var queue = [];
+  /* Comment ids this page session must not offer again: skipped, or already
+     heard or answered but whose seen marker may not have reached the store. */
+  var skipped = Object.create(null);
+  var current = null;
+  var transcript = "";
+  /* The Send idempotency token for the reply being reviewed.  A retry after a
+     lost response reuses it, so the daemon recognises the original commit;
+     a successful send clears it and the next review mints a new one. */
+  var sendToken = "";
+  var dictation = null;
+  /* False while the microphone permission prompt is still open.  A Stop then
+     cancels the session instead of asking it to finish, which would record a
+     moment and send it to Soniox. */
+  var dictationRecording = false;
+  var screenOn = null;
+  var pollTimer = null;
+  /* One queue request at a time.  A request that was in flight when the mode
+     was switched Off and On again, or when the page advanced explicitly, must
+     not decide the new step: pollEpoch changes and its answer is dropped. */
+  var pollInFlight = false;
+  var pollPending = false;
+  var pollEpoch = 0;
+  var pollController = null;
+
+  /* ------------------------------------------------------------------ */
+  /* Speech playback                                                     */
+  /* ------------------------------------------------------------------ */
+
+  function abortError() {
+    var error = new Error("Playback stopped.");
+    error.name = "AbortError";
+    return error;
+  }
+
+  function speechPlayer() {
+    var audio = new window.Audio();
+    var blobUrl = null;
+    var deadline = null;
+    /* The whole start of one clip is bounded, not just the streamed source:
+       the 8 s stream deadline can hand over to a whole-file download, and a
+       blob that never starts would otherwise wait forever.  The attempt
+       deadline aborts the download's AbortController and rejects, which is
+       what turns a dead clip into a skip. */
+    var ATTEMPT_TIMEOUT_MS = 30000;
+    var attemptDeadline = null;
+    /* A clip that has started but stops advancing is a stall, not an end: a
+       paused decoder, a dropped connection or a stream that never resumes.
+       Thirty seconds without a timeupdate that moves currentTime is far past a
+       normal buffer underrun, and the caller turns it into a skip rather than
+       waiting forever for an ended event that may never come. */
+    var STALL_TIMEOUT_MS = 30000;
+    var stallTimer = null;
+    var lastProgress = -1;
+    /* The clip being prepared or played.  A fresh object per play() is what
+       lets a late event from a stopped clip be told apart from the current
+       one even when the same address plays again. */
+    var attempt = null;
+
+    function clearAttemptDeadline() {
+      if (attemptDeadline !== null) {
+        window.clearTimeout(attemptDeadline);
+        attemptDeadline = null;
+      }
+    }
+
+    function armAttemptDeadline(clip) {
+      clearAttemptDeadline();
+      attemptDeadline = window.setTimeout(function () {
+        attemptDeadline = null;
+        if (attempt !== clip || clip.stage === "playing") {
+          return;
+        }
+        settle(new Error("The audio did not start."));
+      }, ATTEMPT_TIMEOUT_MS);
+    }
+
+    function clearStall() {
+      if (stallTimer !== null) {
+        window.clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    }
+
+    function armStall(clip) {
+      clearStall();
+      stallTimer = window.setTimeout(function () {
+        stallTimer = null;
+        if (attempt !== clip || clip.stage !== "playing") {
+          return;
+        }
+        settle(new Error("The audio stopped playing."));
+      }, STALL_TIMEOUT_MS);
+    }
+
+    function releaseBlob() {
+      if (blobUrl) {
+        window.URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+      }
+    }
+
+    function clearDeadline() {
+      if (deadline !== null) {
+        window.clearTimeout(deadline);
+        deadline = null;
+      }
+    }
+
+    /* Removing the source and calling load() closes a streamed GET; pausing
+       alone leaves its connection reading.  Every source swap goes through
+       detach() so no earlier request runs beside the new one. */
+    function detach() {
+      clearDeadline();
+      clearStall();
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+      releaseBlob();
+    }
+
+    function settle(error) {
+      var finished = attempt;
+      if (!finished) {
+        return;
+      }
+      attempt = null;
+      clearAttemptDeadline();
+      clearStall();
+      /* Abort a fallback download still in flight; its own catch sees that
+         this attempt is over and stays quiet. */
+      finished.controller.abort();
+      if (error) {
+        detach();
+        finished.reject(error);
+        return;
+      }
+      /* A clip that ended has already closed its own GET, so it is left alone
+         rather than detached: Chrome rejects the next clip's play() with
+         "interrupted by a call to pause()" when the element is paused and
+         reloaded in the microtask between the end and the following play. */
+      releaseBlob();
+      finished.resolve();
+    }
+
+    function playSource(clip) {
+      var started;
+      try {
+        started = audio.play();
+      } catch (error) {
+        if (clip.stage === "stream") {
+          fallback(clip);
+        } else if (clip.stage === "blob") {
+          settle(new Error("The audio could not be played."));
+        }
+        return;
+      }
+      if (started && typeof started.then === "function") {
+        started.then(null, function () {
+          if (attempt !== clip) {
+            return;
+          }
+          if (clip.stage === "stream") {
+            /* A browser that will not play audio of unknown length fails
+               before any sound; the whole-file path is what it needs. */
+            fallback(clip);
+          } else if (clip.stage === "blob") {
+            settle(new Error("The audio could not be played."));
+          }
+          /* A rejection whose stage is already "fallback" belongs to the
+             stream play() that fallback's own detach() paused.  Settling it
+             would abort the download that is now the only way to hear the
+             clip. */
+        });
+      }
+    }
+
+    /* Fetch the whole mp3 from the same address and play it from a blob: URL.
+       This covers a browser that will not send the page's Basic credentials on
+       a media request and one that will not play a streamed source.  It is the
+       last attempt: a failure here is shown to the human and nothing retries
+       on its own. */
+    function fallback(clip) {
+      if (attempt !== clip || clip.stage !== "stream") {
+        return;
+      }
+      clip.stage = "fallback";
+      detach();
+      window
+        .fetch(clip.url, {
+          method: "GET",
+          headers: { Accept: "audio/mpeg" },
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: clip.controller.signal,
+        })
+        .then(function (response) {
+          if (!response.ok) {
+            throw new Error("The audio could not be fetched.");
+          }
+          return response.blob();
+        })
+        .then(function (blob) {
+          if (attempt !== clip) {
+            return;
+          }
+          releaseBlob();
+          blobUrl = window.URL.createObjectURL(blob);
+          clip.stage = "blob";
+          audio.src = blobUrl;
+          playSource(clip);
+        })
+        .catch(function (error) {
+          if (attempt !== clip) {
+            return;
+          }
+          settle(
+            error && error.name === "AbortError"
+              ? error
+              : new Error("The audio could not be played."),
+          );
+        });
+    }
+
+    audio.addEventListener("playing", function () {
+      if (!attempt || (attempt.stage !== "stream" && attempt.stage !== "blob")) {
+        return;
+      }
+      /* Sound actually began, so the fallback and overall start deadlines no
+         longer apply. */
+      attempt.stage = "playing";
+      clearDeadline();
+      clearAttemptDeadline();
+      lastProgress = audio.currentTime;
+      armStall(attempt);
+    });
+
+    /* A playing clip that is not advancing may never fire ended.  Only a
+       currentTime that actually moved counts as progress: Chrome can keep
+       firing timeupdate at the same position while it waits for data. */
+    audio.addEventListener("timeupdate", function () {
+      if (!attempt || attempt.stage !== "playing") {
+        return;
+      }
+      if (audio.currentTime === lastProgress) {
+        return;
+      }
+      lastProgress = audio.currentTime;
+      armStall(attempt);
+    });
+
+    audio.addEventListener("ended", function () {
+      if (!attempt || attempt.stage !== "playing") {
+        return;
+      }
+      settle(null);
+    });
+
+    audio.addEventListener("error", function () {
+      if (!attempt) {
+        return;
+      }
+      if (attempt.stage === "stream") {
+        fallback(attempt);
+        return;
+      }
+      /* During the fallback download the element has no source of ours, so a
+         queued error from the dropped stream is not this attempt's failure. */
+      if (attempt.stage === "blob" || attempt.stage === "playing") {
+        settle(new Error("The audio could not be played."));
+      }
+    });
+
+    /* A pause this script did not ask for: system media controls, a phone
+       call, a Bluetooth device.  The caller treats it as an interrupted clip,
+       so the reply is not marked heard.  settle()/detach() clear ``attempt``
+       before pausing, so only an outside pause reaches here.
+
+       Chrome fires pause immediately before ended when a clip finishes
+       naturally, but ``audio.ended`` is already true at that point, so that
+       pause is the finished clip and is left to the ended handler.  Settling
+       on it would turn every finished reply into a cancellation and nothing
+       would ever be marked seen. */
+    audio.addEventListener("pause", function () {
+      if (!attempt || attempt.stage !== "playing" || audio.ended) {
+        return;
+      }
+      /* An outside pause is a failed clip, not a cancellation: AbortError is
+         reserved for this page's own stop/Off, so the Reading caller must see
+         a normal failure and skip the ticket instead of waiting forever. */
+      settle(new Error("The audio stopped playing."));
+    });
+
+    return {
+      /* Carry the first tap's gesture into the element.  Call it synchronously
+         from the click handler; Safari ignores a play() after an await. */
+      unlock: function () {
+        if (!audio.paused) {
+          return;
+        }
+        audio.src = SILENT_SOURCE;
+        var started;
+        try {
+          started = audio.play();
+        } catch (error) {
+          return;
+        }
+        if (started && typeof started.catch === "function") {
+          started.catch(function () {});
+        }
+      },
+      /* Play one clip and resolve when it ends, or reject with AbortError when
+         stop() (or the next play) replaces it.  A failure rejects with a
+         readable message the caller shows. */
+      play: function (url) {
+        settle(abortError());
+        var clip = {
+          url: url,
+          stage: "stream",
+          controller: new AbortController(),
+          resolve: null,
+          reject: null,
+        };
+        attempt = clip;
+        lastProgress = -1;
+        var promise = new Promise(function (resolve, reject) {
+          clip.resolve = resolve;
+          clip.reject = reject;
+        });
+        audio.src = url;
+        armAttemptDeadline(clip);
+        deadline = window.setTimeout(function () {
+          deadline = null;
+          if (attempt === clip && clip.stage === "stream") {
+            fallback(clip);
+          }
+        }, STREAM_START_TIMEOUT_MS);
+        playSource(clip);
+        return promise;
+      },
+      stop: function () {
+        settle(abortError());
+      },
+    };
+  }
+
+  var speech = speechPlayer();
+
+  /* ------------------------------------------------------------------ */
+  /* Rendering                                                           */
+  /* ------------------------------------------------------------------ */
+
+  function setAction(label, detail, disabled) {
+    actionMain.textContent = label;
+    actionSub.textContent = detail;
+    action.disabled = disabled === true;
+  }
+
+  function hideSmall() {
+    small.hidden = true;
+  }
+
+  /* Send is one transaction: while it is in flight none of the other review
+     actions may start a newer step, or its answer could land on that step. */
+  function setSmallDisabled(disabled) {
+    [clearButton, readButton, skipButton].forEach(function (button) {
+      button.disabled = disabled;
+    });
+  }
+
+  function updateQueueLine() {
+    if (!enabled || !current) {
+      queueText.hidden = true;
+      return;
+    }
+    var position = 0;
+    for (var index = 0; index < queue.length; index += 1) {
+      if (queue[index].id === current.id) {
+        position = index + 1;
+        break;
+      }
+    }
+    if (position === 0) {
+      queueText.hidden = true;
+      return;
+    }
+    queueText.textContent =
+      "Ticket " + position + " of " + Math.max(queue.length, position);
+    queueText.hidden = false;
+  }
+
+  function showOff() {
+    state = "off";
+    root.setAttribute("data-state", "off");
+    current = null;
+    transcript = "";
+    sendToken = "";
+    ticketBox.hidden = true;
+    transcriptBox.hidden = true;
+    hideSmall();
+    setSmallDisabled(false);
+    setAction("Start", "Tap to turn voice mode on", false);
+    hint.textContent =
+      "Voice mode reads each reply that needs your input, then listens for " +
+      "your answer. The screen stays on while it runs. Keep this page open.";
+    updateQueueLine();
+  }
+
+  function showWaiting(message) {
+    state = "waiting";
+    root.setAttribute("data-state", "waiting");
+    ticketBox.hidden = true;
+    transcriptBox.hidden = true;
+    hideSmall();
+    setSmallDisabled(false);
+    setAction("Waiting", "The next reply plays by itself", true);
+    hint.textContent = message || "Nothing waiting. The next reply plays by itself.";
+    updateQueueLine();
+  }
+
+  function showReading() {
+    state = "reading";
+    root.setAttribute("data-state", "reading");
+    ticketBox.hidden = false;
+    idText.textContent = current.identifier + " · Needs Input";
+    titleText.textContent = current.title;
+    transcriptBox.hidden = true;
+    small.hidden = false;
+    setSmallDisabled(false);
+    clearButton.hidden = true;
+    readButton.hidden = true;
+    skipButton.hidden = false;
+    setAction("Answer now", "Stop the audio and start listening", false);
+    hint.textContent = "Reading the reply aloud.";
+    updateQueueLine();
+  }
+
+  function showListening() {
+    state = "listening";
+    root.setAttribute("data-state", "listening");
+    ticketBox.hidden = false;
+    transcriptBox.hidden = false;
+    transcriptBox.textContent = "";
+    small.hidden = false;
+    setSmallDisabled(false);
+    clearButton.hidden = true;
+    readButton.hidden = true;
+    skipButton.hidden = false;
+    setAction("Listening", "Tap when you finish · stops after a 3 s pause", false);
+    hint.textContent = "Say only “skip” to go to the next ticket.";
+    updateQueueLine();
+  }
+
+  function showReview() {
+    state = "review";
+    root.setAttribute("data-state", "review");
+    ticketBox.hidden = false;
+    transcriptBox.hidden = false;
+    transcriptBox.textContent = transcript;
+    small.hidden = false;
+    setSmallDisabled(false);
+    clearButton.hidden = false;
+    readButton.hidden = false;
+    skipButton.hidden = false;
+    setAction("Send", "Post this as your reply", false);
+    hint.textContent = "Nothing is sent until you tap Send.";
+    updateQueueLine();
+  }
+
+  function updateToggle() {
+    toggle.setAttribute("aria-pressed", enabled ? "true" : "false");
+    toggle.setAttribute("aria-label", enabled ? "Turn voice mode off" : "Turn voice mode on");
+    toggleLabel.textContent = enabled ? "On" : "Off";
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Queue                                                               */
+  /* ------------------------------------------------------------------ */
+
+  function firstEligible() {
+    for (var index = 0; index < queue.length; index += 1) {
+      if (!skipped[queue[index].comment_id]) {
+        return queue[index];
+      }
+    }
+    return null;
+  }
+
+  function advancePollEpoch() {
+    pollEpoch += 1;
+    /* A response that is still in flight belongs to the step that has just
+       been replaced.  Aborting it frees the single-flight slot at once,
+       including a body read that has sent headers and then stalled. */
+    if (pollController) {
+      pollController.abort();
+      pollController = null;
+    }
+  }
+
+  function schedulePoll(delay) {
+    if (!enabled) {
+      return;
+    }
+    if (pollInFlight) {
+      /* The running request's completion starts this one.  Single-flight keeps
+         a slow daemon from stacking requests behind each advance. */
+      pollPending = true;
+      return;
+    }
+    window.clearTimeout(pollTimer);
+    pollTimer = window.setTimeout(poll, delay);
+  }
+
+  function finishPoll() {
+    if (!enabled) {
+      return;
+    }
+    if (pollPending) {
+      pollPending = false;
+      schedulePoll(0);
+      return;
+    }
+    schedulePoll(POLL_MS);
+  }
+
+  function poll() {
+    if (!enabled || pollInFlight) {
+      return;
+    }
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+    pollInFlight = true;
+    var epoch = pollEpoch;
+    var controller = new AbortController();
+    pollController = controller;
+    var deadline = window.setTimeout(function () {
+      /* The deadline covers the headers and the body parse: aborting the
+         fetch rejects an unfinished response.json() as well. */
+      controller.abort();
+    }, POLL_DEADLINE_MS);
+    window
+      .fetch(QUEUE_URL, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal,
+      })
+      .then(function (response) {
+        if (!response.ok) {
+          throw new Error("Request failed (" + response.status + ").");
+        }
+        return response.json();
+      })
+      .then(
+        function (items) {
+          window.clearTimeout(deadline);
+          if (pollController === controller) {
+            pollController = null;
+          }
+          pollInFlight = false;
+          if (enabled && epoch === pollEpoch) {
+            Sym.showConn(false);
+            queue = Array.isArray(items) ? items : [];
+            if (state === "waiting") {
+              var next = firstEligible();
+              if (next) {
+                startReading(next);
+              }
+            }
+            updateQueueLine();
+          }
+          finishPoll();
+        },
+        function () {
+          window.clearTimeout(deadline);
+          if (pollController === controller) {
+            pollController = null;
+          }
+          pollInFlight = false;
+          if (enabled && epoch === pollEpoch) {
+            Sym.showConn(true);
+          }
+          finishPoll();
+        },
+      );
+  }
+
+  function markSeen(item) {
+    /* The seen marker is advisory UI state: a failure must not interrupt the
+       read, and the skipped set already stops this page from offering the
+       ticket again if the marker never lands. */
+    Sym.postJSON(item.seen_url, { comment_id: item.comment_id }).catch(function () {});
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Reading                                                             */
+  /* ------------------------------------------------------------------ */
+
+  function startReading(item) {
+    var run = ++generation;
+    current = item;
+    transcript = "";
+    sendToken = "";
+    showReading();
+    /* Both clips cost a request and the title must play first, so ask for
+       both at once and await the pair before touching the audio element. */
+    var titleRequest = Sym.postJSON(item.title_speech_url, {});
+    var replyRequest = Sym.postJSON(item.reply_speech_url, {});
+    Promise.all([titleRequest, replyRequest])
+      .then(function (answers) {
+        if (run !== generation) {
+          return null;
+        }
+        var titleUrl = answers[0] && answers[0].url;
+        if (!titleUrl) {
+          throw new Error("The title could not be read.");
+        }
+        return speech.play(titleUrl).then(function () {
+          if (run !== generation) {
+            return;
+          }
+          return speech.play(item.reply_speech_url);
+        });
+      })
+      .then(function (result) {
+        if (run !== generation || result === null) {
+          return;
+        }
+        /* The reply has been heard, so the ticket is no longer "unread".  The
+           human is then handed straight to the answer step, exactly as Answer
+           now does after a partial listen: there is no reason to make them tap
+           for a reply they just heard. */
+        markSeen(item);
+        skipped[item.comment_id] = true;
+        beginListening();
+      })
+      .catch(function (error) {
+        if (run !== generation || (error && error.name === "AbortError")) {
+          return;
+        }
+        var failed = current;
+        if (!failed) {
+          return;
+        }
+        /* A failed or stalled clip must not be offered again by the 3 s poll:
+           it is a paid request every time, so this page session skips it.  The
+           reply was not heard in full, so the seen marker deliberately stays
+           where it was.  The stop cue ends the listening-style step and the
+           short message is the Waiting hint. */
+        skipped[failed.comment_id] = true;
+        Sym.playTone("stop");
+        nextItem("Could not play " + failed.identifier + ". Skipping it.");
+      });
+  }
+
+  function answerNow() {
+    if (state !== "reading" || !current) {
+      return;
+    }
+    var item = current;
+    speech.stop();
+    /* Stopping the audio counts as having heard enough to answer, which is the
+       one place a partial listen advances the marker. */
+    markSeen(item);
+    beginListening();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Listening                                                           */
+  /* ------------------------------------------------------------------ */
+
+  function isSkipWord(text) {
+    var plain = text
+      .toLowerCase()
+      .replace(/[\p{P}\p{S}]/gu, "")
+      .trim()
+      .replace(/\s+/g, " ");
+    return plain === "skip";
+  }
+
+  function beginListening() {
+    var run = ++generation;
+    transcript = "";
+    sendToken = "";
+    dictationRecording = false;
+    showListening();
+    /* The cue is decoration and never rejects, so a browser that refuses it
+       still gets a dictation session.  Dictation starts only after the cue
+       ends, because the two compete for the iPhone audio session. */
+    Sym.playTone("start").then(function () {
+      if (run !== generation || state !== "listening") {
+        return;
+      }
+      var handle;
+      try {
+        handle = Sym.dictate({
+          autostop: true,
+          onStart: function () {
+            if (run !== generation) {
+              return;
+            }
+            dictationRecording = true;
+          },
+          onText: function (text) {
+            if (run !== generation) {
+              return;
+            }
+            transcript = text;
+            transcriptBox.textContent = text;
+          },
+          onStop: function () {
+            if (run !== generation) {
+              return;
+            }
+            /* Every end of listening is cued, whether a tap, the silence
+               deadline, or a stop with no speech at all; Skip plays it itself
+               because cancel() deliberately reports no stop. */
+            Sym.playTone("stop");
+          },
+        });
+      } catch (error) {
+        listeningFailed(error);
+        return;
+      }
+      dictation = handle;
+      handle.promise.then(
+        function (text) {
+          if (run !== generation) {
+            return;
+          }
+          dictation = null;
+          dictationRecording = false;
+          finishListening(text);
+        },
+        function (error) {
+          if (run !== generation) {
+            return;
+          }
+          dictation = null;
+          dictationRecording = false;
+          if (error && error.name === "AbortError") {
+            return;
+          }
+          listeningFailed(error);
+        },
+      );
+    });
+  }
+
+  function listeningFailed(error) {
+    /* The reply was read but the microphone path failed.  Stay in Reading so
+       Answer now retries listening and Skip leaves the ticket alone; there is
+       no silent skip of a ticket the human never heard. */
+    if (!current) {
+      showWaiting("Could not start listening. " + ((error && error.message) || ""));
+      return;
+    }
+    showReading();
+    hint.textContent =
+      (error && error.message) || "Could not start listening.";
+  }
+
+  function finishListening(text) {
+    if (!current) {
+      return;
+    }
+    var item = current;
+    var trimmed = (text || "").trim();
+    if (!trimmed || isSkipWord(trimmed)) {
+      skipped[item.comment_id] = true;
+      nextItem(
+        trimmed
+          ? "Skipped " + item.identifier + "."
+          : "Nothing heard. Moving to the next ticket.",
+      );
+      return;
+    }
+    transcript = trimmed;
+    sendToken = newSendToken();
+    showReview();
+  }
+
+  function stopListening() {
+    if (dictation) {
+      if (dictationRecording) {
+        /* The microphone is live, so a normal stop keeps the final text. */
+        dictation.stop();
+        return;
+      }
+      /* The permission prompt is still open.  Cancelling tears the session
+         down without recording or sending anything; asking it to stop would
+         start the recorder for a moment when permission finally arrives. */
+      var pending = dictation;
+      dictation = null;
+      dictationRecording = false;
+      ++generation;
+      pending.cancel();
+      Sym.playTone("stop");
+      finishListening("");
+      return;
+    }
+    if (state !== "listening") {
+      return;
+    }
+    /* The start cue is still playing, or the tone has just ended and
+       Sym.dictate has not been called yet.  Bump the step so the queued
+       continuation cannot start a recording, and finish this listen as empty:
+       the stop cue sounds and the next ticket is offered. */
+    ++generation;
+    Sym.playTone("stop");
+    finishListening("");
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Review                                                              */
+  /* ------------------------------------------------------------------ */
+
+  /* The reply endpoint accepts any unused client token, so the page mints its
+     own; the daemon stores the accepted ones to make a retried request a
+     duplicate instead of a second comment.  24 random bytes keep it far under
+     the server's 200-character cap. */
+  function newSendToken() {
+    var bytes = new Uint8Array(24);
+    window.crypto.getRandomValues(bytes);
+    var token = "";
+    for (var index = 0; index < bytes.length; index += 1) {
+      token += bytes[index].toString(16).padStart(2, "0");
+    }
+    return token;
+  }
+
+  function sendReview() {
+    if (state !== "review" || !current) {
+      return;
+    }
+    var item = current;
+    var body = transcript.trim();
+    if (!body) {
+      nextItem("Nothing to send.");
+      return;
+    }
+    if (!sendToken) {
+      sendToken = newSendToken();
+    }
+    /* The step this request belongs to.  Starting Send is itself a new step:
+       it also retires a Read back whose POST was still in flight.  Every later
+       advance bumps ``generation``, so this request's own answer is ignored if
+       Off, a skip or a newer ticket replaced it meanwhile. */
+    var run = ++generation;
+    speech.stop();
+    action.disabled = true;
+    setSmallDisabled(true);
+    hint.textContent = "Sending…";
+    Sym.postJSON(item.reply_url, { body: body, token: sendToken }).then(
+      function () {
+        if (run !== generation) {
+          return;
+        }
+        /* "duplicate" is still success: the first attempt committed this
+           token's reply and only its response was lost. */
+        skipped[item.comment_id] = true;
+        sendToken = "";
+        nextItem("Sent to " + item.identifier + ".");
+      },
+      function (error) {
+        if (run !== generation) {
+          return;
+        }
+        /* The token is deliberately kept: tapping Send again is the retry, and
+           reusing the token is what stops a lost response becoming a second
+           comment. */
+        action.disabled = false;
+        setSmallDisabled(false);
+        hint.textContent =
+          (error && error.message) || "The reply could not be sent.";
+      },
+    );
+  }
+
+  function clearReview() {
+    if (state !== "review") {
+      return;
+    }
+    speech.stop();
+    transcript = "";
+    sendToken = "";
+    beginListening();
+  }
+
+  function readBack() {
+    if (state !== "review" || !transcript) {
+      return;
+    }
+    /* Each Read back supersedes the previous one: two clicks must not let the
+       slower answer start after the newer one. */
+    var run = ++generation;
+    Sym.postJSON(TEXT_URL, { text: transcript }).then(
+      function (data) {
+        if (run !== generation || state !== "review") {
+          return;
+        }
+        if (!data || typeof data.url !== "string" || !data.url) {
+          throw new Error("The text could not be read back.");
+        }
+        return speech.play(data.url);
+      },
+      function (error) {
+        if (run !== generation) {
+          return;
+        }
+        hint.textContent =
+          (error && error.message) || "The text could not be read back.";
+      },
+    ).catch(function (error) {
+      if (run !== generation || (error && error.name === "AbortError")) {
+        return;
+      }
+      hint.textContent =
+        (error && error.message) || "The text could not be read back.";
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Moving on and the mode switch                                       */
+  /* ------------------------------------------------------------------ */
+
+  function nextItem(message) {
+    ++generation;
+    speech.stop();
+    if (dictation) {
+      var handle = dictation;
+      dictation = null;
+      dictationRecording = false;
+      handle.cancel();
+    }
+    current = null;
+    transcript = "";
+    sendToken = "";
+    showWaiting(message);
+    /* Ask at once rather than waiting out the interval: the next reply is
+       usually already in the list this page just read.  The epoch makes the
+       in-flight answer, if any, too old to start a ticket itself. */
+    advancePollEpoch();
+    schedulePoll(0);
+  }
+
+  function skipCurrent() {
+    if (!current) {
+      return;
+    }
+    var item = current;
+    /* cancel() reports no stop, which is why Skip cues the end itself.  Off
+       is the one ending that stays silent, because it must stop instantly. */
+    if (state === "listening") {
+      Sym.playTone("stop");
+    }
+    skipped[item.comment_id] = true;
+    nextItem("Skipped " + item.identifier + ".");
+  }
+
+  function startMode() {
+    if (enabled) {
+      return;
+    }
+    /* This runs inside the first tap.  The tone element and the speech element
+       each need the gesture, because Safari unlocks per element and the audio
+       a later poll produces has no gesture of its own. */
+    Sym.unlockAudio();
+    speech.unlock();
+    enabled = true;
+    if (!screenOn) {
+      screenOn = Sym.keepScreenOn();
+    }
+    /* A response from a request that was in flight before Off, or from the
+       previous On, must not choose this session's first ticket. */
+    advancePollEpoch();
+    pollPending = false;
+    updateToggle();
+    Sym.clearError();
+    showWaiting("Looking for a ticket…");
+    schedulePoll(0);
+  }
+
+  function stopMode() {
+    if (!enabled) {
+      return;
+    }
+    enabled = false;
+    ++generation;
+    advancePollEpoch();
+    pollPending = false;
+    /* Off must be quiet at once, including a start or stop cue still
+       sounding and the reply clip. */
+    Sym.stopTone();
+    speech.stop();
+    if (dictation) {
+      var handle = dictation;
+      dictation = null;
+      dictationRecording = false;
+      handle.cancel();
+    }
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+    if (screenOn) {
+      screenOn.release();
+      screenOn = null;
+    }
+    queue = [];
+    current = null;
+    transcript = "";
+    sendToken = "";
+    updateToggle();
+    Sym.showConn(false);
+    showOff();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Wiring                                                              */
+  /* ------------------------------------------------------------------ */
+
+  toggle.addEventListener("click", function () {
+    if (enabled) {
+      stopMode();
+    } else {
+      startMode();
+    }
+  });
+
+  action.addEventListener("click", function () {
+    if (!enabled) {
+      startMode();
+      return;
+    }
+    if (state === "reading") {
+      answerNow();
+    } else if (state === "listening") {
+      stopListening();
+    } else if (state === "review") {
+      sendReview();
+    }
+  });
+
+  clearButton.addEventListener("click", clearReview);
+  readButton.addEventListener("click", readBack);
+  skipButton.addEventListener("click", skipCurrent);
+
+  /* A reload, or leaving the page, drops the microphone and the audio with the
+     document, but the wake lock is a page-lifetime request; releasing it here
+     is cheap and keeps a back/forward-cached page from holding the screen. */
+  window.addEventListener("pagehide", function () {
+    if (enabled) {
+      stopMode();
+    }
+  });
+
+  updateToggle();
+  showOff();
+})();

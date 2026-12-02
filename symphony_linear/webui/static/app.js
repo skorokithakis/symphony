@@ -219,6 +219,136 @@
     };
   };
 
+  /* Dictation cue tones.  They use one page-wide Audio element, for the same
+   * reason speech.js uses one: iOS Safari only lets an element that was
+   * played inside a user gesture play later, and Web Audio would be silent
+   * with the iPhone ringer switch off.  unlockAudio's silent clip is that
+   * gesture carrier; playTone then reuses the same element, so a cue that
+   * fires on its own (the autostop) is not blocked.
+   *
+   * This element is deliberately separate from speech.js's: that file owns
+   * its playback and its own fallback, and a tone is a fraction of a second.
+   * Sharing one element would mean a cue could replace a reply being read;
+   * two elements can still take the same iOS audio session (see the module
+   * note in dictation.js). */
+  var toneAudio = null;
+  /* Resolves the promise of the cue now sounding, if any. */
+  var settleTone = null;
+  var toneTimer = null;
+  /* The object identifying the current cue.  A late play() rejection from a
+   * cue that was replaced must not end the one that replaced it. */
+  var toneTicket = null;
+  /* The cue is about 160 ms; the deadline only exists so a cue the browser
+   * paused for its own reasons cannot leave a caller waiting for an "ended"
+   * that never comes. */
+  var TONE_DEADLINE_MS = 3000;
+  var TONE_SOURCES = {
+    start: "/static/tone-start.wav",
+    stop: "/static/tone-stop.wav",
+  };
+  /* 0.1 seconds of 8-bit silence at 8 kHz, copied from speech.js rather than
+   * imported: that file loads only when reading replies aloud is configured,
+   * and the two elements must stay separate anyway. */
+  var TONE_SILENCE =
+    "data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==";
+
+  function endTone() {
+    if (toneTimer !== null) {
+      window.clearTimeout(toneTimer);
+      toneTimer = null;
+    }
+    toneTicket = null;
+    var settle = settleTone;
+    settleTone = null;
+    if (settle) {
+      settle();
+    }
+  }
+
+  function toneElement() {
+    if (toneAudio) {
+      return toneAudio;
+    }
+    toneAudio = new window.Audio();
+    toneAudio.preload = "auto";
+    toneAudio.addEventListener("ended", endTone);
+    /* A failure and a cue the browser cut short both mean the cue is over;
+     * the caller has nothing to do about either. */
+    toneAudio.addEventListener("error", endTone);
+    return toneAudio;
+  }
+
+  /* Carry a user gesture into the tone element.  Call it directly from the
+   * click handler, before anything asynchronous happens: Safari ignores a
+   * play() that arrives after an await.  A cue already sounding is left
+   * alone, because it has the unlock already. */
+  Sym.unlockAudio = function () {
+    var audio = toneElement();
+    if (!audio.paused) {
+      return;
+    }
+    audio.src = TONE_SILENCE;
+    var started;
+    try {
+      started = audio.play();
+    } catch (error) {
+      return;
+    }
+    if (started && typeof started.catch === "function") {
+      /* The silence is not meant to be heard; a refusal changes nothing that
+       * the later cue's own play() does not report again. */
+      started.catch(function () {});
+    }
+  };
+
+  /* Play one cue.  The promise resolves when it ends, when the browser
+   * refuses it, or at the deadline; it never rejects, because a cue is
+   * decoration and must not break the action that asked for it. */
+  Sym.playTone = function (name) {
+    var source = TONE_SOURCES[name];
+    if (!source) {
+      return Promise.resolve();
+    }
+    var audio = toneElement();
+    /* A new cue replaces one still sounding instead of overlapping it. */
+    endTone();
+    audio.pause();
+    audio.src = source;
+    return new Promise(function (resolve) {
+      var ticket = {};
+      toneTicket = ticket;
+      settleTone = resolve;
+      toneTimer = window.setTimeout(endTone, TONE_DEADLINE_MS);
+      var started;
+      try {
+        started = audio.play();
+      } catch (error) {
+        endTone();
+        return;
+      }
+      if (started && typeof started.catch === "function") {
+        started.catch(function () {
+          if (toneTicket === ticket) {
+            endTone();
+          }
+        });
+      }
+    });
+  };
+
+  /* Silence a cue that is still sounding and settle its promise.  Turning
+   * voice mode off and stopping a listen during its start cue both need this:
+   * the cue would otherwise keep playing after the step that asked for it. */
+  Sym.stopTone = function () {
+    endTone();
+    if (!toneAudio) {
+      return;
+    }
+    toneAudio.pause();
+    toneAudio.removeAttribute("src");
+    toneAudio.load();
+  };
+
   /* Every JSON request has a deadline.  A request that never settles would
    * otherwise hold the single-flight polling, autosave or Send forever; on
    * timeout it fails like any network error and the retry / "Connection
