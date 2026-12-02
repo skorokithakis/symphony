@@ -546,6 +546,7 @@
     ticketBox.hidden = false;
     idText.textContent = current.identifier + " · Needs Input";
     titleText.textContent = current.title;
+    titleText.href = current.url;
     transcriptBox.hidden = true;
     small.hidden = false;
     setSmallDisabled(false);

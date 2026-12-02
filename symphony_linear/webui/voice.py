@@ -211,6 +211,7 @@ def api_voice_queue(request: Request) -> Response:
                 "id": ticket.id,
                 "identifier": ticket.identifier,
                 "title": display_title(ticket),
+                "url": f"/tickets/{ticket.id}",
                 "comment_id": newest_reply.id,
                 "reply_speech_url": f"{base}/comments/{newest_reply.id}/speech",
                 "title_speech_url": f"{base}/title-speech",

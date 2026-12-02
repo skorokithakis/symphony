@@ -65,6 +65,10 @@ Listening or Review does not make it unread again.
   **Skip ticket** moves on without answering. The reply was marked seen when
   its clip played, so this skip does not make it unread again.
 
+Tap the ticket's title to open its ticket page. This turns voice mode off,
+stops the audio and any open dictation, and throws away an unsent transcript.
+Go back to the voice page and tap **Start** to continue.
+
 The **Change state** button at the left of the small row moves the ticket to
 **Done** or **Send to QA** without leaving the page. It offers the same two
 items, in the same order, as the ticket page's own menu, and it is there in

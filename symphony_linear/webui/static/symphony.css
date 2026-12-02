@@ -1871,6 +1871,8 @@ dialog.confirm:not([open]) { display: none; }
 }
 .voice-id { font: 400 var(--t-xs)/1.4 var(--font-mono); color: var(--ink-3); }
 .voice-title { font-size: var(--t-lg); font-weight: 600; line-height: var(--lh-tight); }
+.sym .voice-title-link { color: inherit; text-decoration: none; }
+.sym .voice-title-link:hover { text-decoration: underline; }
 
 .voice-transcript {
   flex: 0 1 auto; min-height: 110px; max-height: 30dvh; overflow-y: auto;

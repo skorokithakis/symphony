@@ -26,7 +26,10 @@
   <p class="voice-queue" id="voice-queue" hidden></p>
   <section class="voice-ticket" id="voice-ticket" hidden>
     <p class="voice-id" id="voice-id"></p>
-    <h1 class="voice-title" id="voice-title"></h1>
+    {# A tap on the title opens the ticket page.  It is a plain link: leaving
+       the page fires pagehide, which turns voice mode off, so no extra
+       handler is needed to abandon the mode. #}
+    <h1 class="voice-title"><a class="voice-title-link" id="voice-title"></a></h1>
   </section>
   <p class="voice-transcript" id="voice-transcript" hidden></p>
   <button class="voice-action" type="button" id="voice-action">
