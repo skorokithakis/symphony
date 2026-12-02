@@ -45,6 +45,10 @@
   var blobUrl = null;
   /* The button whose audio is audible, or null. */
   var playing = null;
+  /* The screen lock the audible reply holds, or null.  It is taken at the
+     "playing" event and not before: a preparation can spend seconds fetching
+     the audio, and the screen may sleep through that. */
+  var screenOn = null;
   /* The preparation in flight, or null when none is.  Every click that starts
      one creates a fresh object, so an answer or a deadline from a cancelled
      attempt cannot be mistaken for the current one even when the same button
@@ -97,6 +101,22 @@
     }
   }
 
+  /* One lock per reply, whatever the element does: "playing" can fire again
+     after a stall it recovered from, or for the fallback's blob, and a second
+     lock would outlive the one release that the ending path performs. */
+  function holdScreenOn() {
+    if (!screenOn) {
+      screenOn = window.Sym.keepScreenOn();
+    }
+  }
+
+  function releaseScreenOn() {
+    if (screenOn) {
+      screenOn.release();
+      screenOn = null;
+    }
+  }
+
   /* Drop the element's source.  Removing the attribute and calling load() is
      what closes a streamed GET: pausing alone leaves its connection reading,
      and pointing the element at another address would start a second request
@@ -120,6 +140,7 @@
     playing = null;
     stage = "idle";
     detachSource();
+    releaseScreenOn();
     setIdle(button);
   }
 
@@ -337,6 +358,7 @@
     attempt = null;
     stage = "playing";
     playing = button;
+    holdScreenOn();
     // The source has started; neither its deadline nor an abort applies now.
     clearStartTimer();
     // Only now is the reply audibly playing, so the stop square appears when
@@ -354,6 +376,7 @@
     playing = null;
     stage = "idle";
     detachSource();
+    releaseScreenOn();
     setIdle(button);
   });
 
@@ -372,6 +395,7 @@
     playing = null;
     stage = "idle";
     detachSource();
+    releaseScreenOn();
     setIdle(button);
   });
 
@@ -397,6 +421,7 @@
     playing = null;
     stage = "idle";
     detachSource();
+    releaseScreenOn();
     fail(button, FAILED_LABEL);
   });
 })();

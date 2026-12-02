@@ -138,68 +138,6 @@
       session.stream = null;
     }
 
-    /* A release can reject when the document is no longer active, and the
-       browser drops the lock on unload in any case, so there is nothing to do
-       with the answer. */
-    function releaseSentinel(sentinel) {
-      sentinel.release().catch(function () {});
-    }
-
-    /* Dictation has no touch input to reset the screen's auto-lock timer, and
-       a recording microphone does not reset it either, so a phone left
-       listening quietly locks its screen.  A locked phone hides the page, and
-       many mobile browsers then pause the microphone, which would end the
-       recording under the human.  The Screen Wake Lock is the browser's
-       own way to keep that from happening.
-
-       Every failure here is swallowed on purpose.  A browser without the API,
-       and a rejected request (battery saver, an enterprise policy, a page that
-       is not visible), must leave dictation working exactly as it does with no
-       lock: the lock only saves the screen from sleeping, so reporting its
-       loss would turn a working recording into a page error. */
-    function requestWakeLock(session) {
-      if (
-        !navigator.wakeLock ||
-        typeof navigator.wakeLock.request !== "function"
-      ) {
-        return;
-      }
-      /* The request answers asynchronously, so it can arrive after the
-         recording ended, or after a later request for the same recording was
-         granted first.  Either sentinel would be one nobody releases, holding
-         the screen awake, so it goes straight back. */
-      navigator.wakeLock.request("screen").then(
-        function (sentinel) {
-          if (active !== session || session.wakeLock) {
-            releaseSentinel(sentinel);
-            return;
-          }
-          session.wakeLock = sentinel;
-          /* The browser drops the lock whenever the page is hidden and says so
-             through this event, which is the only notice it gives.  Clearing
-             the reference here is what lets the visibilitychange handler ask
-             for a fresh lock when the human comes back to a recording that
-             never stopped. */
-          sentinel.addEventListener("release", function () {
-            if (session.wakeLock === sentinel) {
-              session.wakeLock = null;
-            }
-          });
-        },
-        function () {
-          /* Deliberately silent; see the note above. */
-        },
-      );
-    }
-
-    function releaseWakeLock(session) {
-      var sentinel = session.wakeLock;
-      session.wakeLock = null;
-      if (sentinel) {
-        releaseSentinel(sentinel);
-      }
-    }
-
     function clearTimers(session) {
       if (session.connectTimer !== null) {
         window.clearTimeout(session.connectTimer);
@@ -256,11 +194,10 @@
       active = null;
       clearTimers(session);
       clearAutostop(session);
-      releaseWakeLock(session);
-      document.removeEventListener(
-        "visibilitychange",
-        session.onVisibilityChange,
-      );
+      if (session.screenOn) {
+        session.screenOn.release();
+        session.screenOn = null;
+      }
       if (session.recorder && session.recorder.state !== "inactive") {
         try {
           session.recorder.stop();
@@ -502,8 +439,7 @@
         autostop: button.hasAttribute("data-dictation-autostop"),
         autostopTimer: null,
         heardToken: false,
-        wakeLock: null,
-        onVisibilityChange: null,
+        screenOn: null,
         submitGuard: function (event) {
           /* Send and Start are the submissions a recording lets through: both
              pages stop the recording and act on the final text.  Everything
@@ -598,23 +534,7 @@
              permission prompt the human ignores can stay open for good, and
              nothing would end the session to release the lock.  teardown(),
              which every ending path runs, releases it. */
-          requestWakeLock(session);
-          session.onVisibilityChange = function () {
-            /* The browser drops a wake lock when the page is hidden.  Some
-               browsers keep recording in the background (Chrome on Android
-               does), so coming back to a still-recording session means asking
-               for the lock again.  The lock's own release event has
-               cleared the reference by then, so this only asks when there is no
-               lock left to keep, and teardown() removes the listener. */
-            if (
-              document.visibilityState === "visible" &&
-              active === session &&
-              !session.wakeLock
-            ) {
-              requestWakeLock(session);
-            }
-          };
-          document.addEventListener("visibilitychange", session.onVisibilityChange);
+          session.screenOn = Sym.keepScreenOn();
           /* The connect deadline starts with the recording, not with the
              socket: it has to cover the key request as well as the handshake,
              because a key request that never answers would otherwise keep the

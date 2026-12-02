@@ -126,6 +126,99 @@
     }
   };
 
+  /* The Screen Wake Lock keeps a phone's screen on while something the human
+   * is watching cannot reset the auto-lock timer by itself: a quiet dictation
+   * recording, or a reply read aloud with the phone in a pocket.  Each holder
+   * owns its own sentinel, so dictation and speech can overlap.
+   *
+   * Every failure is swallowed on purpose.  A browser without the API, and a
+   * rejected request (battery saver, an enterprise policy, a page that is not
+   * visible), must leave the caller working exactly as it does with no lock:
+   * the lock only saves the screen from sleeping, so reporting its loss would
+   * turn a working page into an error. */
+  var screenOnHolders = [];
+  var watchingScreenOn = false;
+
+  function requestScreenOn(holder) {
+    if (
+      !navigator.wakeLock ||
+      typeof navigator.wakeLock.request !== "function"
+    ) {
+      return;
+    }
+    /* The request answers asynchronously, so it can arrive after release()
+     * ran, or after a later request for the same holder was granted first.
+     * Either sentinel would then be one nobody releases, holding the screen
+     * awake, so it goes straight back. */
+    navigator.wakeLock.request("screen").then(
+      function (sentinel) {
+        if (holder.released || holder.sentinel) {
+          sentinel.release().catch(function () {});
+          return;
+        }
+        holder.sentinel = sentinel;
+        /* The browser drops the lock whenever the page is hidden and says so
+         * through this event, which is the only notice it gives.  Clearing the
+         * reference is what lets the visibility handler ask for a fresh lock
+         * when the human comes back. */
+        sentinel.addEventListener("release", function () {
+          if (holder.sentinel === sentinel) {
+            holder.sentinel = null;
+          }
+        });
+      },
+      function () {
+        /* Deliberately silent; see the note above. */
+      },
+    );
+  }
+
+  /* One listener for every holder.  A holder with no sentinel either never got
+   * one or had it dropped; asking again is what restores the lock. */
+  function watchScreenOn() {
+    if (watchingScreenOn) {
+      return;
+    }
+    watchingScreenOn = true;
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      screenOnHolders.forEach(function (holder) {
+        if (!holder.sentinel) {
+          requestScreenOn(holder);
+        }
+      });
+    });
+  }
+
+  Sym.keepScreenOn = function () {
+    var holder = { released: false, sentinel: null };
+    watchScreenOn();
+    screenOnHolders.push(holder);
+    requestScreenOn(holder);
+    return {
+      release: function () {
+        if (holder.released) {
+          return;
+        }
+        holder.released = true;
+        var index = screenOnHolders.indexOf(holder);
+        if (index !== -1) {
+          screenOnHolders.splice(index, 1);
+        }
+        var sentinel = holder.sentinel;
+        holder.sentinel = null;
+        if (sentinel) {
+          /* A release can reject when the document is no longer active, and
+           * the browser drops the lock on unload in any case, so there is
+           * nothing to do with the answer. */
+          sentinel.release().catch(function () {});
+        }
+      },
+    };
+  };
+
   /* Every JSON request has a deadline.  A request that never settles would
    * otherwise hold the single-flight polling, autosave or Send forever; on
    * timeout it fails like any network error and the retry / "Connection
