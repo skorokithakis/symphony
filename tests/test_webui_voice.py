@@ -591,6 +591,38 @@ class TestTitleSpeech:
         assert not spoken[0].endswith(" ")
         assert spoken[0].split()[-1] == "word"
 
+    def test_the_project_name_comes_first_and_survives_a_long_title(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spoken = _fake_speech(monkeypatch)
+        _write_ticket(
+            tmp_path,
+            "SYM-1",
+            state=STATE_NEEDS_INPUT,
+            updated_at="2026-11-20T10:00:00+00:00",
+            title="word " * 80,
+            comments=[_comment("c-1", "I fixed it.", "final")],
+            extra={"repo": "https://github.com/owner/widgets.git"},
+        )
+
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            # The derived owner/name label: the owner is not spoken.
+            status, _headers, _body = _request(
+                port,
+                "POST",
+                "/api/tickets/SYM-1/title-speech",
+                headers={"Origin": _origin(port)},
+                body=b"{}",
+            )
+            assert status == 200
+
+        assert spoken[0].startswith("Project: widgets. Ticket: word")
+        assert len(spoken[0]) <= 200
+
     def test_an_unknown_ticket_is_a_404(self, tmp_path: Path) -> None:
         with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
             port,

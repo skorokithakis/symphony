@@ -1013,9 +1013,10 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   tickets and keeping only a ticket whose newest agent reply is unread by the
   seen marker — each item naming that comment and the POST URLs the page needs.
   Both are read-only GETs. `POST /api/tickets/<ticket>/title-speech` speaks
-  `Ticket: <display title>` with no Anthropic call and takes only the ticket
-  id. The read-back endpoint is the one exception to "a comment id, never
-  text": `POST /api/speech/text` takes `{"text": ...}` capped at 2000
+  `Project: <name>. Ticket: <display title>` with no Anthropic call and takes
+  only the ticket id; `<name>` is the project label after its last `/`, and a
+  ticket with no project drops that prefix. The read-back endpoint is the one
+  exception to "a comment id, never text": `POST /api/speech/text` takes `{"text": ...}` capped at 2000
   characters, behind Basic auth and the same-origin check like every write, and
   answers with `GET /api/speech/text/<sha256>` so the address carries a hash of
   the text rather than the text itself. All three kinds share

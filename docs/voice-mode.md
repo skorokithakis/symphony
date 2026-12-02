@@ -46,7 +46,7 @@ Listening or Review does not make it unread again.
 ## Reading, listening and review
 
 - **Reading.** The page shows the ticket's identifier and title, plays a short
-  title clip, and then plays the reply's spoken summary. When the reply ends,
+  clip that says the ticket's project and title, and then plays the reply's spoken summary. When the reply ends,
   it is marked seen and the page starts listening on the same ticket.
   **Answer now** does the same after stopping the audio part-way; either way,
   the reply counts as heard. **Skip ticket** moves on and leaves the reply

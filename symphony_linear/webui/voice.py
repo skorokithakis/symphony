@@ -280,19 +280,35 @@ def api_voice_reply(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
-def _spoken_title(title: str) -> str:
+def _spoken_project(request: Request, repo: str) -> str:
+    """Return the project name to speak, or "" for a ticket with no project.
+
+    It starts from the label the pages show, then keeps only the part after the
+    last slash: an ``owner/name`` label (derived, or a saved name seeded from
+    it) is read badly by text-to-speech, and the owner adds nothing when
+    listening.  A ticket with no project says nothing rather than "No project".
+    """
+    if not repo.strip():
+        return ""
+    names = views.repo_names(request.app.store.list_repos())
+    return views.short_repo(repo, names).rsplit("/", 1)[-1].strip()
+
+
+def _spoken_title(title: str, project: str = "") -> str:
     """Return the title clip's text, capped at a word boundary when possible.
 
     A ticket title can be a pasted paragraph.  Cutting at the last space keeps
     the clip from ending mid-word; a title that is one long word has no such
-    boundary, so it is cut at the limit rather than dropped entirely.
+    boundary, so it is cut at the limit rather than dropped entirely.  Only the
+    title is cut, so the project prefix always survives a long title.
     """
-    text = f"Ticket: {title}"
+    prefix = f"Project: {project}. Ticket: " if project else "Ticket: "
+    text = prefix + title
     if len(text) <= _MAX_TITLE_CHARS:
         return text
     cut = text[:_MAX_TITLE_CHARS]
     boundary = cut.rfind(" ")
-    if boundary > len("Ticket: "):
+    if boundary > len(prefix):
         cut = cut[:boundary]
     return cut.rstrip()
 
@@ -302,7 +318,7 @@ def _title_clip(request: Request) -> tuple[str, str, str] | Response:
     ticket = ticket_for(request)
     if ticket is None:
         return _error("Ticket not found.", status=404)
-    text = _spoken_title(display_title(ticket))
+    text = _spoken_title(display_title(ticket), _spoken_project(request, ticket.repo))
     return _TITLE_KEY_PREFIX + ticket.id, text, f"/api/tickets/{ticket.id}/title-speech"
 
 
