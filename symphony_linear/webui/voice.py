@@ -155,7 +155,13 @@ def voice_page(request: Request) -> Response:
             app_class="app app--voice",
             needs_input_count=views.needs_input_count(request),
             push_public_key=request.app.push_public_key,
-        )
+        ),
+        # A cached page keeps its script URL, and that URL is immutable for a
+        # year (see static.serve_static).  After a checkout and daemon restart
+        # the browser would then run the old voice.js against the new page and
+        # miss fixes such as the empty-queue hint.  The page is a tiny dynamic
+        # render, so no-store is cheaper than a versioned page URL.
+        headers=_NO_STORE,
     )
 
 
@@ -167,12 +173,15 @@ def voice_page(request: Request) -> Response:
 def api_voice_queue(request: Request) -> Response:
     """List the tickets to read, in the home page's Needs Input order.
 
-    An item is offered only when the ticket is not failed and its newest agent
-    reply is one the seen marker has not passed.  A ticket whose latest reply
-    has been heard is finished with; a ticket with no reply at all has nothing
-    to read.  The failure flag comes from the home row, so it is the same rule
-    the row shows, and unreadness comes from ``views.unread_comments``, so the
-    queue and the list agree about what is new.
+    An item is offered when its newest agent reply is one the seen marker has
+    not passed.  A ticket whose latest reply has been heard is finished with; a
+    ticket with no reply at all has nothing to read.  A failed ticket is not
+    excluded: its last turn may have posted an error after an earlier reply the
+    human has still not heard, and that reply is readable.  The error notice
+    itself is not an agent reply and is never read.  Unreadness comes from
+    ``views.unread_comments``, so the queue and the list agree about which
+    replies are new; the list can also be unread because of an error, which the
+    queue has nothing to say about.
 
     Read-only: the list, the state snapshot and the marker are all read.
     """
@@ -185,8 +194,6 @@ def api_voice_queue(request: Request) -> Response:
     tickets = {ticket.id: ticket for ticket in request.app.store.list_tickets()}
     items: list[dict[str, Any]] = []
     for row in group.rows:
-        if row.failed:
-            continue
         ticket = tickets.get(row.id)
         if ticket is None:
             continue

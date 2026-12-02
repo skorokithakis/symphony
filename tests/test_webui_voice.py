@@ -228,9 +228,10 @@ class TestPage:
             _tracker,
             _state,
         ):
-            status, _headers, body = _request(port, "GET", "/voice")
+            status, headers, body = _request(port, "GET", "/voice")
 
         assert status == 200
+        assert headers["Cache-Control"] == "no-store"
         text = body.decode()
         assert 'data-api-queue="/api/voice/queue"' in text
         assert 'data-api-text="/api/speech/text"' in text
@@ -249,7 +250,8 @@ class TestQueue:
     def _seed(self, workspace: Path) -> None:
         # Ordered by updated_at: SYM-2 is read, SYM-4 is not Needs Input, SYM-5
         # was read before a human replied, SYM-6 has no agent reply, SYM-7's
-        # last turn failed, and SYM-3 and SYM-1 are the two left to read.
+        # last turn failed but its reply is unread, SYM-8 failed after its reply
+        # had been heard, and SYM-3 and SYM-1 are otherwise left to read.
         _write_ticket(
             workspace,
             "SYM-1",
@@ -308,8 +310,17 @@ class TestQueue:
             "SYM-7",
             state=STATE_NEEDS_INPUT,
             updated_at="2026-11-20T08:00:00+00:00",
-            title="Failed turn",
-            comments=[_comment("c-7", "I could not finish.", "final")],
+            title="Failed turn with an unread reply",
+            comments=[_comment("c-7", "I fixed it before a later failure.", "final")],
+        )
+        _write_ticket(
+            workspace,
+            "SYM-8",
+            state=STATE_NEEDS_INPUT,
+            updated_at="2026-11-20T07:00:00+00:00",
+            title="Failed turn with a heard reply",
+            comments=[_comment("c-8", "I fixed it.", "final")],
+            seen="c-8",
         )
 
     def _failed_entry(self, ticket_id: str) -> TicketState:
@@ -322,7 +333,7 @@ class TestQueue:
             status=TicketStatus.failed,
         )
 
-    def test_lists_the_unread_unfailed_needs_input_tickets_in_home_order(
+    def test_lists_the_unread_needs_input_tickets_in_home_order(
         self, tmp_path: Path
     ) -> None:
         self._seed(tmp_path)
@@ -331,7 +342,10 @@ class TestQueue:
             tracker,
             state,
         ):
+            # A failed turn does not hide an earlier unread reply; a failed
+            # turn whose reply was already heard still stays out.
             state.upsert(self._failed_entry("SYM-7"))
+            state.upsert(self._failed_entry("SYM-8"))
             status, headers, body = _request(port, "GET", "/api/voice/queue")
 
             # A queue read must not advance the marker it reads.
@@ -362,6 +376,16 @@ class TestQueue:
                 "title_speech_url": "/api/tickets/SYM-1/title-speech",
                 "seen_url": "/api/tickets/SYM-1/seen",
                 "reply_url": "/api/tickets/SYM-1/voice-reply",
+            },
+            {
+                "id": "SYM-7",
+                "identifier": "SYM-7",
+                "title": "Failed turn with an unread reply",
+                "comment_id": "c-7",
+                "reply_speech_url": "/api/tickets/SYM-7/comments/c-7/speech",
+                "title_speech_url": "/api/tickets/SYM-7/title-speech",
+                "seen_url": "/api/tickets/SYM-7/seen",
+                "reply_url": "/api/tickets/SYM-7/voice-reply",
             },
         ]
 

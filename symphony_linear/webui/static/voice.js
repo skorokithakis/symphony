@@ -637,24 +637,31 @@
             pollController = null;
           }
           pollInFlight = false;
-          if (enabled && epoch === pollEpoch) {
-            Sym.showConn(false);
-            queue = Array.isArray(items) ? items : [];
-            if (state === "waiting") {
-              var next = firstEligible();
-              if (next) {
-                startReading(next);
-              } else if (searching) {
-                /* "Looking for a ticket" is true only until the first answer
-                   arrives.  Leaving it on screen made an empty queue look like
-                   a page that never finished loading. */
-                showWaiting();
+          /* An exception while rendering one answer rejects this promise
+             without running the paired failure callback below.  Without the
+             finally, the page would never ask again.  The error itself still
+             propagates, so it shows in the console as an unhandled rejection. */
+          try {
+            if (enabled && epoch === pollEpoch) {
+              Sym.showConn(false);
+              queue = Array.isArray(items) ? items : [];
+              if (state === "waiting") {
+                var next = firstEligible();
+                if (next) {
+                  startReading(next);
+                } else if (searching) {
+                  /* "Looking for a ticket" is true only until the first answer
+                     arrives.  Leaving it on screen made an empty queue look
+                     like a page that never finished loading. */
+                  showWaiting();
+                }
               }
+              searching = false;
+              updateQueueLine();
             }
-            searching = false;
-            updateQueueLine();
+          } finally {
+            finishPoll();
           }
-          finishPoll();
         },
         function () {
           window.clearTimeout(deadline);
@@ -662,10 +669,13 @@
             pollController = null;
           }
           pollInFlight = false;
-          if (enabled && epoch === pollEpoch) {
-            Sym.showConn(true);
+          try {
+            if (enabled && epoch === pollEpoch) {
+              Sym.showConn(true);
+            }
+          } finally {
+            finishPoll();
           }
-          finishPoll();
         },
       );
   }

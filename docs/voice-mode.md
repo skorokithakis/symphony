@@ -28,9 +28,11 @@ listening, and the browser asks for permission the first time.
 
 Voice mode works through the tickets that are in Needs Input and whose newest
 agent reply you have not heard yet, in the same order as the Needs Input list on
-the home page. A failed ticket is never read, and neither is a ticket with no
-agent reply to read. "Unheard" is the same marker the ticket list uses to show
-a reply as new.
+the home page. A later error notice does not hide an earlier unread reply: that
+reply is still read, while the error itself is never read. A ticket with no
+agent reply to read is skipped. "Unheard" is the same marker the ticket list
+uses to show a reply as new; an error can make the ticket list show a ticket as
+unread even when there is no unheard reply to play.
 
 While the page is open it checks the queue every three seconds, so a reply that
 arrives during a session joins the queue without a reload. A ticket leaves the
