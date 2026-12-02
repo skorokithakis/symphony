@@ -485,7 +485,7 @@ def _strip_recommended(
 
     Text inside a URL link is skipped: ``(recommended)`` there is part of the
     destination and the visible URL, not a marker, so removing it would
-    preselect the option and shorten its text while the link still went to the
+    tag the option as recommended and shorten its text while the link still went to the
     original address.
     """
     in_url_link = False

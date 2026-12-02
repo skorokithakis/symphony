@@ -251,13 +251,13 @@ opens with a table, code block, list or quote shows no preview, because its
 first line would not read as a sentence.
 
 The marker becomes a small "recommended" tag on that option and is removed from
-the option's text, so it is never part of your answer. A marked option starts
-selected: the first marked option in a one-answer question, and every marked
-option when several may be chosen. The count next to Send includes them, and
-Send sends them like any other choice unless you change them; a tap on a
-listed option of a one-answer question always chooses it, even the one already
-selected, so the answer is replaced rather than cleared. A tap on a chosen
-**Other** with text works the same way.
+the option's text, so it is never part of your answer. Nothing is selected until
+you choose it, so an untouched question is not sent. A tap on a listed option of
+a one-answer question chooses it and moves on to the next question of its panel;
+a tap on the option that already answers clears the answer and stays on the
+question. A tap on a chosen **Other** with text clears that answer too and keeps
+the text, and a tap on it again chooses it. The tag stays on the recommended
+option whatever you choose.
 
 When the newest reply has cards and no human message follows it, the cards are
 live. Tap an option to choose it; in a choose-many card a tap toggles it. The
@@ -273,9 +273,9 @@ Cards that sit one after another with nothing between them share a tabbed
 panel: a numbered strip above them, with one question shown at a time. Each tab
 carries a check mark once its question has an answer. Every card but the last
 in a panel also has a **Next** button under its options, which moves to the next
-question without answering the current one. A panel opens on its
-first question while the answers are still the untouched recommendations, and
-otherwise on the first question without an answer. A single card has no strip.
+question without answering the current one. A panel opens on its first
+question without an answer, or on its first question when every one has an
+answer. A single card has no strip.
 
 When a reply's cards fall into two or more groups, a short list of its
 questions sits at the end of the reply, next to the composer, so you do not
@@ -288,19 +288,20 @@ page scrolls to it. Older replies keep the links without the marks.
 On a device with a mouse or trackpad each option's marker shows its number.
 With no field focused, the number keys choose options on the visible card of
 the current group (1 to 9, then 0 for the tenth). On a choose-one card a pick
-always answers, so it moves to the next tab. The last tab stays where it is.
+that answers the question moves to the next tab; a pick on the option that
+already answers clears it and stays. The last tab stays where it is.
 The number after the last option opens the **Other** field. ArrowLeft and
 ArrowRight change tabs. A digit on a free-text card, or one past the last
 option, starts a reply in the box as before. The keys
 act on the group you last clicked or typed in; before that, on the first visible
-group while the answers are untouched, and otherwise on the first group with an
-unanswered question.
+group with an unanswered question, or the first visible group when every
+question is answered.
 
 Your answers are saved as you change them, beside the reply text, so a reload
-or another browser shows the same choices. The recommendations are only
-defaults: once you change anything, what you chose is what is saved, and a
-question you leave unanswered stays unanswered. Answers belong to that agent
-reply and are ignored once a newer reply arrives or a human message follows it.
+or another browser shows the same choices. A question you leave unanswered
+stays unanswered, and clearing an answer keeps it cleared. Answers belong to
+that agent reply and are ignored once a newer reply arrives or a human message
+follows it.
 Send posts one comment: each answered question as a quote, then its answers,
 then whatever you wrote in the reply box. The box may be empty when at least one
 question is answered. Sending clears both the answers and the reply text, and

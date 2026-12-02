@@ -1260,13 +1260,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   The page sends the snapshot only after a card change since the reply became
   active; a text-only autosave omits the key and leaves the stored snapshot
   alone. The snapshot covers every question, including one the human left
-  empty, so a saved empty answer suppresses the recommendation defaults; those
-  defaults are applied by the page only when no snapshot exists for the reply.
-  A choose-one tap on a listed option always sets that option as the answer,
-  including a tap on the already selected one, which keeps it and only moves to
-  the next tab; the tap replaces the answer rather than clearing it. A tap on
-  Other (holding text) in a choose-one card likewise always chooses it and
-  moves on; only emptying its text leaves the question unanswered. Every card
+  empty. Nothing is preselected: the `(recommended)` marker is a tag only, and
+  a choose-one tap on a listed option sets that option as the answer and moves
+  to the next tab, while a tap on the option that already answers clears it
+  (`selected = []`) and stays on the question. A tap on Other (holding text) in
+  a choose-one card chooses it and moves on; a tap on the already chosen Other
+  clears `otherChosen` and stays, keeping its text. Every card
   of a tabbed panel except its last carries a **Next** button under its options,
   which moves to the next question without answering the current one (any card
   kind, inert during a Send).
@@ -1281,13 +1280,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   until Send: `ticket.js` still compares the textarea's own text when deciding
   whether it may clear it, while the posted body is the assembled comment
   (quoted question, answers, then the text). Adjacent live cards with nothing
-  between them are one tabbed panel; a panel opens on its first question while
-  the active reply still shows the untouched recommendation defaults, and
-  otherwise on the first question without an answer. Digits `1`-`0` and
+  between them are one tabbed panel; a panel opens on its first question
+  without an answer, or on its first question when every one has an answer.
+  Digits `1`-`0` and
   Left/Right act on the target group (the last clicked or typed-in group, else
-  the first visible group while the defaults are untouched, and the first
-  visible one with an unanswered question once a card has changed or saved
-  answers exist), and app.js arbitrates those keys through
+  the first visible one with an unanswered question, falling back to the first
+  visible group), and app.js arbitrates those keys through
   `SymQuestions.handleKey` so the `s`/`g` prefix sequences and type-to-reply
   keep priority. Every `qcard-field` finishes typing on a bare Enter (focusing
   the card's **Next** button when it has one, otherwise blurring, which closes
@@ -1326,9 +1324,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   (choose many) options, the recommended one first and marked
   `(recommended)`; the Linear and GitHub adapters return `None`, so their
   prompts stay byte-identical. The page turns that marker into a small tag on
-  the option and starts the marked option selected until a saved snapshot
-  exists for the reply; a reply without markers gets no tag and no
-  preselection.
+  the option; nothing is preselected, because the marker is display only.
   `Orchestrator._with_question_format_note` appends it after a blank line as
   the last text of both the initial prompt (after any `extra_context`) and the
   resume message (after attachment rewriting, which also covers the

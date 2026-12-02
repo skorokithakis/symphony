@@ -36,9 +36,8 @@
    * the number keys can address it. */
   var groups = [];
   /* The group the user last clicked or typed in.  Until then the keys address
-   * the first visible group while the reply still shows the recommendation
-   * defaults, and the first group with an unanswered question afterwards.  The
-   * target is deliberately not persisted: a reload starts from that rule. */
+   * the first visible group with an unanswered question.  The target is
+   * deliberately not persisted: a reload starts from that rule. */
   var targetGroup = null;
   /* Question index -> raw state: selected option indexes, edits by option
    * index and the free/Other text.  The answer is derived from this by
@@ -51,11 +50,6 @@
   /* Set only by a real card change on this page.  A text-only autosave sends
    * no answers key, so a stale page cannot overwrite another device's. */
   var answersChanged = false;
-  /* Set when the active reply had no saved snapshot and got the recommendation
-   * defaults.  Combined with answersChanged, this is the short window in which
-   * the panel opens on its first question and the keys target the first visible
-   * group, because every preselected answer must be seen in order. */
-  var defaultsApplied = false;
   /* A pointer press that began inside a card may still be waiting for its
    * release; a close that shrinks a row must wait for the click first. */
   var pointerDown = false;
@@ -204,7 +198,6 @@
       row: row,
       plain: plain,
       index: index,
-      recommended: row.hasAttribute("data-recommended"),
       textElement: textElement,
       labelElement: labelElement,
       editedElement: editedElement,
@@ -462,6 +455,7 @@
 
   function pick(card, descriptor) {
     var answer = answerState(card);
+    var cleared = false;
     if (card.__qcardKind === "choose-many") {
       var position = answer.selected.indexOf(descriptor.index);
       if (position === -1) {
@@ -470,11 +464,21 @@
         answer.selected.splice(position, 1);
       }
     } else {
-      /* The listed option replaces the answer, even when it already was the
-       * answer: tapping a listed option never clears a choose-one question,
-       * only replaces its answer.  Kept Other text stays for the pencil but no
-       * longer answers the question. */
-      answer.selected = [descriptor.index];
+      /* A tap on the listed option that already answers a choose-one question
+       * clears it, so the same gesture both chooses and un-chooses and the
+       * human never has to hunt for a way to undo a pick.  A tap on any other
+       * option replaces the answer. */
+      var canonical = answerOf(card);
+      if (
+        card.__qcardKind === "choose-one" &&
+        canonical.selected.length === 1 &&
+        canonical.selected[0] === descriptor.index
+      ) {
+        answer.selected = [];
+        cleared = true;
+      } else {
+        answer.selected = [descriptor.index];
+      }
     }
     if (card.__qcardKind !== "choose-many") {
       /* In a one-answer card a listed choice un-chooses Other; its text stays
@@ -485,28 +489,35 @@
     syncList();
     syncFormValidation();
     notifyChange();
-    if (card.__qcardKind === "choose-one") {
-      /* A choose-one pick always answers the question, including a tap on the
-       * already selected option, so it always moves the reader on to the next
-       * question of the same group (toggleOther does the same for a chosen
-       * Other).  choose-many and an edit never move: their answer is not
-       * finished with a single pick. */
+    if (card.__qcardKind === "choose-one" && !cleared) {
+      /* A choose-one pick that answers the question moves the reader on to the
+       * next question of the same group (toggleOther does the same for a newly
+       * chosen Other).  A clearing tap stays put, choose-many never moves, and
+       * an edit does not either: their answer is not finished with one pick. */
       moveTab(card.__qgroup, 1);
     }
   }
 
   function toggleOther(card) {
     var answer = answerState(card);
+    var cleared = false;
     if (!answer.other.trim()) {
       startEdit(card, card.__qcardOther);
       return;
     }
     if (card.__qcardKind === "choose-many") {
       answer.otherChosen = !answer.otherChosen;
+    } else if (answer.otherChosen) {
+      /* A tap on the chosen Other clears the answer, like a second tap on a
+       * listed option; the text stays so choosing it again costs nothing.
+       * A saved draft can hold a listed index beside a chosen Other, which
+       * answerOf hides; empty it too, or the clear would reveal that option. */
+      answer.otherChosen = false;
+      answer.selected = [];
+      cleared = true;
     } else {
-      /* Like a listed option, a tap on Other in a one-answer card always
-       * chooses it, so a second tap cannot leave the question unanswered;
-       * picking a listed option is the way to change the answer. */
+      /* Choosing Other replaces a listed answer, which is the only way to
+       * change a one-answer question from Other to a listed option. */
       answer.otherChosen = true;
       answer.selected = [];
     }
@@ -514,7 +525,7 @@
     syncList();
     syncFormValidation();
     notifyChange();
-    if (card.__qcardKind === "choose-one") {
+    if (card.__qcardKind === "choose-one" && !cleared) {
       moveTab(card.__qgroup, 1);
     }
   }
@@ -669,33 +680,6 @@
     });
   }
 
-  /* Without a saved snapshot, the marked options are the starting answer:
-   * the first marked option of a choose-one card, every marked option of a
-   * choose-many card.  The card's tag stays visible even when the answer no
-   * longer selects it. */
-  function applyDefaults() {
-    cards.forEach(function (card) {
-      if (card.__qcardKind === "free-text") {
-        return;
-      }
-      var answer = answerState(card);
-      if (card.__qcardKind === "choose-one") {
-        for (var index = 0; index < card.__qcardRows.length; index += 1) {
-          if (card.__qcardRows[index].recommended) {
-            answer.selected = [index];
-            return;
-          }
-        }
-        return;
-      }
-      card.__qcardRows.forEach(function (descriptor) {
-        if (descriptor.recommended) {
-          answer.selected.push(descriptor.index);
-        }
-      });
-    });
-  }
-
   /* ---------- grouping and tabs ---------- */
 
   function isLiveCard(node) {
@@ -714,13 +698,6 @@
       }
     }
     return 0;
-  }
-
-  /* The active reply is still showing only the values applied in advance:
-   * there was no saved snapshot for it, and the human has not changed a card
-   * on this page.  This is page state, not a second answer derivation. */
-  function showingDefaults() {
-    return defaultsApplied && !answersChanged;
   }
 
   /* A group is a run of live cards that are adjacent element siblings.  The
@@ -750,7 +727,7 @@
         cards: run,
         panel: null,
         tabs: [],
-        active: showingDefaults() ? 0 : unansweredIn(run),
+        active: unansweredIn(run),
         id: "qgroup-" + activeCommentId + "-" + groups.length,
       };
       groups.push(group);
@@ -762,8 +739,7 @@
     });
   }
 
-  /* The tab a group opens on: its first question while the reply still shows
-   * untouched defaults, else its first unanswered question, or its first
+  /* The tab a group opens on: its first unanswered question, or its first
    * question when every one is answered.  A draft hydrates before this runs,
    * so a saved answer moves the opening tab with it. */
   function showTab(group, index) {
@@ -860,22 +836,12 @@
   }
 
   /* Until the user clicks or types in a group, the keys address the first
-   * visible group while the reply still shows untouched defaults, so the
-   * preselected answers are reached in order.  Once a card changes or a saved
-   * snapshot exists, the target is the first group with an unanswered
-   * question, falling back to the first visible group when every question is
-   * answered, because the keys must still work for changing an answer.
-   * Groups with no rendered card (a closed section) are never eligible. */
+   * visible group with an unanswered question, falling back to the first
+   * visible group when every question is answered, because the keys must still
+   * work for changing an answer.  Groups with no rendered card (a closed
+   * section) are never eligible. */
   function defaultTarget() {
     var index;
-    if (showingDefaults()) {
-      for (index = 0; index < groups.length; index += 1) {
-        if (isGroupVisible(groups[index])) {
-          return groups[index];
-        }
-      }
-      return null;
-    }
     for (index = 0; index < groups.length; index += 1) {
       if (
         isGroupVisible(groups[index]) &&
@@ -1040,7 +1006,6 @@
     targetGroup = null;
     state = {};
     answersChanged = false;
-    defaultsApplied = false;
     Array.prototype.forEach.call(
       entry.querySelectorAll(".qcard"),
       function (card) {
@@ -1070,15 +1035,6 @@
       }
     );
     hydrate();
-    /* The recommendations are only defaults.  A saved snapshot for this reply
-     * replaces them, including one whose questions are all empty, so a cleared
-     * answer cannot come back on the next load.  Apply them before the groups
-     * choose their opening tab, or the tab would open on an unanswered
-     * question the defaults have already answered. */
-    if (!saved || saved.comment_id !== activeCommentId) {
-      applyDefaults();
-      defaultsApplied = true;
-    }
     buildGroups();
     cards.forEach(syncCard);
     syncTabs();
@@ -1104,7 +1060,6 @@
     groups = [];
     targetGroup = null;
     state = {};
-    defaultsApplied = false;
     activeEntry = null;
     activeCommentId = "";
   }
@@ -1408,11 +1363,11 @@
     if (!activeEntry || !answersChanged) {
       return null;
     }
-    /* Every question is in the snapshot, including one with no answer.  A
-     * stored snapshot suppresses the defaults, so leaving a cleared question
-     * out would let its recommendation come back on the next load.  The
-     * snapshot is sent only after a card change on this page: a text-only
-     * autosave must not write stale defaults over another tab's answers. */
+    /* Every question is in the snapshot, including one with no answer, so the
+     * stored snapshot always describes the whole reply and a change to one
+     * question cannot look like a change to another.  The snapshot is sent
+     * only after a card change on this page: a text-only autosave must not
+     * overwrite another tab's answers. */
     return {
       comment_id: activeCommentId,
       questions: cards.map(function (card) {

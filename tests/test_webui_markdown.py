@@ -361,8 +361,8 @@ def test_question_card_recommended_marker_inside_a_url_stays_literal() -> None:
 
     rendered = render_markdown_sections(source)
 
-    # The marker in a URL is part of the address: it neither preselects the
-    # option nor disappears from its text.
+    # The marker in a URL is part of the address: it neither tags the
+    # option as recommended nor disappears from its text.
     assert rendered.count("data-recommended") == 1
     assert 'data-text="https://example.com/(recommended)/route"' in rendered
     assert (
