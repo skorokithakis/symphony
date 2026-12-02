@@ -366,6 +366,10 @@ body.sym { min-height: 100dvh; }
     gap: var(--s1) var(--s3); padding: var(--s5) var(--s5) var(--s4);
     background: var(--rail);
   }
+  /* The rail has more room than the phone's top bar, so the wordmark is
+     larger there.  The phone keeps the 24 px logo set by the img attributes. */
+  .wordmark { font-size: 20px; gap: var(--s3); }
+  .wordmark-logo { width: 32px; height: 32px; border-radius: 8px; }
   .app > .dock, .app--ticket > .dock, .app--editor > .dock {
     grid-area: dock; position: static;
     display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
