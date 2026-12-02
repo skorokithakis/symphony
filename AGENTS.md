@@ -1430,6 +1430,10 @@ against fixtures.
 
 ## Conventions
 
+- When a piece of work is done, commit it and push it to `origin/master` by
+  default. Don't do this when the user says otherwise, or when there is a
+  reason not to (for example, tests or pre-commit fail, the work is only half
+  done, or upstream has moved and the rebase conflicts).
 - This repo is managed with jj (jujutsu): git HEAD is detached by design.
   Don't try to "fix" it or expect a checked-out branch.
 - Code style follows what's there: explicit `from __future__ import annotations`,
@@ -1465,12 +1469,12 @@ against fixtures.
 
 ## Things not to do
 
-- Don't push from inside the sandboxed agent unless the user explicitly asked
-  for it. This is a rule, not something the sandbox enforces. `~/.ssh` and
-  `~/.gnupg` are in `DEFAULT_HIDE_PATHS`, so the private key *files* are not
-  readable, but the sandbox runs as the same user and does not unshare the
-  network or block socket access, so the host's SSH agent and the `gh` token
-  are both still reachable. Assume you *can* push and don't.
+- Don't push when the user said not to, or when there is a reason not to (see
+  the commit-and-push convention above). The sandbox does not stop a push:
+  `~/.ssh` and `~/.gnupg` are in `DEFAULT_HIDE_PATHS`, so the private key
+  *files* are not readable, but the sandbox runs as the same user and does not
+  unshare the network or block socket access, so the host's SSH agent and the
+  `gh` token are both still reachable.
 - Don't add `~/.config/gh` or git credential files to `DEFAULT_HIDE_PATHS`.
   Their absence is deliberate, not an oversight: the agent is meant to be able
   to use the `gh` binary and check repositories out. The default list covers
