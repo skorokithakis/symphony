@@ -582,6 +582,33 @@
         stop();
       }
     });
+
+    /* Typing and dictating at once is never wanted, so reaching for the text
+       box ends the recording the same way the Stop button does, keeping what
+       was said.  A completed tap or click and a typing key are the signals.
+       The focus event is not used: the browser fires it again on a box that
+       kept focus when the tab or window regains focus, which would stop a
+       recording nobody touched, and the box often keeps focus while recording
+       starts (Safari does not focus a clicked button, and a phone may keep
+       its keyboard up).  pointerdown is not used either, because a touch on
+       the box can turn into a scroll.  Tabbing into the box does not stop the
+       recording; the first key typed there does.  stop() itself handles a tap
+       during the microphone permission prompt and ignores a session already
+       stopping.  The box stays read-only until Soniox returns the final text,
+       so text typed in that short wait cannot collide with the transcript. */
+    var NON_TYPING_KEYS = ["Tab", "Shift", "Control", "Alt", "Meta"];
+
+    function stopForTyping() {
+      if (active && !active.finished) {
+        stop();
+      }
+    }
+    target.addEventListener("click", stopForTyping);
+    target.addEventListener("keydown", function (event) {
+      if (NON_TYPING_KEYS.indexOf(event.key) === -1) {
+        stopForTyping();
+      }
+    });
   }
 
   document.querySelectorAll("[data-dictation]").forEach(wire);

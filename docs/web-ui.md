@@ -487,7 +487,9 @@ text box get a microphone button. It records from the microphone and streams
 the audio to [Soniox](https://soniox.com)'s real-time Speech-to-Text API,
 inserting the recognised words at the cursor as they arrive. Click it again to
 stop: the last confirmed words stay in the box and the button returns to its
-idle state.
+idle state. Tapping the text box or typing in it while recording also stops it
+the same way. The box becomes editable once Soniox has
+returned the final words, usually a second or two later.
 
 The long-lived key stays on the daemon. Each recording first asks
 `POST /api/soniox-key` for a single-use temporary key that has 60 seconds in
