@@ -345,7 +345,7 @@ body.sym { min-height: 100dvh; }
   .app {
     --tap: 36px;
     display: grid;
-    grid-template-columns: 232px minmax(0, 1fr);
+    grid-template-columns: 272px minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas: "bar main" "dock main";
     height: 100dvh; overflow: hidden;
@@ -366,10 +366,11 @@ body.sym { min-height: 100dvh; }
     gap: var(--s1) var(--s3); padding: var(--s5) var(--s5) var(--s4);
     background: var(--rail);
   }
-  /* The rail has more room than the phone's top bar, so the wordmark is
-     larger there.  The phone keeps the 24 px logo set by the img attributes. */
-  .wordmark { font-size: 20px; gap: var(--s3); }
-  .wordmark-logo { width: 32px; height: 32px; border-radius: 8px; }
+  /* The rail has more room than the phone's top bar, so the wordmark and the
+     rail's controls are larger there, even at the 800 px minimum.  The phone
+     keeps the 24 px logo set by the img attributes. */
+  .wordmark { font-size: 24px; gap: var(--s3); }
+  .wordmark-logo { width: 40px; height: 40px; border-radius: 10px; }
   .app > .dock, .app--ticket > .dock, .app--editor > .dock {
     grid-area: dock; position: static;
     display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
@@ -377,7 +378,7 @@ body.sym { min-height: 100dvh; }
     border-top: 0; background: var(--rail);
     overflow-y: auto;
   }
-  .dock > .btn { flex: none; order: 0; min-height: 40px; }
+  .dock > .btn { flex: none; order: 0; min-height: 44px; font-size: var(--t-md); }
   /* The rail stacks the two buttons as one pair: the negative margin cancels
      most of the column's 24 px gap, leaving the 8 px between them. */
   .dock > .dock-voice {
@@ -386,7 +387,7 @@ body.sym { min-height: 100dvh; }
   }
   .dock-voice-label { display: inline; }
   .dock-links { flex-direction: column; gap: 2px; }
-  .dock-link { min-height: 36px; }
+  .dock-link { min-height: 40px; font-size: var(--t-md); }
   .dock-link--settings { display: inline-flex; }
   /* The rail has room for the whole column, so the phone's More button goes
      and the popover container dissolves into the column itself.  Its DOM
@@ -402,7 +403,7 @@ body.sym { min-height: 100dvh; }
   }
   /* margin-top: auto pushes the footer to the bottom of the rail; the padding
      lines it up with the dock links' text. */
-  .site-footer--dock { display: block; align-self: flex-start; margin-top: auto; padding: 0 var(--s3); }
+  .site-footer--dock { display: block; align-self: flex-start; margin-top: auto; padding: 0 var(--s3); font-size: var(--t-sm); }
   /* The phone copy is a child of the .app grid, so leaving it displayed would
      add an implicit grid row below the rail and <main>. */
   .site-footer--main { display: none; }
