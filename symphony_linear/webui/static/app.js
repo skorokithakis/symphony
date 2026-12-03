@@ -745,11 +745,14 @@
     // field on the wide layout and a link to the search page on a phone.
     // Clicking a form does nothing, so the form branches: focus its field
     // when the page renders one, and otherwise go to its action.  Neither is
-    // a submit; Enter still belongs to the user.
+    // a submit; Enter still belongs to the user.  The field's text is
+    // selected so the next keystroke replaces the previous query instead of
+    // appending to it.
     if (element.tagName === "FORM") {
       var field = element.querySelector("input");
       if (field && field.getClientRects().length > 0) {
         field.focus();
+        field.select();
         return true;
       }
       var action = element.getAttribute("action");

@@ -109,7 +109,8 @@ from a list page there.
 
 With a keyboard, `g` followed by `t`, `a`, `f`, `p` or `s` opens Tickets,
 Archive, Search, Projects or Settings from any page. On a wide screen `g f`
-puts the cursor in the rail's search field; on a phone it opens the Search page
+puts the cursor in the rail's search field and selects its text, so typing
+replaces the previous query; on a phone it opens the Search page
 with its field focused. Those keys work on a phone too, including while the More
 menu is closed, and `?` shows every shortcut.
 
