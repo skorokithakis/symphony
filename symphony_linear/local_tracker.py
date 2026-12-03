@@ -103,7 +103,8 @@ REPLY_FILES_NOTE = (
     "Save files to attach to this reply in {outbox}, creating the directory if "
     "it is missing, using simple file names, and refer to each with a Markdown "
     "link or image whose target is the full path, e.g. "
-    "![chart]({outbox}/chart.png)."
+    "![chart]({outbox}/chart.png). Images show inline and audio files (such "
+    "as .mp3) play inline, so use them where they help."
 )
 
 #: ``user_id`` reported for human comments, so the resume prompt names an
