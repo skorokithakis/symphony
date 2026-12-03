@@ -106,14 +106,13 @@ _SERVE_POLL_INTERVAL = 0.1  # seconds — keeps stop() responsive in tests
 #: ``connect-src`` gains the configured Soniox region's WebSocket origin only
 #: when dictation is configured, because the browser then streams audio to it
 #: directly.
-#: ``media-src`` gains ``'self'``, ``blob:`` and ``data:`` only when speech is
-#: configured: the speak button plays the audio from this server's streamed
-#: ``GET`` (the ``'self'`` source), falls back to a fetched blob, and unlocks
-#: the audio element with a very short ``data:`` clip.  Those are the only
-#: media sources it needs.  Dictation alone needs ``'self'`` and ``data:``: the
-#: cue tones are two static WAVs and the tone element is unlocked by the same
-#: short silent ``data:`` clip.  Every other page keeps the original policy,
-#: byte for byte.
+#: ``media-src`` always allows ``'self'``, because uploaded audio is served
+#: inline from this origin.  Speech adds ``blob:`` and ``data:``: the speak
+#: button plays this server's streamed ``GET`` (the ``'self'`` source), falls
+#: back to a fetched blob, and unlocks the audio element with a very short
+#: ``data:`` clip.  Dictation adds ``data:`` alone: the cue tones are two
+#: static WAVs (``'self'``) and the tone element is unlocked by the same short
+#: silent ``data:`` clip.  Every other page keeps only ``'self'``.
 
 
 def _build_csp(
@@ -127,7 +126,7 @@ def _build_csp(
     elif dictation:
         media_src = "media-src 'self' data:; "
     else:
-        media_src = ""
+        media_src = "media-src 'self'; "
     return (
         "default-src 'none'; "
         "script-src 'self'; "
@@ -365,6 +364,7 @@ class _WebUIHandler(BaseHTTPRequestHandler):
             body_stream=body_stream,
             content_length=content_length,
             match=match,
+            headers={name.lower(): value for name, value in self.headers.items()},
         )
         try:
             response = route.view(request)

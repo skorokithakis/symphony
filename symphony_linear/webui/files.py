@@ -5,18 +5,22 @@ package assets: they live under the ticket store and are named by untrusted
 URL parameters.  The store does the realpath containment check; this module
 only decides the response's content type and disposition.
 
-Only the four allowlisted image types are served inline.  Every other type,
-notably HTML and SVG, is served as ``application/octet-stream`` with
+Only the allowlisted image and audio types are served inline.  Every other
+type, notably HTML and SVG, is served as ``application/octet-stream`` with
 ``Content-Disposition: attachment``: an HTML file served inline from this
-origin would run script with the user's Basic-auth credentials.
+origin would run script with the user's Basic-auth credentials.  Inline audio
+also answers a single byte range so a browser can seek in a recording without
+downloading all of it first.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from symphony_linear.local_tracker import (
     LocalFile,
+    audio_content_type,
     image_content_type,
     upload_path,
 )
@@ -26,21 +30,127 @@ from symphony_linear.webui.http_types import Request, Response
 #: Types that may be rendered by the browser.  Everything else downloads.
 _CONTENT_DISPOSITION = 'attachment; filename="{}"'
 
+#: One byte range, as a browser's media element asks for it: ``bytes=a-b``,
+#: ``bytes=a-`` or ``bytes=-n``.  Multiple ranges (a comma), another unit and
+#: anything malformed are deliberately not matched: RFC 9110 lets a server
+#: ignore a Range it does not want to honour, and serving the whole file is
+#: simpler and safer than assembling a multipart response.  Each number is
+#: capped at 18 digits so an absurd value is treated as malformed instead of
+#: reaching ``int()`` (Python refuses a very long decimal string), which also
+#: keeps the regex engine's work bounded.
+_RANGE_RE = re.compile(r"bytes=(\d{0,18})-(\d{0,18})\Z")
+
+#: The cache policy for an inline response; a range response is cached the
+#: same way as the whole file, because it is the same private file.
+_INLINE_CACHE = ("Cache-Control", "private, max-age=3600")
+
 
 def media_type_and_disposition(stored_name: str) -> tuple[str, str | None]:
     """Return the response content type and disposition for a stored name.
 
     This is the one rule every file-serving path uses, browser and agent API
-    alike: only the four allowlisted image types are inline, and everything
-    else -- notably HTML and SVG -- is ``application/octet-stream`` with
-    ``Content-Disposition: attachment``, because inline HTML served from this
-    origin would run script with the user's Basic-auth credentials.  The
+    alike: only the allowlisted image and audio types are inline, and
+    everything else -- notably HTML and SVG -- is ``application/octet-stream``
+    with ``Content-Disposition: attachment``, because inline HTML served from
+    this origin would run script with the user's Basic-auth credentials.  The
     disposition is ``None`` exactly when the type is served inline.
     """
-    image_type = image_content_type(stored_name)
-    if image_type is not None:
-        return image_type, None
+    inline_type = image_content_type(stored_name) or audio_content_type(stored_name)
+    if inline_type is not None:
+        return inline_type, None
     return "application/octet-stream", _CONTENT_DISPOSITION.format(stored_name)
+
+
+def _parse_range(value: str | None) -> tuple[int | None, int | None] | None:
+    """Split one ``bytes=`` spec into its two numbers, or ``None``.
+
+    ``None`` means the header is absent or unusable, so the caller serves the
+    whole file.  A missing first number is the suffix form (``-n``); a missing
+    second number runs to the end (``a-``).
+    """
+    if value is None:
+        return None
+    match = _RANGE_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    start_text, end_text = match.groups()
+    if not start_text and not end_text:
+        return None
+    return (
+        int(start_text) if start_text else None,
+        int(end_text) if end_text else None,
+    )
+
+
+def _whole_audio(data: bytes, content_type: str) -> Response:
+    return Response(
+        body=data,
+        content_type=content_type,
+        headers=(("Accept-Ranges", "bytes"), _INLINE_CACHE),
+    )
+
+
+def _range_not_satisfiable(size: int, content_type: str) -> Response:
+    """A 416 for a start past the end, with the size the browser asked about."""
+    return Response(
+        status=416,
+        body=b"",
+        content_type=content_type,
+        headers=(
+            ("Accept-Ranges", "bytes"),
+            ("Content-Range", f"bytes */{size}"),
+            ("Cache-Control", "private, no-store"),
+        ),
+    )
+
+
+def _serve_audio(data: bytes, content_type: str, range_value: str | None) -> Response:
+    """Serve an inline audio file, honouring one byte range when asked.
+
+    Only one range is honoured, which is what a media element sends; a
+    multi-range request is answered with the whole file rather than a
+    multipart/byteranges body.
+    """
+    size = len(data)
+    requested = _parse_range(range_value)
+    if requested is None:
+        return _whole_audio(data, content_type)
+    if size == 0:
+        # No byte of an empty representation can satisfy a range, and the
+        # suffix branch below would otherwise compute a negative end.
+        return _range_not_satisfiable(size, content_type)
+
+    start_text, end_text = requested
+    if start_text is None:
+        assert end_text is not None  # _parse_range rejected the both-empty form
+        if end_text == 0:
+            # A zero-length suffix selects nothing, so it is unsatisfiable.
+            return _range_not_satisfiable(size, content_type)
+        if end_text >= size:
+            # A suffix longer than the file is the whole file, per RFC 9110,
+            # expressed as the byte range it selects.
+            start, end = 0, size - 1
+        else:
+            start, end = size - end_text, size - 1
+    else:
+        if start_text >= size:
+            return _range_not_satisfiable(size, content_type)
+        start = start_text
+        end = size - 1 if end_text is None else min(end_text, size - 1)
+        if end < start:
+            # A backwards range is malformed, so it is ignored.
+            return _whole_audio(data, content_type)
+
+    return Response(
+        status=206,
+        body=data[start : end + 1],
+        content_type=content_type,
+        headers=(
+            ("Accept-Ranges", "bytes"),
+            ("Content-Range", f"bytes {start}-{end}/{size}"),
+            _INLINE_CACHE,
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -53,6 +163,7 @@ class FileChip:
     url: str
     size: str
     image: bool
+    audio: bool
 
 
 def format_size(size: int) -> str:
@@ -73,6 +184,7 @@ def chip_for(ticket_id: str, record: LocalFile) -> FileChip:
         url=f"/files/{ticket_id}/{record.name}",
         size=format_size(record.size),
         image=image_content_type(record.name) is not None,
+        audio=audio_content_type(record.name) is not None,
     )
 
 
@@ -92,6 +204,10 @@ def serve_file(request: Request) -> Response:
     raw request path against the one canonical form, so a percent-encoded
     alias is not served; the store then checks containment and that the name
     is actually registered on the ticket.
+
+    An inline audio file additionally honours one ``Range`` request, which is
+    how a browser seeks in a recording; images and downloads ignore it and
+    always send the whole file.
     """
     match = upload_path(request.path)
     if match is None:
@@ -105,10 +221,12 @@ def serve_file(request: Request) -> Response:
 
     content_type, disposition = media_type_and_disposition(stored_name)
     if disposition is None:
+        if audio_content_type(stored_name) is not None:
+            return _serve_audio(data, content_type, request.headers.get("range"))
         return Response(
             body=data,
             content_type=content_type,
-            headers=(("Cache-Control", "private, max-age=3600"),),
+            headers=(_INLINE_CACHE,),
         )
     return Response(
         body=data,

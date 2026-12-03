@@ -50,6 +50,7 @@ _BASE_CSP = (
     "worker-src 'self'; "
     "style-src 'self'; "
     "img-src 'self'; "
+    "media-src 'self'; "
     "manifest-src 'self'; "
     "font-src 'self'; "
     "connect-src 'self'; "
@@ -262,11 +263,15 @@ class TestGate:
         # The Soniox-only case is left out on purpose: it enables dictation,
         # whose cue tones need media-src 'self' data: (asserted in
         # tests/test_webui_server.py's TestSonioxDictation).  Speech itself is
-        # still absent here, so its blob: fallback must not appear.
+        # still absent here, so its blob: fallback must not appear.  Uploaded
+        # audio always needs 'self', so that source is present in every policy.
         with _running_server(tmp_path, **keys) as (port, _tracker, _state):
             _status, headers, _body = _request(port, "GET", "/")
 
-        assert "media-src" not in headers["Content-Security-Policy"]
+        policy = headers["Content-Security-Policy"]
+        assert "media-src 'self';" in policy
+        assert "blob:" not in policy
+        assert "data:" not in policy
 
     def test_csp_allows_self_blob_and_data_media_with_both_keys(
         self, tmp_path: Path

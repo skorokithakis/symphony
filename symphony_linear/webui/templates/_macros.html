@@ -8,10 +8,20 @@
 <svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h7l3 3v11H5zM12 3v3h3"></path></svg>
 {%- endmacro %}
 
-{# Read-only files under a thread entry: images open the lightbox, everything
-   else is a download link.  The stored file name is never shown; only the
-   original name the user uploaded.  ``large`` turns the images into
-   content-width previews; the agent reply keeps the compact thumbnails. #}
+{# One audio attachment: a compact player over the file name and a download
+   link that saves it rather than opening it.  The Markdown renderer emits the
+   same shape with the same class names (``.audio``, ``.audio-name``,
+   ``.audio-dl``) for an audio link in a message body; change the two
+   together. #}
+{% macro audio_player(url, name) -%}
+<span class="audio"><audio controls preload="metadata" src="{{ url }}"></audio><span class="audio-name">{{ name }}</span><a class="audio-dl" href="{{ url }}" download>Download</a></span>
+{%- endmacro %}
+
+{# Read-only files under a thread entry: images open the lightbox, audio gets
+   a player, everything else is a download link.  The stored file name is
+   never shown; only the original name the user uploaded.  ``large`` turns the
+   images into content-width previews; the agent reply keeps the compact
+   thumbnails. #}
 {% macro file_list(files, large=false) -%}
 {% if files %}
 <ul class="files{% if large %} files--large{% endif %}">
@@ -19,6 +29,8 @@
   <li>
     {% if f.image %}
     <button class="thumb" type="button" data-lightbox="{{ f.url }}" aria-label="Open the image {{ f.name }}" title="{{ f.name }}"><img src="{{ f.url }}" alt="" loading="lazy"><span class="sr">{{ f.name }}</span></button>
+    {% elif f.audio %}
+    {{ audio_player(f.url, f.name) }}
     {% else %}
     <a class="file" href="{{ f.url }}">{{ file_icon() }}<span class="file-name">{{ f.name }}</span><span class="file-size">{{ f.size }}</span></a>
     {% endif %}

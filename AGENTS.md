@@ -995,9 +995,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   back to idle, another reply's starts that reply. Every continuation checks
   that its button is still the pending one, so a late answer from a cancelled
   request changes nothing. A failure shows on the button until the next click.
-  The CSP gains `media-src 'self' blob: data:` only under the same gate:
-  `self` for the streamed GET, `blob:` for the page's fallback and `data:` for
-  the unlock clip.
+  The CSP gains `media-src`'s `blob:` and `data:` sources only under the same
+  gate: `'self'` is always there for uploaded audio, `blob:` for the page's
+  fallback and `data:` for the unlock clip.
   Every Soniox URL comes from `symphony_linear/soniox.py`'s region mapping —
   `webui.soniox_region`, one of `us` (default), `eu`, `jp` or `in`, where `us`
   keeps the bare hosts and the others insert the label before `soniox.com` —
@@ -1162,8 +1162,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   is `Cache-Control: no-store` (it shows live secrets, behind the password
   inputs' Show toggle), the page sits behind the ordinary Basic auth with the
   same-origin check on its POST, and it is not a `/api/v1` route.
-- **Only registered uploads are readable, and only four image types are
-  inline.** `LocalTicketStore.read_file` serves a name only when it appears in
+- **Only registered uploads are readable, and only allowlisted image and
+  audio types are inline.** `LocalTicketStore.read_file` serves a name only
+  when it appears in
   the ticket's `files`, its `pending_files` or a comment's `files`;
   `_contained_file` realpath-checks the ticket directory and rejects symlinks,
   and `/files/<ticket>/<stored-name>` is matched against the raw canonical
@@ -1171,12 +1172,32 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   URLs are not served. Serving (the browser's `/files/...` and the `/api/v1`
   download, through `files.media_type_and_disposition`) and
   `LocalTracker.download_attachment` decide the type from the stored name's
-  extension: only `.png`, `.jpg`,
-  `.jpeg`, `.gif` and `.webp` are inline, everything else is
+  extension: the `.png`, `.jpg`, `.jpeg`, `.gif` and `.webp` images and the
+  `.mp3`, `.m4a`, `.aac`, `.ogg`, `.oga`, `.opus`, `.wav`, `.flac` and
+  `.weba` audio types are inline, everything else is
   `application/octet-stream` with `Content-Disposition: attachment`, because
   inline HTML or SVG from this origin would run with the user's Basic
-  credentials. The client's file name is display metadata only; the stored
+  credentials. `/files/...` honours one `Range: bytes=a-b`/`a-`/`-n` on inline
+  audio with a 206 and `Content-Range`, answers a start past the end with 416
+  and `Content-Range: bytes */<size>`, and sends the whole file for a
+  malformed or multi-range request; every inline audio response carries
+  `Accept-Ranges: bytes`. The `/api/v1` download and images ignore `Range`.
+  The client's file name is display metadata only; the stored
   name is random-prefixed and sanitised by `stored_file_name`.
+  An audio file is shown as a player, never a download chip: `FileChip.audio`
+  marks it and `_macros.html`'s `audio_player` (used by `file_list`) renders
+  `<audio controls preload="metadata">`, the original name and an
+  `<a download>`, while `markdown._render_audio_media` replaces a link or image
+  whose target matches `upload_path` and whose name is an inline audio type
+  with the same `.audio` / `.audio-name` / `.audio-dl` markup (label from the
+  link text or alt, else the stored name). That is a token replacement made
+  after parsing, so `html=False` still holds and only the renderer emits the
+  `<audio>`; the URL is matched with the same strict rule the serving view
+  uses, so an absolute or encoded alias stays an ordinary link.
+  `ticket._file_chips` hides an audio chip whose `src` is already in the
+  rendered HTML, like an image chip, and the lightbox handler matches only
+  `.md img`, so it never hijacks a player. The page's CSP allows audio from
+  this origin alone (`media-src 'self'`).
 - **The agent's reply outbox is read by the daemon on the host, and the open
   flags are the security boundary.** On the web UI backend only, every turn is
   told to save files for its final reply in `<ticket_dir>/tmp/symphony-outbox`

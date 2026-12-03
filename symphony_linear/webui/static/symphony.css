@@ -1247,6 +1247,27 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
 .file-bar::-moz-progress-bar { background: var(--ink); }
 .file--err { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
 .file--err .file-msg { color: var(--danger); font-weight: 600; }
+/* Audio attachments: the native player takes its own full-width line and the
+   file name and download link share the line under it, so the controls stay
+   usable at phone width instead of being squeezed beside a chip.  The
+   Markdown renderer uses the same class names inside a message body. */
+.files > li:has(> .audio) { flex-basis: 100%; min-width: 0; }
+.audio {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2);
+  width: 100%; min-width: 0; padding: var(--s2) var(--s3);
+  border: 1px solid var(--rule-2); border-radius: var(--r2); background: var(--paper);
+}
+.audio audio { flex: 1 1 100%; width: 100%; min-width: 0; height: 32px; }
+.audio-name {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 var(--t-xs)/1.3 var(--font-mono); color: var(--ink);
+}
+.audio-dl {
+  flex: 0 0 auto;
+  font: 400 var(--t-xs)/1.3 var(--font-mono); color: var(--ink-2);
+}
+.md .audio { margin: var(--s2) 0; }
 .thumb {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s1);
   width: 112px; height: 84px; padding: var(--s2);

@@ -158,14 +158,30 @@ MAX_OUTBOX_FILES = 20
 #: How much of an outbox file is read and written at a time.
 _OUTBOX_CHUNK = 64 * 1024
 
-#: Only these four types are ever served inline.  The decision is made from
-#: the stored name's extension, never from the file's bytes.
+#: Only these image types are served inline.  The decision is made from the
+#: stored name's extension, never from the file's bytes.
 _IMAGE_CONTENT_TYPES: dict[str, str] = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".gif": "image/gif",
     ".webp": "image/webp",
+}
+
+#: Audio types served inline so the browser's audio element can play them.
+#: Like the image table this is an extension allowlist, so nothing in the
+#: file's bytes can make an unrelated upload look like audio; the browser is
+#: given a media type, never a document type.
+_AUDIO_CONTENT_TYPES: dict[str, str] = {
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".weba": "audio/webm",
 }
 
 #: The tracker's own upload URLs, as seen in a prompt/comment body.  Relative
@@ -197,10 +213,19 @@ REPLY_FILE_STATES: frozenset[str] = frozenset(
 def image_content_type(stored_name: str) -> str | None:
     """Return the inline image type for *stored_name*, or ``None``.
 
-    Only the four allowlisted extensions are recognised, case-insensitively.
+    Only the allowlisted image extensions are recognised, case-insensitively.
     Nothing about the file's contents is consulted.
     """
     return _IMAGE_CONTENT_TYPES.get(os.path.splitext(stored_name)[1].lower())
+
+
+def audio_content_type(stored_name: str) -> str | None:
+    """Return the inline audio type for *stored_name*, or ``None``.
+
+    Only the allowlisted audio extensions are recognised, case-insensitively.
+    Nothing about the file's contents is consulted.
+    """
+    return _AUDIO_CONTENT_TYPES.get(os.path.splitext(stored_name)[1].lower())
 
 
 def clean_original_name(value: str) -> str:

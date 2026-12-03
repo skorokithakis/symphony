@@ -1162,6 +1162,25 @@ class TestAgentReplyFiles:
         assert entry.kind == "agent"
         assert entry.files == ()
 
+    def test_a_linked_audio_image_still_gets_its_chip(self) -> None:
+        record = LocalFile(name="abc123-take.mp3", original_name="take.mp3", size=9)
+        comment = LocalComment(
+            id="c-1",
+            body=(
+                "[![the take](/files/SYM-1/abc123-take.mp3)](/elsewhere)"
+                "\n\n*Symphony · final*"
+            ),
+            kind="final",
+            files=[record],
+        )
+
+        entry = entry_for(comment, ticket_id="SYM-1")
+
+        # The audio image is wrapped in another link, so the renderer leaves it
+        # as an <img> and it has no player; the chip is the only way to hear it.
+        assert [chip.name for chip in entry.files] == ["take.mp3"]
+        assert entry.files[0].audio
+
     def test_an_unmentioned_file_still_gets_a_chip(self) -> None:
         record = LocalFile(name="abc123-notes.zip", original_name="notes.zip", size=9)
         comment = LocalComment(

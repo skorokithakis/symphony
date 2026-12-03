@@ -128,6 +128,10 @@ class Request:
     ``stream_body`` routes instead receive the unread ``body_stream`` and the
     validated ``content_length``; the view is responsible for consuming
     exactly that many bytes.  ``body`` is empty in that case.
+
+    ``headers`` holds the request headers with lowercased names and, when a
+    name repeats, its last value.  Only the file-serving view reads one today
+    (``Range``); the server has already used the headers it cares about.
     """
 
     app: WebUIApp
@@ -138,6 +142,7 @@ class Request:
     body_stream: BinaryIO | None = None
     content_length: int | None = None
     match: re.Match[str] | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

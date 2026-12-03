@@ -557,10 +557,11 @@ curl -s "$BASE/api/v1/tickets/SYM-7/files/3f9a2b1c4d5e6f70-spec.pdf" \
 
 Only registered files are served. An unknown name, or a file sitting in the
 ticket's directory that no ticket metadata refers to, answers `404` in the
-usual error shape rather than bytes. The four image types come back with their
-image content type; every other type is `application/octet-stream` with
-`Content-Disposition: attachment`, so an HTML or SVG file can never render
-inline from the daemon.
+usual error shape rather than bytes. The allowlisted image and audio types
+come back with their own content type; every other type is
+`application/octet-stream` with `Content-Disposition: attachment`, so an HTML
+or SVG file can never render inline from the daemon. This download does not
+answer `Range` requests; the browser's `/files/...` route does, for audio.
 
 ### `DELETE /api/v1/tickets/{ticket_id}/files/{name}`
 

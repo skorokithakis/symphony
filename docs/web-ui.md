@@ -441,9 +441,18 @@ own tools. The daemon's existing per-message total of 50 MB applies: uploads
 beyond it are skipped and the daemon posts a "skipped attachments" comment
 naming them.
 
-Only the four image types are ever served inline. Every other upload downloads
-as an attachment; an HTML or SVG file served inline from the UI's origin would
-run with your credentials.
+Only the allowlisted image and audio types are ever served inline. Every other
+upload downloads as an attachment; an HTML or SVG file served inline from the
+UI's origin would run with your credentials. Audio responses honour a single
+byte range, so a player can seek without downloading the recording first.
+
+An audio file shows as a player rather than a download chip, both under a
+thread entry and inside a message: a Markdown link or image pointing at one of
+the ticket's `/files/` audio uploads renders the same player, labelled with the
+link text, the image's alt text or, failing both, the file name. Every player
+carries a Download link that saves the file instead of opening it. The page's
+security policy allows audio from the UI's own origin only (`media-src
+'self'`), so a player cannot load a recording from somewhere else.
 
 The agent can attach files to its own reply. Every turn is told to save them
 in the ticket's `tmp/symphony-outbox/` directory (the sandbox sees it at

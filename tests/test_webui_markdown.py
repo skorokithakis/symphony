@@ -55,6 +55,74 @@ def test_plain_render_rejects_javascript_links() -> None:
     assert "href" not in rendered
 
 
+def test_an_audio_upload_link_renders_a_player() -> None:
+    rendered = render_markdown("Hear [the take](/files/SYM-1/abc123-take.mp3).")
+
+    assert (
+        '<audio controls preload="metadata" src="/files/SYM-1/abc123-take.mp3">'
+        "</audio>" in rendered
+    )
+    assert '<span class="audio-name">the take</span>' in rendered
+    assert (
+        '<a class="audio-dl" href="/files/SYM-1/abc123-take.mp3" download>'
+        "Download</a>" in rendered
+    )
+    # The player replaces the link; it is not nested inside one.
+    assert rendered.count("<a ") == 1
+
+
+def test_an_audio_upload_image_uses_its_alt_as_the_label() -> None:
+    rendered = render_markdown("![the take](/files/SYM-1/abc123-take.ogg)")
+
+    assert "<audio " in rendered
+    assert '<span class="audio-name">the take</span>' in rendered
+    assert "<img" not in rendered
+
+
+def test_an_audio_player_falls_back_to_the_stored_name() -> None:
+    rendered = render_markdown("[](/files/SYM-1/abc123-take.wav)")
+
+    assert '<span class="audio-name">abc123-take.wav</span>' in rendered
+
+
+def test_an_audio_player_label_is_escaped_plain_text() -> None:
+    rendered = render_markdown("[<b>the take</b>](/files/SYM-1/abc123-take.mp3)")
+
+    assert "<b>" not in rendered
+    assert "&lt;b&gt;the take&lt;/b&gt;" in rendered
+
+
+def test_only_our_audio_upload_urls_become_players() -> None:
+    # An absolute URL, a query string, a non-canonical ticket id and a file
+    # that the server would download rather than serve inline all stay links.
+    for url in (
+        "https://example.com/files/SYM-1/abc123-take.mp3",
+        "/files/SYM-1/abc123-take.mp3?download=1",
+        "/files/OTHER-1/abc123-take.mp3",
+        "/files/SYM-1/abc123-notes.zip",
+    ):
+        rendered = render_markdown(f"[take]({url})")
+        assert "<audio" not in rendered
+        assert "<a href=" in rendered
+
+
+def test_raw_html_cannot_spell_an_audio_player() -> None:
+    rendered = render_markdown('<audio src="/files/SYM-1/abc123-take.mp3"></audio>')
+
+    assert "<audio" not in rendered
+    assert "&lt;audio" in rendered
+
+
+def test_sections_render_audio_players_too() -> None:
+    rendered = render_markdown_sections(
+        "# Listen\n\n[the take](/files/SYM-1/abc123-take.mp3)\n"
+    )
+
+    assert '<audio controls preload="metadata" src="/files/SYM-1/abc123-take.mp3">' in (
+        rendered
+    )
+
+
 def test_bare_urls_with_a_scheme_become_links() -> None:
     rendered = render_markdown(
         "See https://example.com/a?b=1 or write to mailto:dev@example.com."
@@ -262,6 +330,26 @@ def test_question_callout_renders_a_choose_one_card() -> None:
     assert '<span class="qcard-l">Redis</span>' in rendered
     assert '<span class="qcard-d">: survives a restart.</span>' in rendered
     assert 'data-text="In-memory: no dependency."' in rendered
+
+
+def test_question_card_option_with_an_audio_link_stays_a_card() -> None:
+    source = (
+        "> [!QUESTION] Which take?\n"
+        "> - [the first take](/files/SYM-1/abc123-first.mp3)\n"
+        "> - **Second**: the retake.\n"
+    )
+
+    rendered = render_markdown_sections(source)
+
+    # Replacing the link with a player would remove the label from the plain
+    # text extraction, so the option would stop looking like an option and the
+    # whole callout would fall back to a quote.  Rendering at the end keeps the
+    # card, its data-text and the API's parsed question exactly as before.
+    assert 'data-kind="choose-one"' in rendered
+    assert 'data-text="the first take"' in rendered
+    assert "<audio" not in rendered
+    question = parse_questions(source)[0]
+    assert question.options[0].label == "the first take"
 
 
 def test_question_callout_renders_a_choose_many_card() -> None:

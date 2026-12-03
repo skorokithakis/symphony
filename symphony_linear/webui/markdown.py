@@ -41,6 +41,8 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from markdown_it.utils import EnvType, OptionsDict
 
+from symphony_linear.local_tracker import audio_content_type, upload_path
+
 # One parser for the whole process.  Parsing and rendering keep no mutable
 # state on the instance, so sharing it between the web server's handler
 # threads is safe.
@@ -137,6 +139,137 @@ def _code_block_with_copy(
 
 _MD.renderer.rules["fence"] = _fence_with_copy
 _MD.renderer.rules["code_block"] = _code_block_with_copy
+
+
+# ---------------------------------------------------------------------------
+# Audio players
+# ---------------------------------------------------------------------------
+
+#: One audio player, with the same class names as ``audio_player`` in
+#: ``_macros.html``.  A Jinja macro and a renderer rule cannot share markup, so
+#: both copies stay small and the class names are the contract: the CSS styles
+#: ``.audio`` (in both the files list and a message body) and the chip
+#: de-duplication in ``ticket._file_chips`` looks for the ``src`` attribute.
+_AUDIO_PLAYER = (
+    '<span class="audio">'
+    '<audio controls preload="metadata" src="{url}"></audio>'
+    '<span class="audio-name">{name}</span>'
+    '<a class="audio-dl" href="{url}" download>Download</a>'
+    "</span>"
+)
+
+
+def _audio_file_name(url: str | None) -> str | None:
+    """Return the stored name when *url* is one of our inline audio uploads.
+
+    The URL is matched with ``local_tracker.upload_path``, the same strict rule
+    the serving view and the markdown link helper use: only the canonical
+    ``/files/<ticket>/<name>`` form counts, never an absolute URL or a
+    percent-encoded alias.  The extension decides whether it is audio, exactly
+    as the serving view decides, so a Markdown link can never promise a player
+    for a file the browser would download instead.
+    """
+    if url is None:
+        return None
+    matched = upload_path(url)
+    if matched is None:
+        return None
+    stored_name = matched[1]
+    return stored_name if audio_content_type(stored_name) is not None else None
+
+
+def _image_alt(image: Token) -> str:
+    """Return an image's alt text as the reader sees it.
+
+    Markdown-it keeps a plain alt in ``content`` and parses a marked-up one into
+    ``children``; taking the children when they exist drops the emphasis
+    markers but keeps the words.
+    """
+    children = image.children or []
+    text = _inline_text(children) if children else image.content
+    return " ".join(text.split())
+
+
+def _audio_token(source: Token, url: str, label: str) -> Token:
+    """Build the inline token that renders one audio player.
+
+    The token's content is assembled here from an escaped label and a URL that
+    :func:`_audio_file_name` has already matched against our own upload shape,
+    so it is the renderer's own output and never agent-authored HTML.  A
+    ``html_inline`` token is still rendered verbatim even with ``html=False``,
+    which is why this replacement happens after parsing and only here.
+    """
+    token = Token("html_inline", "", 0)
+    token.content = _AUDIO_PLAYER.format(
+        url=html.escape(url, quote=True), name=html.escape(label)
+    )
+    token.level = source.level
+    return token
+
+
+def _link_close_index(children: Sequence[Token], start: int) -> int | None:
+    """Return the ``link_close`` matching the ``link_open`` at *start*."""
+    depth = 0
+    for index in range(start, len(children)):
+        if children[index].type == "link_open":
+            depth += 1
+        elif children[index].type == "link_close":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _replace_audio_media(children: list[Token]) -> list[Token]:
+    """Replace links and images that point at our audio uploads with players.
+
+    A Markdown link's label or an image's alt becomes the visible name, falling
+    back to the stored file name when it is empty.  A target that does not match
+    our upload shape, points at a non-audio file, or sits in a code span or
+    fence never reaches this function and renders as it did before.  An image
+    wrapped in a link to somewhere else is left alone: the player carries its
+    own download link, so replacing it there would nest one anchor in another.
+    Both plain forms are whole-token replacements, so an image cannot be left
+    as an ``<img>`` pointing at a recording.
+    """
+    replaced: list[Token] = []
+    index = 0
+    link_depth = 0
+    while index < len(children):
+        child = children[index]
+        if child.type == "link_open":
+            url = child.attrGet("href")
+            name = _audio_file_name(url)
+            close = _link_close_index(children, index) if name is not None else None
+            if url is not None and name is not None and close is not None:
+                label = " ".join(_inline_text(children[index + 1 : close]).split())
+                replaced.append(_audio_token(child, url, label or name))
+                index = close + 1
+                continue
+            link_depth += 1
+        elif child.type == "link_close":
+            link_depth -= 1
+        elif child.type == "image" and link_depth == 0:
+            url = child.attrGet("src")
+            name = _audio_file_name(url)
+            if url is not None and name is not None:
+                replaced.append(_audio_token(child, url, _image_alt(child) or name))
+                index += 1
+                continue
+        replaced.append(child)
+        index += 1
+    return replaced
+
+
+def _render_audio_media(tokens: list[Token]) -> None:
+    """Turn every audio upload link and image in *tokens* into a player.
+
+    Every inline token is visited, at any nesting depth, so a link in a list
+    item or a blockquote renders the same way as one in a plain paragraph.
+    """
+    for token in tokens:
+        if token.type == "inline" and token.children:
+            token.children = _replace_audio_media(token.children)
 
 
 def _question_card_render(
@@ -249,6 +382,7 @@ def render_markdown(text: str, *, copy_buttons: bool = True) -> str:
     """
     env: EnvType = {"code_copy": copy_buttons}
     tokens = _MD.parse(text, env)
+    _render_audio_media(tokens)
     return _MD.renderer.render(tokens, _MD.options, env)
 
 
@@ -1086,6 +1220,7 @@ def render_markdown_sections(text: str, anchor: str | None = None) -> str:
     question_list = _question_list_html(tokens, anchor) if anchor else ""
     levels = [level for token in tokens if (level := _heading_level(token)) is not None]
     if not levels:
+        _render_audio_media(tokens)
         return _MD.renderer.render(tokens, _MD.options, env) + question_list
 
     shallowest = min(levels)
@@ -1095,10 +1230,12 @@ def render_markdown_sections(text: str, anchor: str | None = None) -> str:
         if _heading_level(token) == shallowest
     ]
 
-    rendered: list[str] = [
-        _MD.renderer.render(tokens[: starts[0]], _MD.options, env),
-    ]
-    rendered.append('<div class="secs">')
+    # Read every section's summary and body before replacing audio links with
+    # players.  Word counts, previews and titles read the link's label through
+    # the inline-text helper, which cannot see a player token; replacing first
+    # would make an audio link vanish from its own section's summary.  The
+    # bodies are token slices, so they still see the replacement when rendered.
+    sections: list[tuple[list[Token], str, int, int, str | None]] = []
     for position, start in enumerate(starts):
         end = starts[position + 1] if position + 1 < len(starts) else len(tokens)
         body_start = start + 1
@@ -1109,11 +1246,25 @@ def render_markdown_sections(text: str, anchor: str | None = None) -> str:
         if body_start < end and tokens[body_start].type == "heading_close":
             body_start += 1
         body = tokens[body_start:end]
-        count = _word_count(body)
+        sections.append(
+            (
+                body,
+                title,
+                _word_count(body),
+                _question_count(body),
+                _section_preview(body),
+            )
+        )
+
+    _render_audio_media(tokens)
+
+    rendered: list[str] = [
+        _MD.renderer.render(tokens[: starts[0]], _MD.options, env),
+    ]
+    rendered.append('<div class="secs">')
+    for body, title, count, cards, preview in sections:
         unit = "word" if count == 1 else "words"
-        cards = _question_count(body)
         opened = " open" if cards else ""
-        preview = _section_preview(body)
         badge = (
             f'<span class="sec-q">{cards} '
             f"{'question' if cards == 1 else 'questions'}</span>"

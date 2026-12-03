@@ -364,6 +364,196 @@ class TestServing:
             assert headers["Content-Disposition"].startswith("attachment;"), name
             assert body == contents
 
+    def test_allowlisted_audio_types_are_inline(self, tmp_path: Path) -> None:
+        expected = {
+            "song.mp3": "audio/mpeg",
+            "song.m4a": "audio/mp4",
+            "song.aac": "audio/aac",
+            "song.ogg": "audio/ogg",
+            "song.oga": "audio/ogg",
+            "song.opus": "audio/ogg",
+            "song.wav": "audio/wav",
+            "song.flac": "audio/flac",
+            "song.weba": "audio/webm",
+            # The extension match is case-insensitive, like the image table's.
+            "SONG.MP3": "audio/mpeg",
+        }
+        with _server(tmp_path) as (port, _tracker):
+            _status, first = _upload(
+                port, "/api/new/files", b"x", name=next(iter(expected))
+            )
+            ticket_id = str(first["id"])
+            uploads = [first]
+            for name in list(expected)[1:]:
+                _status, response = _upload(
+                    port,
+                    f"/api/tickets/{ticket_id}/files",
+                    b"x",
+                    name=name,
+                    target="description",
+                )
+                uploads.append(response)
+            results = {
+                name: _request(port, "GET", str(_file_of(response)["url"]))
+                for name, response in zip(expected, uploads, strict=True)
+            }
+
+        for name, content_type in expected.items():
+            status, headers, body = results[name]
+            assert status == 200, name
+            assert headers["Content-Type"] == content_type, name
+            assert "Content-Disposition" not in headers, name
+            assert headers["Accept-Ranges"] == "bytes", name
+            assert body == b"x"
+
+    def test_audio_honours_a_byte_range(self, tmp_path: Path) -> None:
+        data = bytes(range(256))
+        with _server(tmp_path) as (port, _tracker):
+            _status, response = _upload(port, "/api/new/files", data, name="song.mp3")
+            url = str(_file_of(response)["url"])
+
+            whole = _request(port, "GET", url)
+            head = _request(port, "HEAD", url)
+            first_two = _request(port, "GET", url, headers={"Range": "bytes=0-1"})
+            open_ended = _request(port, "GET", url, headers={"Range": "bytes=100-"})
+            suffix = _request(port, "GET", url, headers={"Range": "bytes=-10"})
+            last_too_long = _request(
+                port, "GET", url, headers={"Range": "bytes=200-9999"}
+            )
+
+        status, headers, body = whole
+        assert status == 200
+        assert headers["Content-Type"] == "audio/mpeg"
+        assert headers["Accept-Ranges"] == "bytes"
+        assert headers["Content-Length"] == "256"
+        assert body == data
+
+        # HEAD runs the GET view; the server sends the headers and no body.
+        status, headers, body = head
+        assert status == 200
+        assert headers["Accept-Ranges"] == "bytes"
+        assert headers["Content-Length"] == "256"
+        assert body == b""
+
+        status, headers, body = first_two
+        assert status == 206
+        assert headers["Content-Type"] == "audio/mpeg"
+        assert headers["Accept-Ranges"] == "bytes"
+        assert headers["Content-Range"] == "bytes 0-1/256"
+        assert headers["Content-Length"] == "2"
+        assert body == data[0:2]
+
+        status, headers, body = open_ended
+        assert status == 206
+        assert headers["Content-Range"] == "bytes 100-255/256"
+        assert body == data[100:]
+
+        status, headers, body = suffix
+        assert status == 206
+        assert headers["Content-Range"] == "bytes 246-255/256"
+        assert body == data[-10:]
+
+        # An explicit end beyond the file is clamped, not refused.
+        status, headers, body = last_too_long
+        assert status == 206
+        assert headers["Content-Range"] == "bytes 200-255/256"
+        assert body == data[200:]
+
+    def test_a_suffix_covering_the_whole_audio_file_is_a_206(
+        self, tmp_path: Path
+    ) -> None:
+        data = b"0123456789"
+        with _server(tmp_path) as (port, _tracker):
+            _status, response = _upload(port, "/api/new/files", data, name="song.mp3")
+            url = str(_file_of(response)["url"])
+
+            status, headers, body = _request(
+                port, "GET", url, headers={"Range": "bytes=-999"}
+            )
+
+        assert status == 206
+        assert headers["Content-Range"] == "bytes 0-9/10"
+        assert headers["Content-Length"] == "10"
+        assert body == data
+
+    def test_an_overlong_audio_range_number_is_ignored(self, tmp_path: Path) -> None:
+        data = b"0123456789"
+        with _server(tmp_path) as (port, _tracker):
+            _status, response = _upload(port, "/api/new/files", data, name="song.mp3")
+            url = str(_file_of(response)["url"])
+
+            status, headers, body = _request(
+                port,
+                "GET",
+                url,
+                headers={"Range": "bytes=123456789012345678901234567890-"},
+            )
+
+        # Python refuses to convert a decimal string this long, so the range
+        # must read as malformed and get the whole file rather than raise.
+        assert status == 200
+        assert "Content-Range" not in headers
+        assert body == data
+
+    def test_an_unsatisfiable_audio_range_is_416(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, _tracker):
+            _status, response = _upload(
+                port, "/api/new/files", b"0123456789", name="song.mp3"
+            )
+            url = str(_file_of(response)["url"])
+
+            status, headers, body = _request(
+                port, "GET", url, headers={"Range": "bytes=10-"}
+            )
+
+        assert status == 416
+        assert headers["Content-Range"] == "bytes */10"
+        assert headers["Accept-Ranges"] == "bytes"
+        assert body == b""
+
+    @pytest.mark.parametrize(
+        "range_value",
+        [
+            "bytes=0-1,3-4",  # multi-range: no multipart response is assembled
+            "bytes=abc",  # malformed
+            "items=0-1",  # wrong unit
+            "bytes=9-3",  # backwards
+        ],
+    )
+    def test_an_unusable_audio_range_serves_the_whole_file(
+        self, tmp_path: Path, range_value: str
+    ) -> None:
+        with _server(tmp_path) as (port, _tracker):
+            _status, response = _upload(
+                port, "/api/new/files", b"0123456789", name="song.mp3"
+            )
+            url = str(_file_of(response)["url"])
+
+            status, headers, body = _request(
+                port, "GET", url, headers={"Range": range_value}
+            )
+
+        assert status == 200
+        assert "Content-Range" not in headers
+        assert headers["Accept-Ranges"] == "bytes"
+        assert body == b"0123456789"
+
+    def test_images_ignore_a_range(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, _tracker):
+            _status, response = _upload(
+                port, "/api/new/files", b"pngbytes", name="shot.png"
+            )
+            url = str(_file_of(response)["url"])
+
+            status, headers, body = _request(
+                port, "GET", url, headers={"Range": "bytes=0-1"}
+            )
+
+        assert status == 200
+        assert "Accept-Ranges" not in headers
+        assert "Content-Range" not in headers
+        assert body == b"pngbytes"
+
     def test_files_require_basic_auth(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, _tracker):
             _status, response = _upload(port, "/api/new/files", b"bytes", name="a.txt")
@@ -581,3 +771,33 @@ class TestPages:
         assert 'class="file"' in text
         # The image link is the thumb's src, not a stray Markdown paragraph.
         assert "![shot.png]" not in text
+
+    def test_the_thread_renders_an_audio_player_instead_of_a_chip(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker):
+            ticket_id = _needs_input_ticket(tracker)
+            _status, audio = _upload(
+                port,
+                f"/api/tickets/{ticket_id}/files",
+                b"ID3",
+                name="song.mp3",
+                target="reply",
+            )
+            _post_json(
+                port,
+                f"/api/tickets/{ticket_id}/reply",
+                {"body": "Listen", "token": "tok"},
+            )
+            status, _headers, body = _request(port, "GET", f"/tickets/{ticket_id}")
+
+        text = body.decode()
+        url = _file_of(audio)["url"]
+        assert status == 200
+        assert f'<audio controls preload="metadata" src="{url}"></audio>' in text
+        assert f'<a class="audio-dl" href="{url}" download>Download</a>' in text
+        assert "song.mp3" in text
+        # The Markdown reference and the attachment chip would both point at
+        # the file; the player is the only one left.
+        assert text.count(f'src="{url}"') == 1
+        assert 'class="file"' not in text
