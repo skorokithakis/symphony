@@ -174,7 +174,12 @@
   -webkit-text-size-adjust: 100%;
   -webkit-font-smoothing: antialiased;
 }
-body.sym { min-height: 100dvh; }
+/* svh, not dvh: in an installed app (display: standalone) Chrome sizes 100dvh
+   about 50px taller than the screen on first load (crbug 463721080), so a short
+   ticket page could scroll and opened scrolled to the end.  In a browser tab
+   the two are equal whenever this minimum applies: a page no taller than the
+   screen cannot scroll, so the address bar stays shown. */
+body.sym { min-height: 100svh; }
 
 .sym *, .sym *::before, .sym *::after { box-sizing: border-box; }
 .sym :where(h1, h2, h3, h4, p, ul, ol, dl, dd, figure, pre, table, form, fieldset) { margin: 0; }
