@@ -112,6 +112,11 @@ _SHORT_NOTICE = 180
 MAX_TOKEN_LENGTH = 200
 _MAX_TOKEN_LENGTH = MAX_TOKEN_LENGTH
 
+#: An outline label is cut at this many characters.  The page's outline shows
+#: it on one line and clamps it with CSS, so the cut only keeps a very long
+#: opening line from travelling in full through every page load and poll.
+OUTLINE_LABEL_CHARS = 140
+
 #: The fixed human comment Retry posts.  It is deliberately a comment rather
 #: than a state action: every failure path already resumes on a human comment
 #: (the orchestrator's comment-gated retry is the only retry route there is).
@@ -178,10 +183,17 @@ class Entry:
     reloaded.  ``meta`` holds the agent header's token label, with the hover
     text that carries the untruncated value.  ``model_dot`` is the agent
     header's model marker: the model's name does not fit beside the token
-    count, the badge and the header controls on a phone.
+    count, the badge and the header controls on a phone.  ``label`` is the one
+    line a human message, an agent reply or the ticket text is listed under in
+    the page's outline; notices, errors and warnings have none.  An agent
+    reply's label is its stored summary when there is one, because the summary
+    says what the reply did rather than quoting its opening words, and the
+    first line of its plain text otherwise: the summary arrives after the reply
+    is posted, so an entry rendered before it exists needs that fallback.
     """
 
     kind: str
+    label: str = ""
     who: str = ""
     created_at: str = ""
     clock: str = ""
@@ -332,6 +344,40 @@ def strip_footer(body: str) -> str:
     if index != -1 and body.rstrip().endswith("*"):
         return body[:index]
     return body
+
+
+def _cut_label(text: str) -> str:
+    """Cut a one-line label at :data:`OUTLINE_LABEL_CHARS` characters."""
+    if len(text) > OUTLINE_LABEL_CHARS:
+        return text[: OUTLINE_LABEL_CHARS - 1] + "…"
+    return text
+
+
+def _outline_label(plain: str) -> str:
+    """Return the first non-empty line of *plain*, cut to an outline label.
+
+    A reply that opens with a blank line, a heading marker or an empty code
+    fence line is labelled by its first line with words on it.  An empty body
+    gives an empty label.
+    """
+    for line in plain.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return _cut_label(stripped)
+    return ""
+
+
+def _agent_label(comment: LocalComment) -> str:
+    """Return an agent reply's outline label: its summary, else its first line.
+
+    The summary is cut like any other label, so the label the page renders
+    for a reply whose summary has already landed is the same one the poll
+    hands over to replace a fallback with.
+    """
+    summary = (comment.summary or "").strip()
+    if summary:
+        return _cut_label(summary)
+    return _outline_label(markdown_to_text(strip_footer(comment.body)))
 
 
 def _is_long(text: str) -> bool:
@@ -514,6 +560,7 @@ def _entry_body(
             clock=clock,
             html=html,
             markdown=comment.body,
+            label=_outline_label(markdown_to_text(comment.body)),
             files=_file_chips(ticket_id, html, comment.files),
         )
 
@@ -538,6 +585,7 @@ def _entry_body(
             clock=clock,
             html=html,
             markdown=markdown,
+            label=_agent_label(comment),
             # No body means there is nothing to read: an empty reply gets no
             # button, exactly as it gets no copy button.
             speech_url=(
@@ -627,6 +675,7 @@ def build_entries(
             clock=_clock(ticket.created_at),
             html=render_markdown(ticket.description),
             markdown=ticket.description,
+            label=_outline_label(markdown_to_text(ticket.description)),
             files=chips_for(ticket.id, ticket.files),
         )
     ]
@@ -854,7 +903,9 @@ def snapshot(
     ``steps_cursor`` is the page's ``(turn_identifier, last_step_number)``, or
     ``None`` for a page with no steps yet.  The steps are part of the working
     line's response only: a ticket that is not In Progress has no turn to
-    watch, and its page has already dropped the block.
+    watch, and its page has already dropped the block.  ``reply_anchor`` and
+    ``reply_summary`` name the newest agent reply and its stored summary, which
+    is the outline label of the entry when one exists.
     """
     # Header data only: rendering the whole thread here and then throwing it
     # away to render the delta again is the poll's dominant cost.
@@ -897,6 +948,19 @@ def snapshot(
             # for the whole window again on the next poll.
             steps_last = steps_cursor[1]
 
+    # Only the newest reply's summary travels, never a map of all of them: the
+    # response is built every few seconds and a map would grow with the thread.
+    # It is empty when the reply has no summary yet, in which case the entry
+    # the poll rendered already carries the first-line fallback.
+    reply = next(
+        (
+            comment
+            for comment in reversed(ticket.comments)
+            if is_agent_kind(comment.kind)
+        ),
+        None,
+    )
+    reply_summary = (reply.summary or "").strip() if reply else ""
     return {
         "entries_html": "".join(
             render_macro("entry", entry) for entry in newer_entries
@@ -927,6 +991,12 @@ def snapshot(
         "steps_last": steps_last,
         "steps_total": steps_total,
         "steps_replace": steps_replace,
+        # The outline label of the newest agent reply, which is its summary
+        # once that has been generated.  The page cannot re-render an entry it
+        # has already appended, so it replaces that one label from these two
+        # values; the anchor is the reply article's id.
+        "reply_anchor": f"reply-{reply.id}" if reply else "",
+        "reply_summary": _cut_label(reply_summary) if reply_summary else "",
     }
 
 

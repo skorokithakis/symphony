@@ -952,7 +952,8 @@
    * check mark once its question is answered; older replies keep plain links.
    * The test is answerOf() alone: it is true in exactly the cases where
    * answeredCount()'s answersFor() is non-empty, so the marks always agree
-   * with the comment a Send would assemble. */
+   * with the comment a Send would assemble.  The outline's answer state for a
+   * section (isAnswered below) is the same function for the same reason. */
   function answeredByAnswerOf(card) {
     var answer = answerOf(card);
     return answer.selected.length > 0 || answer.other !== "";
@@ -1435,6 +1436,11 @@
     setLocked: setLocked,
     /* app.js consults this from its own keydown handler. */
     handleKey: handleKey,
+    /* Read-only, for the conversation outline (outline.js): whether one card
+       of the active reply is answered, by the same derivation as the list's
+       marks.  A caller passes the card element and gets the rule, never a
+       copy of it. */
+    isAnswered: answeredByAnswerOf,
     onChange: null,
   };
 

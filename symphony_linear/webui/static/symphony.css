@@ -10,6 +10,7 @@
    - Layout changes by the width of .sym (container queries), not by the width of the window:
        below 800 px  phone layout. The page scrolls. The composer and the dock stay at the bottom.
        800 px up     left rail. The app fills the window. The rail does not move. Only <main> scrolls.
+                      The compact header bar covers <main> from here to 1503 px.
        1240 px up    the ticket editor's header and Project/Model fields move to their own column.
        1504 px up    the ticket page's header moves to its own column and stays in view.
    - Sections 1 to 3 are tokens and base rules. Sections 4 to 12 are components.
@@ -92,6 +93,7 @@
   --tap: 44px;             /* minimum control height on the phone */
   --nav-size: 40px;        /* previous/next message round buttons */
   --measure: 720px;        /* reading column */
+  --rail-width: 312px;     /* left rail of every layout from 800 px up */
 }
 
 @media (prefers-color-scheme: dark) {
@@ -351,7 +353,7 @@ body.sym { min-height: 100dvh; }
   .app {
     --tap: 36px;
     display: grid;
-    grid-template-columns: 312px minmax(0, 1fr);
+    grid-template-columns: var(--rail-width) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas: "bar main" "dock main";
     height: 100dvh; overflow: hidden;
@@ -722,8 +724,34 @@ body.sym { min-height: 100dvh; }
    ends in an ellipsis instead of pushing the state tag off the bar. */
 .compact-title { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 @container sym (min-width: 800px) {
-  /* Above 800px the header is either always visible or pinned by the layout. */
+  /* From here to 1503px <main> scrolls, so the real header leaves the screen
+     again and the bar has the job it has on the phone, over <main> alone: the
+     rail is its own surface and keeps its own controls.  Its padding lines the
+     bar up with the thread, which starts at <main>'s --s7 padding and ends at
+     the same --measure column (the rule is .ticket's own).  <main> keeps a
+     stable scrollbar gutter that no length can name, so the bar reserves the
+     same one: with the same scrollbar width the two edges match, and the
+     scrollbar's top is not painted over. */
+  .thead-compact {
+    left: var(--rail-width);
+    padding: env(safe-area-inset-top) max(var(--s7), calc(100% - var(--rail-width) - var(--measure) - var(--s7))) 0 max(var(--s7), env(safe-area-inset-left));
+    overflow-y: auto; scrollbar-gutter: stable;
+  }
+}
+@container sym (min-width: 1504px) {
+  /* From 1504px the header has its own column and stays in view (section 11),
+     so the bar would only repeat it. */
   .thead-compact { display: none; }
+}
+@container sym (min-width: 800px) and (max-width: 1503px) {
+  /* A link to a question card above the reader (the list that closes a reply)
+     scrolls up, which reveals the compact header bar over the card's first
+     lines.  The browser cannot know a fixed bar's height, and the bar's is
+     --tap here (its only padding is the phone's safe-area inset, which a
+     desktop window does not have), so the card keeps that much room above it.
+     The phone has the same bar and the same jump; it is left alone because
+     its bar is taller by the inset. */
+  .md .qcard[id] { scroll-margin-top: var(--tap); }
 }
 .ttitle { font-size: var(--t-lg); font-weight: 700; line-height: var(--lh-tight); letter-spacing: -0.01em; text-wrap: balance; }
 /* The editor's selected repository beside the heading.  It is a link to the
@@ -759,6 +787,75 @@ body.sym { min-height: 100dvh; }
 .tmeta dt { font-size: var(--t-xs); color: var(--ink-2); }
 .tmeta dd { font: 400 var(--t-xs)/1.4 var(--font-mono); overflow-wrap: anywhere; }
 .tmeta .icon-btn { width: 32px; height: 32px; border-radius: var(--r1); }
+
+/* The conversation outline.  Section 11 shows it in the ticket page's column
+   layout from 1504 px up and gives it its scrolling box; everywhere else it
+   is not displayed, so outline.js has nothing to show and does no scroll
+   work.  The rules here are the items' own look, which is the same at any
+   width: mono small caps for who and time, as the entry header (.entry-h)
+   has, one clamped line of the entry's outline label, and the rail ground
+   with an ink rule on the left for whatever is being read. */
+.outline { display: none; }
+.outline-h {
+  display: flex; justify-content: space-between; padding: 0 var(--s3);
+  font: 600 var(--t-xs)/1 var(--font-mono); color: var(--ink-3);
+  letter-spacing: 0.04em; text-transform: uppercase;
+}
+.outline-list { display: flex; flex-direction: column; gap: 2px; }
+.outline-item {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--s2); row-gap: 2px; align-items: baseline;
+  width: 100%; padding: 7px var(--s3);
+  border: 0; border-left: 2px solid transparent; border-radius: var(--r2);
+  background: none; color: var(--ink-2); font-size: var(--t-xs);
+  text-align: left; cursor: pointer;
+  transition: background-color var(--dur) var(--ease);
+}
+.outline-item:hover { background: var(--sunken); }
+/* The ring sits inside the item: the outline's scroll box clips anything
+   outside its items, the default ring's two-pixel offset included. */
+.outline-item:focus-visible, .outline-sub:focus-visible { outline-offset: -2px; }
+/* Only the right corners are rounded: the left edge is the rule, and the
+   section sub-items below a current reply continue the same ground and rule. */
+.outline-item[aria-current] {
+  background: var(--rail); color: var(--ink); border-left-color: var(--ink);
+  border-radius: 0 var(--r2) 0 0;
+}
+/* A current item with nothing under it closes its ground at the bottom. */
+.outline-item[aria-current]:not(:has(+ .outline-subs)) { border-radius: 0 var(--r2) var(--r2) 0; }
+.outline-who { font: 600 var(--t-xs)/1.3 var(--font-mono); color: var(--ink); }
+.outline-time { grid-column: 3; font: 400 var(--t-xs)/1.3 var(--font-mono); color: var(--ink-3); white-space: nowrap; }
+/* Smaller than the entry header's badge, which sits in a 12 px mono line of
+   its own; here it shares a row with who and time in a narrow column. */
+.outline-item .new { justify-self: start; font-size: 10px; padding: 0 6px; }
+.outline-line {
+  grid-column: 1 / -1; font-size: var(--t-sm); line-height: 1.35;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+/* The running turn is not a stop, so it has no who or time: one line in the
+   working line's own type, mirroring its text. */
+.outline-item--working { display: block; font: 400 var(--t-xs)/1.4 var(--font-mono); color: var(--ink-2); }
+.outline-item--working[hidden] { display: none; }
+.outline-subs { display: flex; flex-direction: column; border-left: 2px solid var(--ink); background: var(--rail); }
+.outline-sub {
+  display: flex; align-items: center; gap: var(--s2);
+  width: 100%; padding: 4px var(--s3) 4px calc(var(--s3) + 14px);
+  border: 0; background: none; color: var(--ink-2);
+  font-size: var(--t-sm); text-align: left; cursor: pointer;
+}
+.outline-sub:last-child { padding-bottom: 8px; border-radius: 0 0 var(--r2) 0; }
+.outline-sub[aria-current] { color: var(--ink); font-weight: 600; }
+.outline-sub-t { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Whether every question of the active reply in this section is answered.  A
+   pill, like the section's own question badge, and never the accent: it is
+   a state, not a call for attention. */
+.outline-state {
+  flex: none; margin-left: auto; padding: 3px 6px;
+  border: 1px solid var(--rule-2); border-radius: var(--r-round);
+  background: var(--paper); color: var(--ink-2);
+  font: 400 10px/1 var(--font-mono); white-space: nowrap;
+}
+.outline-state.is-answered::before { content: "\2713\00a0"; }
 
 /* ---------- 8. Ticket page: thread ---------- */
 
@@ -1478,7 +1575,7 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
    moved left by the pair's width, so the two never overlap; both can only
    appear when the thread scrolls, which is also the only time this shows.
    The script sets `right` and `bottom`: they follow the sticky composer's box,
-   which the stylesheet has no way to know.  The phone's compact header moves
+   which the stylesheet has no way to know.  The compact header bar moves
    only where a jump lands, never where this sits.  The buttons are outside the
    composer form on purpose, since a Done ticket has no composer and the
    control belongs to the reader, not the reply. */
@@ -1587,15 +1684,49 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
     grid-template-areas: "thead thread" "thead composer";
     column-gap: var(--s8);
   }
-  /* the header column stays in view while the thread scrolls */
+  /* The header column stays in view while the thread scrolls, and is never
+     taller than the window: <main> fills the window here, so this cap is the
+     window's height.  Everything in the column keeps its own height except
+     the outline, which takes what is left and scrolls inside itself, so a
+     long conversation never pushes Details off screen.  The composer covers
+     the bottom of the window, and no stylesheet can measure it, so
+     outline.js tightens this cap to where the composer begins. */
   .ticket > .thead {
     grid-area: thead; align-self: start; position: sticky; top: 0;
+    max-height: 100dvh; overflow-y: auto;
     padding: var(--s6) 0; border-bottom: 0; gap: var(--s3);
   }
+  /* Only the outline gives way.  Without this the wrapping top row and the
+     title are squeezed under the cap instead of the outline scrolling.  It
+     keeps a heading and two items: below that the column itself scrolls,
+     which is what happens when Details is open on a short window, since the
+     open panel alone is taller than the room left. */
+  .ticket > .thead > :not(.outline) { flex: none; }
   .thead-top { flex-wrap: wrap; }
   .thead-top > .back { flex-basis: 100%; justify-content: flex-start; margin-bottom: var(--s3); }
   .thead-top > .state { margin-left: 0; }
-  .tmeta > summary { display: none; }
+  /* The two rules above are shared with the editor, which has its column at
+     1240 px and must look the same at every width as it did.  What follows
+     is the ticket page's alone. */
+  /* The column scrolls (above), and a scroll box clips what sticks out of
+     it: the stacked layout's back link reaches 12 px past the edge for the
+     sake of its icon, so here it starts flush with the column instead. */
+  .ticket .thead-top > .back { margin-left: 0; padding-left: 0; }
+  /* One size down from the stacked layout's title: the outline needs the
+     room more than the title needs the size. */
+  .ticket .ttitle { font-size: var(--t-lg); }
+  /* The scrolling outline.  It scrolls as one piece, heading included: a
+     heading pinned over the list showed the next item cut off under it. */
+  .outline {
+    display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--s2);
+    min-height: 7.5rem; overflow-y: auto;
+  }
+  /* The large composer shows only the end of a thread that no longer
+     scrolls, so its outline could neither follow the reading position nor
+     jump anywhere; the column gives its room back to the title and Details. */
+  .ticket[data-composer="large"] .outline { display: none; }
+  /* The summary is the Details panel's own toggle again, and the panel starts
+     closed (outline.js closes it at load). */
   .tmeta dl { margin: var(--s2) 0 0; padding: var(--s3) var(--s2) var(--s3) var(--s4); gap: var(--s2); border-radius: 12px; }
   .tmeta dl > div { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; min-height: 0; }
   .tmeta dt { grid-column: 1 / -1; }
@@ -1807,7 +1938,7 @@ dialog.confirm:not([open]) { display: none; }
    design's own `display` rules would win over the browser's `[hidden]` rule,
    so restore it for them. */
 
-.conn[hidden], .saved[hidden], .jump[hidden], .thread-nav[hidden], .alert[hidden], .steps[hidden], .steps-more[hidden], #repo-new-fields[hidden] { display: none; }
+.conn[hidden], .saved[hidden], .jump[hidden], .thread-nav[hidden], .alert[hidden], .steps[hidden], .steps-more[hidden], .outline-item .new[hidden], #repo-new-fields[hidden] { display: none; }
 
 /* Dictation reuses .icon-btn / .btn; it is hidden until the script confirms a
    secure context and a microphone API, and its accent fill is the recording

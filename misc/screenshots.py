@@ -905,6 +905,17 @@ def _settle(page: Page) -> None:
     page.wait_for_timeout(300)
 
 
+#: The ticket page's scroll container, resolved the way the page's own script
+#: does: <main> from 800 px up, the document below that.
+_SCROLLER = """const main = document.getElementById('ticket');
+  const style = window.getComputedStyle(main);
+  const scroller =
+    style.overflowY === 'auto' || style.overflowY === 'scroll'
+      ? main
+      : document.scrollingElement || document.documentElement;
+"""
+
+
 def _scroll_ticket(page: Page, *, mode: Literal["human", "end", "text"]) -> None:
     """Frame the ticket page on a human reply, the end of the thread, or its text.
 
@@ -921,13 +932,8 @@ def _scroll_ticket(page: Page, *, mode: Literal["human", "end", "text"]) -> None
     view.
     """
     page.evaluate(
-        """mode => {
-          const main = document.getElementById('ticket');
-          const style = window.getComputedStyle(main);
-          const scroller =
-            style.overflowY === 'auto' || style.overflowY === 'scroll'
-              ? main
-              : document.scrollingElement || document.documentElement;
+        _SCROLLER
+        + """mode => {
           if (mode === 'end') {
             scroller.scrollTop = scroller.scrollHeight;
           } else {
@@ -939,17 +945,20 @@ def _scroll_ticket(page: Page, *, mode: Literal["human", "end", "text"]) -> None
         }""",
         mode,
     )
-    if mode == "end":
-        # The phone layout reveals a fixed compact header on a scroll up.  A
-        # late layout change (the composer settling after fonts load) can clamp
-        # the page upward and look like one, leaving that bar over the agent's
-        # header.  A two-pixel up-then-down scroll is below the reveal
-        # threshold but makes the page's own handler hide the bar again.
-        page.wait_for_timeout(100)
-        page.evaluate("window.scrollTo(0, window.scrollY - 2)")
-        page.wait_for_timeout(50)
-        page.evaluate("window.scrollTo(0, window.scrollY + 2)")
-    elif mode == "text":
+    # The page reveals a fixed compact header on a scroll up, below 800 px and
+    # from there up to 1503 px.  Every mode here ends on one: the 12 px offset
+    # above is over the reveal threshold, and on the phone a late layout change
+    # (the composer settling after fonts load) can clamp the page upward and
+    # look like one too, leaving that bar over the agent's header.  A
+    # two-pixel up-then-down scroll, in its own task so each step is a scroll
+    # event of its own, is below the threshold but makes the page's own handler
+    # hide the bar again.  It moves the page's own scroll container, which is
+    # <main> from 800 px up.
+    page.wait_for_timeout(100)
+    page.evaluate(_SCROLLER + "scroller.scrollTop -= 2;")
+    page.wait_for_timeout(50)
+    page.evaluate(_SCROLLER + "scroller.scrollTop += 2;")
+    if mode == "text":
         # Ticket images are lazy, so one can still be blank right after the
         # scroll that brought it into view.  The wait is bounded by the local
         # files, and without it the images shot could catch an empty box.  It

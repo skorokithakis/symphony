@@ -112,14 +112,19 @@
 <span class="model-dot" data-color="{% if dot.color is not none %}{{ dot.color }}{% else %}unknown{% endif %}" title="{{ dot.label }}"><span class="sr">{{ dot.label }}</span></span>
 {%- endmacro %}
 
+{# A human message, an agent reply and the ticket text carry their outline
+    label in data-outline.  It is plain text that Jinja escapes, never safe
+    HTML, because it is derived from a body anyone can write.  The attribute
+    is rendered even when the label is empty, so the page script finds it on
+    every conversation entry alike. #}
 {% macro entry(entry) -%}
 {% if entry.kind == "user" %}
-<article class="entry entry--user">
+<article class="entry entry--user" data-outline="{{ entry.label }}">
   <header class="entry-h"><span class="who">{{ entry.who }}</span>{{ new_badge(entry) }}<time datetime="{{ entry.created_at }}" data-format="time">{{ entry.clock }}</time><span class="entry-tools">{{ copy_markdown(entry) }}</span></header>
   <div class="entry-b"><div class="md">{{ entry.html|safe }}</div>{{ file_list(entry.files, large=true) }}</div>
 </article>
 {% elif entry.kind == "agent" %}
-<article class="entry entry--agent" id="{{ entry.anchor }}">
+<article class="entry entry--agent" id="{{ entry.anchor }}" data-outline="{{ entry.label }}">
   <header class="entry-h">
     <span class="who">{{ entry.who }}</span>
     {{ new_badge(entry) }}

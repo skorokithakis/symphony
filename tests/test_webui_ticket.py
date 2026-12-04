@@ -1227,3 +1227,48 @@ class TestAgentReplyFiles:
         # The page serves .html as an attachment, so the image tag does not
         # render it inline; the chip is the only way to reach the file.
         assert [chip.name for chip in entry.files] == ["page.html"]
+
+
+class TestOutlineLabel:
+    """A conversation entry carries a one-line label for the page's outline."""
+
+    def test_a_stored_summary_labels_an_agent_reply(self) -> None:
+        comment = LocalComment(
+            id="c-1",
+            body="Opening line of the reply.\n\nMore.\n\n*Symphony · final*",
+            kind="final",
+            summary="I changed the parser.",
+        )
+
+        entry = entry_for(comment, ticket_id="SYM-1")
+
+        # The summary says what the reply did; its opening words do not.
+        assert entry.label == "I changed the parser."
+
+    def test_an_agent_reply_without_a_summary_is_labelled_by_its_first_line(
+        self,
+    ) -> None:
+        comment = LocalComment(
+            id="c-1",
+            body="\n\n**Opening** line.\n\nMore.\n\n*Symphony · final*",
+            kind="final",
+        )
+        empty = LocalComment(id="c-2", body="\n\n*Symphony · final*", kind="final")
+
+        assert entry_for(comment, ticket_id="SYM-1").label == "Opening line."
+        assert entry_for(empty, ticket_id="SYM-1").label == ""
+
+    def test_the_ticket_text_and_a_human_message_are_labelled_by_their_first_line(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(
+                tracker.store, description="Ticket **text**\n\nThe details."
+            )
+            tracker.store.add_human_comment(ticket.id, 'Fix the "quote" bug\n\nPlease')
+
+            html = _page(port, ticket.id)
+
+        assert 'data-outline="Ticket text"' in html
+        # The label is plain text that Jinja escapes, like every other value.
+        assert 'data-outline="Fix the &#34;quote&#34; bug"' in html

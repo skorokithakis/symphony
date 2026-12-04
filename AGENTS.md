@@ -924,9 +924,15 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   with titles) for one line and stores it on `LocalComment.summary` through
   `LocalTicketStore.set_comment_summary`; a deleted ticket or comment is a
   no-op and `updated_at` is untouched. `webui/views.py` shows it only on a
-  non-failed Needs Input row, and only for the latest agent reply. It is never
-  sent as a notification, shown on the ticket page, or exposed by `/api/v1`,
-  and a GET never generates one.
+  non-failed Needs Input row, and only for the latest agent reply. The ticket
+  page uses it too, as the outline label (`data-outline` on the reply's
+  article, `Entry.label` in `webui/ticket.py`) of the agent reply it belongs
+  to: a reply whose summary has not landed yet is labelled by the first
+  non-empty line of its plain text, and because the summary arrives after the
+  reply, the ticket poll's snapshot carries `reply_anchor` and
+  `reply_summary` (empty without a stored summary) for the newest agent reply
+  alone, so the page can replace that one fallback. It is still never sent as
+  a notification and never exposed by `/api/v1`, and a GET never generates one.
 - **Reading an agent reply aloud needs both keys and takes a comment id.** With
   both `webui.anthropic_api_key` and `webui.soniox_api_key` set,
   `POST /api/tickets/<ticket>/comments/<comment>/speech` starts generation and
@@ -1394,6 +1400,80 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   in the same process (tests build several). Staleness of up to one poll
   interval and a reset to zero after a restart are accepted; counters are
   in-memory by design.
+- **The conversation outline is built in the browser from the thread DOM.**
+  From 1504 px up the ticket page's header column carries `nav.outline`
+  between the project name and Details, filled by `static/outline.js` (loaded
+  on the ticket page only, before `ticket.js`). It lists one item per stop
+  (the same `.entry--user` / `.entry--agent` selector the Alt+Up/Down arrows
+  use), reading who, the formatted `<time>`, the New badge and the entry's
+  `data-outline` label straight from each entry, and never from a poll
+  fragment: the poll appends entries without re-rendering, so a
+  server-rendered outline would be a second source of truth. Only the current
+  item lists the section titles of its reply as sub-items, and only the active
+  reply (the newest agent reply while `questions.js` keeps its cards live)
+  shows an answered / not answered state per section, taken from
+  `SymQuestions.isAnswered`, the same `answerOf` rule the question list's marks
+  use. The reading position is ticket.js's: `Sym.stops` exposes the stop list,
+  the current stop and the clamped, instant jump, so the item marked
+  `aria-current` is the one the arrows would act on and an outline click lands
+  a stop on the same edge, with one deliberate exception that lives in
+  outline.js (`readingIndex`) and not in ticket.js: at the end of the thread
+  the last stop is current, because the page opens there and the newest reply
+  is often too short to reach the reading edge. The arrows keep the edge rule,
+  since a jump must not select a stop it cannot reach, and the section mark
+  keeps it too. The sub-items are always refreshed against the stop their item
+  was built from (`currentStop` beside `currentItem`), never against
+  whichever stop is current when a poll's update lands, because a scroll and
+  a poll can arrive in either order. A click on a section sub-item opens the
+  section first. The current item is kept in view by scrolling the outline's
+  own box (`overflow-y: auto`, heading included, inside a sticky header capped
+  at the window and tightened by the script to the composer's top; the cap is
+  removed again when the window leaves the column layout); when the column
+  cannot fit even with the outline at its minimum height, Details open on a
+  short window, the header column itself scrolls. It is revealed again
+  whenever the box may have shrunk under it without the reading position
+  moving: when the cap changes (the composer grew, the window changed) and
+  when Details toggles. `scrollIntoView` is never used because it would
+  scroll `<main>` too. outline.js measures nothing while the column is not
+  displayed and never takes focus. `ticket.js` calls the outline's
+  `update()` after the opening scroll, after every poll (which is also what
+  replaces the newest reply's fallback label with the poll's `reply_summary`),
+  when an answer changes and on a resize, and queues one placement per
+  animation frame while `<main>` scrolls. It must keep working without an
+  outline: during a checkout update the daemon serves the old template (no
+  outline.js tag, no `nav.outline`) with the new `ticket.js` from disk, so
+  ticket.js resolves `Sym.outline` once into a local that falls back to
+  do-nothing functions. An unguarded call would throw before the first poll
+  is scheduled and the page would never poll again. The New badge in the
+  outline is hidden with the `hidden` attribute, which needs its entry in
+  the `[hidden]` override list because `.new` sets `display`.
+  In the column layout Details (`details.tmeta`) starts closed with its
+  summary visible; the template still renders it open and the script closes
+  it at load when the column is active, reading the stylesheet rather than
+  the window width, and a resize across the breakpoint is deliberately not
+  tracked. Below 1504 px the outline is `display: none` and Details is exactly
+  as before. The large composer hides the outline again, because its thread
+  cannot scroll.
+- **The compact header bar (`#thead-compact`) covers every layout below
+  1504 px, over the scroll container's thread column only.** It is a fixed
+  copy of the header's top row (back link, title, state tag) revealed by a
+  gesture's worth of upward scrolling and hidden by any downward scroll, and
+  `ticket.js` reads the position from whichever element scrolls: the window
+  below 800 px, `<main>` from there up. A position is only compared with the
+  previous one read from the same container, and a viewport resize is not a
+  gesture; the resize handler also applies the one rule the scroll handler
+  ends with, that no bar is shown while the real header is on screen. From
+  1504 px the header stays in view in its own column and the stylesheet hides
+  the bar (`display: none`). Between 800 px and 1503 px the bar starts at the
+  rail's edge (`--rail-width`) and pads itself to the thread's column, reserving
+  the same stable scrollbar gutter as `<main>` so the two right edges match;
+  question cards get `scroll-margin-top: var(--tap)` there, because a link to
+  a card above the reader scrolls up and reveals the bar over the card. The
+  arrows and Alt+Up/Down already measured against it (`viewTop`,
+  `landingTop`, `coversThread`) and reserve its height on an upward jump.
+  `misc/screenshots.py` ends every ticket framing with a two-pixel
+  up-then-down scroll of the page's scroll container, so the captures never
+  show the bar.
 - **The web UI backend asks the agent to format questions, on every message.**
   `LocalTracker.question_format_note` returns `QUESTION_FORMAT_NOTE`, a fixed
   sentence telling the agent to put each question for the human in a

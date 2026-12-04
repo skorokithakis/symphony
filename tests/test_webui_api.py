@@ -1120,3 +1120,33 @@ class TestApiSecurity:
         assert status == 403
         assert stored is not None
         assert stored.reply_draft == ""
+
+
+class TestNewestReplySummary:
+    """The poll hands over the newest agent reply's summary for its label."""
+
+    def test_the_snapshot_carries_the_newest_reply_summary(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            without_reply = _get_json(port, f"/api/tickets/{ticket.id}")
+            reply = tracker.post_comment(ticket.id, "a reply", "final")
+            before = _get_json(port, f"/api/tickets/{ticket.id}")
+            tracker.store.set_comment_summary(ticket.id, reply.id, "I replied.")
+            after = _get_json(port, f"/api/tickets/{ticket.id}")
+            # A newer reply without a summary is still the newest one: the
+            # page must label it, not the older reply that happens to have a
+            # summary, and must not carry that summary over to it.
+            second = tracker.post_comment(ticket.id, "a second reply", "final")
+            newest = _get_json(port, f"/api/tickets/{ticket.id}")
+
+        assert without_reply["reply_anchor"] == ""
+        assert without_reply["reply_summary"] == ""
+        # The anchor names the entry even before it has a summary, so the page
+        # can replace the first-line fallback once the summary lands.
+        assert before["reply_anchor"] == f"reply-{reply.id}"
+        assert before["reply_summary"] == ""
+        assert after["reply_summary"] == "I replied."
+        assert newest["reply_anchor"] == f"reply-{second.id}"
+        assert newest["reply_summary"] == ""

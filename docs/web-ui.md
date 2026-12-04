@@ -174,6 +174,30 @@ when it starts.
 The steps are kept in memory for the length of the turn only, so a finished
 turn shows its reply and no steps.
 
+## Reading a ticket
+
+`Alt+↑` and `Alt+↓`, and the two arrow buttons above the composer, go to the
+start of the previous or next message. The buttons show only when the
+conversation is taller than the window.
+
+In a window 1504 px wide or more, a column between the rail and the
+conversation holds the ticket's state, title and project, and under them an
+outline of the conversation. The outline has one item for the ticket text, one
+for each of your messages and one for each agent reply, with its time and one
+line of text. For an agent reply that line is its one-line summary when
+summaries are on (see [Titles and summaries](#titles-and-summaries)), and the
+first line of the reply otherwise. The item you are reading is marked, and it
+lists the sections of its reply. For the newest reply, a section that holds a
+question says whether you have answered it. Click an item or a section to go
+there; a closed section opens. While the agent works, the last item repeats the
+working line. **Details**, under the outline, opens the ticket's id, branch,
+model, context size, workspace path and session id.
+
+In a narrower window and on a phone there is no column and no outline. The
+state, title, project and Details sit above the conversation and scroll away
+with it. Scroll up a little and a bar with the back link, the title and the
+state slides in at the top; scroll down and it goes away.
+
 ## Search
 
 The **Search** page (`/search`) finds tickets by what is in them. On a wide
@@ -486,8 +510,9 @@ The same key also turns on one-line summaries of agent replies. When the
 daemon posts a reply, a background request asks for a single line saying what
 the agent did and what it needs from you next, and that line appears under the
 title on the ticket's row in the Needs Input list. It is absent while the
-request runs, if it fails, and on any other list or page: the ticket page
-already shows the full reply. As with titles, nothing is retried, no error is
+request runs, if it fails, and on any other list. The ticket page uses the same
+line as the reply's label in the conversation outline (see
+[Reading a ticket](#reading-a-ticket)). As with titles, nothing is retried, no error is
 shown, and neither the prompt nor the model is configurable.
 
 `webui.anthropic_base_url` points both requests at an Anthropic-compatible

@@ -39,6 +39,19 @@
   var compactBar = document.getElementById("thead-compact");
   var realHead = main.querySelector(".thead");
   var questionCards = window.SymQuestions;
+  /* The conversation outline is optional for this file.  outline.js normally
+   * publishes Sym.outline before this runs, but during a checkout update the
+   * daemon can serve a page from the old template (no outline.js tag, no
+   * nav.outline) with this new ticket.js from disk.  An unguarded call would
+   * throw here, before the first poll is scheduled, and the page would never
+   * poll or send again.  Without the real functions every call below is a
+   * no-op, which is exactly the page without an outline. */
+  var outline = window.Sym && window.Sym.outline
+    ? window.Sym.outline
+    : {
+        update: function () {},
+        queueUpdate: function () {},
+      };
 
   var pollUrl = main.getAttribute("data-api-poll");
   var seenUrl = main.getAttribute("data-api-seen");
@@ -194,8 +207,8 @@
   }
 
   /* Whether a sticky or fixed bar is painted over the thread's column.  The
-     phone's compact header is; the ticket header at 1504px is not, because the
-     layout puts it beside the thread rather than above it. */
+     compact header bar is, below 1504px; the ticket header at 1504px is not,
+     because the layout puts it beside the thread rather than above it. */
   function coversThread(bar, bounds) {
     if (!bar) {
       return false;
@@ -225,7 +238,7 @@
   }
 
   /* Where that edge will be once the jump has happened.  A downward scroll
-     hides the phone's compact header, so the target measures against the clear
+     hides the compact header bar, so the target measures against the clear
      edge; an upward one reveals it, so its height is reserved even while it is
      off screen (it is hidden by a transform, which leaves its box a height).
      Measuring the edge as it is now would put a downward target under the
@@ -404,15 +417,37 @@
     return true;
   };
 
+  /* The conversation outline (outline.js) reads the thread by these three
+   * functions instead of keeping a second copy of the rules: it lists what
+   * all() returns, marks what currentIndex() names, and its clicks go through
+   * jumpTo(), the same clamped and instant scroll the arrows use, so an item
+   * and an arrow land a stop on the same edge.  jumpTo() takes any element:
+   * a stop, a reply section or the working line. */
+  Sym.stops = {
+    all: navStops,
+    currentIndex: function () {
+      return currentStop(navStops());
+    },
+    jumpTo: function (element) {
+      var move = destination(element, scrollerTop());
+      if (move.byWindow) {
+        window.scrollTo(0, move.top);
+      } else {
+        move.scroller.scrollTo(0, move.top);
+      }
+    },
+  };
+
   /* ---------- compact header bar ---------- */
 
-  /* Below 800px the window scrolls, which is also when this bar has anything
-   * to do: at 1504px the layout pins the header already, and between 800px and
-   * 1504px it stays in view.  Scrolling up by a gesture's worth reveals the
-   * bar; scrolling down hides it.  The reveal threshold accumulates, because
-   * a slow scroll reports a couple of pixels at a time.  Programmatic scrolls
-   * (the opening position, Jump to latest, appended entries) only move down,
-   * so they hide the bar instead of revealing it.
+  /* The bar has something to do wherever the real header scrolls away with
+   * the thread: below 800px, where the window scrolls, and from 800px to
+   * 1504px, where <main> does.  From 1504px the layout pins the header in its
+   * own column and the stylesheet hides the bar.  Scrolling up by a gesture's
+   * worth reveals the bar; scrolling down hides it.  The reveal threshold
+   * accumulates, because a slow scroll reports a couple of pixels at a time.
+   * Programmatic scrolls (the opening position, Jump to latest, appended
+   * entries) only move down, so they hide the bar instead of revealing it.
    *
    * A viewport resize is not a gesture either.  Closing the Android keyboard
    * grows the viewport (the page opts into interactive-widget=resizes-content),
@@ -420,9 +455,16 @@
    * looks exactly like a scroll up.  Its scroll event can arrive before the
    * resize event, so each scroll event compares the viewport against the size
    * recorded at the previous scroll event instead of trusting one reset on
-   * resize. */
+   * resize.
+   *
+   * The scroll container changes with the same width, and a position read from
+   * one container means nothing in the other: a window scrolled 4000px and then
+   * widened to 1280px has <main> at some unrelated offset, and the difference
+   * would read as a scroll.  So the last position is only compared with the
+   * same container's. */
   var COMPACT_REVEAL_PX = 10;
   var compactLastTop = 0;
+  var compactScroller = null;
   var compactUp = 0;
   var compactViewportWidth = window.innerWidth;
   var compactViewportHeight = window.innerHeight;
@@ -441,15 +483,18 @@
   }
 
   function onScroll() {
-    var top = window.scrollY || 0;
+    var scroller = scrollElement();
+    var top = scroller.scrollTop || 0;
     if (
       window.innerWidth !== compactViewportWidth ||
-      window.innerHeight !== compactViewportHeight
+      window.innerHeight !== compactViewportHeight ||
+      scroller !== compactScroller
     ) {
       // The page moved because the viewport did: adopt the new position and
       // leave the bar as it was.
       compactViewportWidth = window.innerWidth;
       compactViewportHeight = window.innerHeight;
+      compactScroller = scroller;
       compactLastTop = top;
       compactUp = 0;
     } else {
@@ -465,12 +510,16 @@
         }
       }
     }
-    // No bar while the real header is still on screen: it would cover it and
-    // say the same thing twice.
+    hideBarOverRealHead();
+    queueNav();
+  }
+
+  /* No bar while the real header is still on screen: it would cover it and say
+   * the same thing twice. */
+  function hideBarOverRealHead() {
     if (realHead && realHead.getBoundingClientRect().bottom > 0) {
       showCompactBar(false);
     }
-    queueNav();
   }
 
   /* ---------- seen marker ---------- */
@@ -1274,6 +1323,20 @@
     } else if (!lastCommentId && data.last_comment_id) {
       lastCommentId = data.last_comment_id;
     }
+    /* The summary of the newest agent reply is generated after the reply is
+     * posted, so the entry was rendered with the first line of its text as
+     * its label.  The poll carries the summary once it exists, and it replaces
+     * that fallback here.  An empty summary is never written: it would blank a
+     * label that the next poll may still be waiting to fill in. */
+    if (data.reply_summary) {
+      var newestReply = document.getElementById(data.reply_anchor);
+      if (
+        newestReply &&
+        newestReply.getAttribute("data-outline") !== data.reply_summary
+      ) {
+        newestReply.setAttribute("data-outline", data.reply_summary);
+      }
+    }
     /* The poll can append an agent reply or a human entry, and it replaces the
      * action and menu bars.  Re-evaluate the active cards, the one Retry and
      * the busy/dictation gates after any of it, without a reload: an appended
@@ -1285,6 +1348,9 @@
     // change both how much there is to jump through and where the composer
     // sits.
     updateNav();
+    /* Appended entries, a working line that came or went and a label that was
+     * replaced are all changes to what the outline lists. */
+    outline.update();
     markSeen(lastCommentId);
   }
 
@@ -1450,8 +1516,13 @@
   captureServerSendState();
   applyBusyState();
   /* A card change is a draft change: the same debounce, queue and "Saved"
-   * indicator cover the answers, which ride with the text in one request. */
-  questionCards.onChange = scheduleDraft;
+   * indicator cover the answers, which ride with the text in one request.
+   * The outline shows whether each section of the active reply is answered,
+   * so it is told of the change as well. */
+  questionCards.onChange = function () {
+    scheduleDraft();
+    outline.update();
+  };
   questionCards.refresh();
   // The server already marked the initial newest error alert; this also
   // normalizes a page whose flag is false.
@@ -1547,21 +1618,33 @@
     retryDraft();
     poll();
   });
-  /* Only a real user scroll reaches this listener: window scroll happens only
-   * in the phone layout, where <main> is not the scroll container. */
+  /* Each layout has one scroll container and the other never fires: the
+   * window below 800px, <main> from there up.  Both reach the same handler,
+   * which reads whichever is the container, and the arrows follow the reading
+   * position through its queueNav. */
   window.addEventListener("scroll", onScroll, { passive: true });
-  /* The desktop layout scrolls <main>, which the window never sees.  The nav's
-   * arrows follow the reading position, so it needs both. */
-  main.addEventListener("scroll", queueNav, { passive: true });
+  main.addEventListener("scroll", onScroll, { passive: true });
   /* The baseline is also reset here so a resize that moves nothing still does
    * not leave a stale position behind.  The viewport size is deliberately not
    * recorded: the scroll event a clamped page fires may come next, and its
-   * size comparison is what turns that jump into a non-gesture. */
+   * size comparison is what turns that jump into a non-gesture.  A resize is
+   * not followed by one when the new container was already at rest, though, so
+   * the header rule is applied here as well: a window widened from the phone
+   * to the desktop layout starts with <main> at the top, header and all, and
+   * a bar revealed before the resize would otherwise sit over it. */
   window.addEventListener("resize", function () {
-    compactLastTop = window.scrollY || 0;
+    compactScroller = scrollElement();
+    compactLastTop = compactScroller.scrollTop || 0;
     compactUp = 0;
+    hideBarOverRealHead();
     updateNav();
+    /* The same scroll position names a different stop once the thread has
+     * reflowed, and a column that has just appeared has not been placed. */
+    outline.update();
   });
+  /* Scroll events reach the outline at the frame rate too; it queues one
+     * placement per animation frame, as the arrows do. */
+  main.addEventListener("scroll", outline.queueUpdate, { passive: true });
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) {
       markSeen(lastCommentId);
@@ -1611,8 +1694,12 @@
   initialScroll();
   // The opening scroll is downward or instant, never a gesture: start from
   // where the page settled so it cannot pass for one.
-  compactLastTop = window.scrollY || 0;
+  compactScroller = scrollElement();
+  compactLastTop = compactScroller.scrollTop || 0;
   updateNav();
+  /* The outline marks the stop the reader is in, so it is first placed after
+   * the opening scroll rather than at the top of the thread. */
+  outline.update();
   /* The composer's height and the thread's length both move the arrows: a
      growing textarea lifts them, a poll that appends a reply can make the
      thread scrollable.  A ResizeObserver catches the changes no event reports,
