@@ -194,7 +194,7 @@
   }
 
   /* Whether a sticky or fixed bar is painted over the thread's column.  The
-     phone's compact header is; the ticket header at 1240px is not, because the
+     phone's compact header is; the ticket header at 1504px is not, because the
      layout puts it beside the thread rather than above it. */
   function coversThread(bar, bounds) {
     if (!bar) {
@@ -407,8 +407,8 @@
   /* ---------- compact header bar ---------- */
 
   /* Below 800px the window scrolls, which is also when this bar has anything
-   * to do: at 1240px the layout pins the header already, and between 800px and
-   * 1240px it stays in view.  Scrolling up by a gesture's worth reveals the
+   * to do: at 1504px the layout pins the header already, and between 800px and
+   * 1504px it stays in view.  Scrolling up by a gesture's worth reveals the
    * bar; scrolling down hides it.  The reveal threshold accumulates, because
    * a slow scroll reports a couple of pixels at a time.  Programmatic scrolls
    * (the opening position, Jump to latest, appended entries) only move down,
@@ -1514,7 +1514,7 @@
   if (sizeButton) {
     sizeButton.addEventListener("click", function () {
       var large = main.getAttribute("data-composer") !== "large";
-      // Large mode can make <main> stop scrolling (at 1240 px up it sets
+      // Large mode can make <main> stop scrolling (at 1504 px up it sets
       // overflow: hidden), so pick the container before switching.
       var scroller = scrollElement();
       if (large) {
