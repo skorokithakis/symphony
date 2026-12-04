@@ -3,4 +3,4 @@
 # Release Please finds a Python module from the distribution name, and the
 # module kept its old name when the distribution became symphony-agent, so
 # this line is listed as an extra file in release-please-config.json.
-__version__ = "0.12.2"  # x-release-please-version
+__version__ = "0.12.3"  # x-release-please-version

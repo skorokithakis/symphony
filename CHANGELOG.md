@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.12.3](https://github.com/skorokithakis/symphony/compare/v0.12.2...v0.12.3) (2026-12-04)
+
+
+### Features
+
+* Add a copy button to settings secrets and make reveal an eye icon ([d337fbc](https://github.com/skorokithakis/symphony/commit/d337fbcae51a44a030bd5d3ef1b99ea8750f8a3e))
+* Add a copy button to web UI code blocks ([9af9fc7](https://github.com/skorokithakis/symphony/commit/9af9fc7cddedaa7e8580465dfa0c54a8df636add))
+* Add the g v shortcut for voice mode ([e5ce43e](https://github.com/skorokithakis/symphony/commit/e5ce43e527284acc8be33623f36575c4efc81648))
+* Add voice mode for answering replies by voice ([95a9ee9](https://github.com/skorokithakis/symphony/commit/95a9ee9523df8392ffec967c72f1931a6e57e9a3))
+* Enlarge the logo and wordmark in the desktop rail ([5c289f7](https://github.com/skorokithakis/symphony/commit/5c289f709bb26eadc17c1436a3d604203b882fe1))
+* Keep the phone screen on while a reply is read aloud ([3027e6c](https://github.com/skorokithakis/symphony/commit/3027e6c66530f93c0d6c4d84f51d2c0da4cebda9))
+* Keep the phone screen on while dictating ([8287dce](https://github.com/skorokithakis/symphony/commit/8287dce1b498b65a775d85166e1220a2bb2c9dc7))
+* Keep the ticket header above the conversation below 1504 px ([7da53af](https://github.com/skorokithakis/symphony/commit/7da53af8d54a9e8261209aa73cd8ce69ebebcf2b))
+* Move a ticket to Done or QA from voice mode ([f8af69b](https://github.com/skorokithakis/symphony/commit/f8af69b0ec9585f578ea196134fcf7b108edbd6d))
+* Move the voice mode button next to New ticket ([826646b](https://github.com/skorokithakis/symphony/commit/826646bef09575edbd8f23accd0b8b46cdd1f8bc))
+* Open the ticket page from the voice mode title ([b99aecc](https://github.com/skorokithakis/symphony/commit/b99aecc113ee7339e90de12006efa4c11fb5dd43))
+* Reload open web UI pages after the daemon restarts ([7dd6635](https://github.com/skorokithakis/symphony/commit/7dd6635ab099becb0abd4961064c87517f2a1266))
+* Replace the rail's Search link with a search field ([af3cfed](https://github.com/skorokithakis/symphony/commit/af3cfedeb2735cb86b3624043b549352ed0e71fb))
+* Select the rail search text when g f focuses it ([5b00ec6](https://github.com/skorokithakis/symphony/commit/5b00ec60a857642957e53129df9c93e53e9abbe1))
+* Show a conversation outline beside the ticket thread ([5d4f241](https://github.com/skorokithakis/symphony/commit/5d4f2414751e2f4547c937ff1f27448240d4a1eb))
+* Show audio players for audio files in the web UI ([58aca2a](https://github.com/skorokithakis/symphony/commit/58aca2a62566ede84f6e8767c4841a40e17f81b1))
+* Speak the project before the ticket title in voice mode ([614bf7f](https://github.com/skorokithakis/symphony/commit/614bf7f7c278a180efa54bfa55631fc8a9cc9f71))
+* Stop dictation when the text box is tapped or typed in ([407c496](https://github.com/skorokithakis/symphony/commit/407c496baf272f0f55ef8117b5a8c62e5059c77c))
+* Stop preselecting recommended answers in question cards ([f102999](https://github.com/skorokithakis/symphony/commit/f102999e8b97a0e383a0a8ec889a093b49a615ef))
+* Stop reply dictation automatically after a pause in speech ([3f753ab](https://github.com/skorokithakis/symphony/commit/3f753abf5c79907ddc5a41c2e361bd82a74ab926))
+* Tell agents that audio attachments play inline ([88ae109](https://github.com/skorokithakis/symphony/commit/88ae1094a543fc28b2fb1b725ccd379e48f95758))
+* Widen the desktop rail and enlarge its wordmark and controls ([9b00184](https://github.com/skorokithakis/symphony/commit/9b001849280df19044bbe04d5603e5ed025078af))
+
+
+### Bug Fixes
+
+* Keep the Reopen button on the right on phones ([fe51373](https://github.com/skorokithakis/symphony/commit/fe513730960aaf749bf23d852376241ef4445542))
+* Make the read-aloud summary speak in the first person ([940c29e](https://github.com/skorokithakis/symphony/commit/940c29e5f663c88e9cc9bc0c33ec3e5325a70c45))
+* Measure the dictation pause from changes in the recognised text ([975a9d5](https://github.com/skorokithakis/symphony/commit/975a9d590ccdf6bfa62dbb175c1a744b321dce48))
+* Pass USER and LOGNAME to sandboxed processes ([112d41f](https://github.com/skorokithakis/symphony/commit/112d41fb0ac266d317f140442b745df89c196524)), closes [#26](https://github.com/skorokithakis/symphony/issues/26)
+* Read failed tickets' unread replies in voice mode ([1cff627](https://github.com/skorokithakis/symphony/commit/1cff6279b5c2640d71e79acb35f1f5f40cf4fea2))
+* Say why voice mode is waiting when nothing is unread ([c7e4944](https://github.com/skorokithakis/symphony/commit/c7e4944e7cfb9e62579e9ebd8ef9a1ed499ca7cb))
+* Stop short ticket pages scrolling in the installed web app ([9afd460](https://github.com/skorokithakis/symphony/commit/9afd460135d31918ca57d677e906cbb3cb7a0740))
+* Write the read-aloud prompt in the second person ([b6eb4c8](https://github.com/skorokithakis/symphony/commit/b6eb4c86b1f296a35521b01ad0d32d79d68c2f4c))
+* Write the reply summary in the first person ([710e500](https://github.com/skorokithakis/symphony/commit/710e5006125886e2929be3c11815091b3cf465cc))
+
+
+### Documentation
+
+* Make commit and push the default when work is done ([d68c5d9](https://github.com/skorokithakis/symphony/commit/d68c5d9f000742fa1282aa2aeb9cc36ba384d9ad))
+* Record the ticket header column breakpoint decision ([f7c5a8c](https://github.com/skorokithakis/symphony/commit/f7c5a8cdd8bead67ca5a4903476ab49e1f587c83))
+
 ## [0.12.2](https://github.com/skorokithakis/symphony/compare/v0.12.1...v0.12.2) (2026-12-02)
 
 
