@@ -15,8 +15,12 @@
       if (!input) return;
       const hidden = input.type === "password";
       input.type = hidden ? "text" : "password";
-      reveal.textContent = hidden ? "Hide" : "Show";
       reveal.setAttribute("aria-pressed", hidden ? "true" : "false");
+      reveal.title = hidden ? "Hide" : "Show";
+      reveal.setAttribute(
+        "aria-label",
+        reveal.getAttribute("aria-label").replace(/^(Show|Hide)/, hidden ? "Hide" : "Show"),
+      );
       return;
     }
 

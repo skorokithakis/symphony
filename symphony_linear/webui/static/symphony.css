@@ -1267,8 +1267,8 @@ html.has-clipboard .code { padding-right: 44px; min-height: var(--tap); }
 /* Every copy button needs the asynchronous Clipboard API, which exists only
    in a secure context.  Hidden by default and revealed by the class app.js
    puts on <html>, so none of them appears on plain http. */
-[data-copy], [data-copy-code] { display: none; }
-html.has-clipboard [data-copy], html.has-clipboard [data-copy-code] { display: inline-flex; }
+[data-copy], [data-copy-code], [data-copy-input] { display: none; }
+html.has-clipboard [data-copy], html.has-clipboard [data-copy-code], html.has-clipboard [data-copy-input] { display: inline-flex; }
 .scroll-x { overflow-x: auto; }
 .md table { border-collapse: collapse; min-width: 100%; font-size: var(--t-sm); }
 /* Cells wrap at every width. The minimum width keeps a many-column table from
@@ -2002,6 +2002,11 @@ dialog.confirm:not([open]) { display: none; }
 .ic-shrink { display: none; }
 .icon-btn[aria-pressed="true"] .ic-expand { display: none; }
 .icon-btn[aria-pressed="true"] .ic-shrink { display: block; }
+
+/* A settings secret's reveal button shows the crossed eye while revealed. */
+.ic-eye-off { display: none; }
+.icon-btn[aria-pressed="true"] .ic-eye { display: none; }
+.icon-btn[aria-pressed="true"] .ic-eye-off { display: block; }
 
 /* A failed request, shown above the composer rather than as a browser error
    page.  It is outside the form, so showing it cannot disturb the text. */

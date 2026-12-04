@@ -82,7 +82,8 @@
       <label for="{{ field_id }}">{{ row.label }}{% if field.optional %} <span class="field-note">optional</span>{% endif %}</label>
       <div class="input-group">
         <input class="input" id="{{ field_id }}" name="{{ field.key }}" type="password" value="{{ field.value }}" autocomplete="new-password">
-        <button class="btn btn--quiet" type="button" data-reveal="{{ field_id }}" aria-pressed="false">Show</button>
+        <button class="icon-btn" type="button" data-reveal="{{ field_id }}" aria-pressed="false" aria-label="Show {{ row.label }}" title="Show"><svg class="ic ic-eye" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10z"></path><circle cx="10" cy="10" r="2.5"></circle></svg><svg class="ic ic-eye-off" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10z"></path><circle cx="10" cy="10" r="2.5"></circle><path d="M3 3l14 14"></path></svg></button>
+        <button class="icon-btn" type="button" data-copy-input="{{ field_id }}" aria-label="Copy {{ row.label }}" title="Copy"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg></button>
       </div>
       {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
     </div>

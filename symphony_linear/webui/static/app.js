@@ -490,11 +490,20 @@
 
   var copyRestore = new WeakMap();
   document.addEventListener("click", function (event) {
-    var button = event.target.closest("[data-copy], [data-copy-code]");
+    var button = event.target.closest(
+      "[data-copy], [data-copy-code], [data-copy-input]",
+    );
     if (!button || !navigator.clipboard) {
       return;
     }
     var text = button.getAttribute("data-copy");
+    // An input's button reads the value at click time, because the field may
+    // have been edited since the page rendered.  It also works on a masked
+    // password field, where the browser itself refuses to copy.
+    if (button.hasAttribute("data-copy-input")) {
+      var input = document.getElementById(button.getAttribute("data-copy-input"));
+      text = input ? input.value : null;
+    }
     if (button.hasAttribute("data-copy-code")) {
       var block = button.closest(".code");
       var pre = block && block.querySelector("pre");
