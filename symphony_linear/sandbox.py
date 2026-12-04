@@ -36,6 +36,15 @@ SECRETS_ENV_VAR = "SYMPHONY_SECRETS_FILE"
 # accident.
 _SANDBOX_ENABLED = True
 
+# Variables copied from the daemon's environment into every launch, which is
+# otherwise built from the caller's *env* alone.  On macOS Claude Code finds
+# its Keychain login by ``$USER`` and reports "Not logged in" without it
+# (GitHub issue #26).  They hold only the login name, which any process can
+# read from the password database, so they do not weaken the rule that keeps
+# tokens out of the agent's environment.  An allowlist of extra variables in
+# config was rejected because it would put live tokens in that environment.
+_INHERITED_ENV_VARS = ("USER", "LOGNAME")
+
 
 def disable_sandbox() -> None:
     """Turn the sandbox off for the rest of this process.
@@ -103,6 +112,20 @@ def is_strict_ancestor(ancestor: str, path: str) -> bool:
     return path != ancestor and path.startswith(prefix)
 
 
+def _launch_env(env: dict[str, str]) -> dict[str, str]:
+    """Return *env* plus the resolved PATH and the inherited login variables.
+
+    A value the caller supplied always wins.
+    """
+    env_to_set = dict(env)
+    if "PATH" not in env_to_set:
+        env_to_set["PATH"] = resolve_sandbox_path(env_to_set)
+    for key in _INHERITED_ENV_VARS:
+        if key not in env_to_set and key in os.environ:
+            env_to_set[key] = os.environ[key]
+    return env_to_set
+
+
 def _run_unsandboxed(
     cmd: list[str],
     workspace_path: str,
@@ -114,9 +137,9 @@ def _run_unsandboxed(
 ) -> subprocess.Popen[bytes]:
     """Start *cmd* directly, with the environment the sandbox would have set.
 
-    The environment stays clean (nothing is inherited from ``os.environ``)
-    so a trial run behaves like a sandboxed one.  It holds the caller's *env*,
-    the PATH the sandbox would resolve, and TMPDIR, which always points at the
+    The environment stays clean (only ``USER`` and ``LOGNAME`` are inherited
+    from ``os.environ``) so a trial run behaves like a sandboxed one.  It holds
+    the caller's *env*, the PATH the sandbox would resolve, and TMPDIR, which always points at the
     per-ticket tmp dir so a ``/tmp``-relative habit still lands somewhere the
     daemon cleans up.
 
@@ -124,9 +147,7 @@ def _run_unsandboxed(
     leader, which is what lets :meth:`_ProcessGroupPopen.kill` signal its
     descendants.
     """
-    env_to_set = dict(env)
-    if "PATH" not in env_to_set:
-        env_to_set["PATH"] = resolve_sandbox_path(env_to_set)
+    env_to_set = _launch_env(env)
     env_to_set["TMPDIR"] = _expand(tmp_path)
 
     return _ProcessGroupPopen(
@@ -189,7 +210,8 @@ def run_in_sandbox(
             because only an ancestor mask binds the ticket directory back; a
             path below it stays an ordinary hide.
         env: Environment variables to set for the sandboxed process.  The
-            host environment is **not** inherited (``--clearenv`` is used).
+            host environment is **not** inherited (``--clearenv`` is used),
+            except ``USER`` and ``LOGNAME`` when *env* does not set them.
             If *env* does not contain ``"PATH"``, the PATH is resolved in
             this order: (1) the ``SYMPHONY_SANDBOX_PATH`` environment
             variable if set; (2) the daemon's own ``os.environ["PATH"]``
@@ -452,11 +474,7 @@ def run_in_sandbox(
     # Start with a clean slate so nothing leaks from the daemon.
     bwrap_args.append("--clearenv")
 
-    # Resolve PATH if the caller did not supply one explicitly.
-    env_to_set = dict(env)
-    if "PATH" not in env_to_set:
-        env_to_set["PATH"] = resolve_sandbox_path(env_to_set)
-    for key, value in env_to_set.items():
+    for key, value in _launch_env(env).items():
         bwrap_args.extend(["--setenv", key, value])
 
     # -- Command ------------------------------------------------------------

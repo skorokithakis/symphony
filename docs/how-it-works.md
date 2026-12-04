@@ -38,7 +38,8 @@ read-only. Credential
 directories such as `~/.ssh`, `~/.gnupg`, `~/.aws`, the Docker socket and a
 handful of others are concealed by overlaying empty tmpfs or `/dev/null`.
 The network namespace is shared so the agent can reach the internet, but
-user, PID, IPC and UTS namespaces are isolated. Environment is wiped down;
+user, PID, IPC and UTS namespaces are isolated. Environment is wiped down,
+except `USER` and `LOGNAME`, which some agents need to find their login;
 its `PATH` comes from a caller-supplied value when present, otherwise from
 `SYMPHONY_SANDBOX_PATH` or the daemon's `PATH`.
 
@@ -118,7 +119,9 @@ Without the sandbox, nothing in the section above applies. The coding agent,
 - `/tmp` is the host's shared `/tmp`. `TMPDIR` points at the ticket's own
   `tmp/` directory, so tools that honour it still keep their scratch files
   per-ticket.
-- The environment is still wiped down, as it is in the sandbox.
+- The environment is still wiped down, as it is in the sandbox. `USER` and
+  `LOGNAME` are kept, because Claude Code on macOS needs `USER` to find its
+  Keychain login.
 - When Symphony stops a turn or a serve, it kills the command and the
   programs that command started. A program that the agent leaves in the
   background keeps running after a turn that ends by itself. So does a

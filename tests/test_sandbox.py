@@ -211,6 +211,9 @@ class TestRunInSandbox:
 
         # Set a unique env var on the host
         monkeypatch.setenv("HOST_ONLY_VAR", "should-not-leak")
+        # USER is the one deliberate exception: Claude Code on macOS needs it
+        # to find its Keychain login (GitHub issue #26).
+        monkeypatch.setenv("USER", "fake-login")
 
         workspace = tmp_path / "workspace"
         workspace.mkdir()
@@ -219,7 +222,8 @@ class TestRunInSandbox:
             cmd=[
                 "bash",
                 "-c",
-                'echo "MYVAR=$MYVAR"; echo "HOST_ONLY_VAR=${HOST_ONLY_VAR:-<unset>}"',
+                'echo "MYVAR=$MYVAR"; echo "USER=$USER";'
+                ' echo "HOST_ONLY_VAR=${HOST_ONLY_VAR:-<unset>}"',
             ],
             workspace_path=str(workspace),
             tmp_path=str(_make_ticket_tmp(tmp_path)),
@@ -237,6 +241,7 @@ class TestRunInSandbox:
 
         assert proc.returncode == 0
         assert "MYVAR=hello-world" in output
+        assert "USER=fake-login" in output
         assert "HOST_ONLY_VAR=<unset>" in output, (
             f"Host environment leaked into sandbox: {output}"
         )
