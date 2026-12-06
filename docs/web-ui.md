@@ -361,6 +361,33 @@ as an extra option. Removing an entry from `/projects` never changes tickets
 that already use it. The list is stored in `<workspace>/tickets/repos.json`, so
 the sandbox's workspace masking keeps it out of the agent's reach.
 
+### Project secrets
+
+Each project on `/projects` has a **Secrets** link showing how many secrets it
+holds (`Secrets · 3`, or plain `Secrets` when it holds none). It opens the
+project's secrets page, which edits the project's [secrets
+file](configuration.md#secrets): the file that setup, serve and the agent load
+from `$SYMPHONY_SECRETS_FILE`.
+
+The page lists the names the file defines and nothing more. Values are
+write-only: the page never shows a stored value, and it does not fill one back
+in after a refused save. To change a value, save the same name again. The name
+may use letters, digits and underscores and may not start with a digit; a value
+is one line. A name the page refuses is kept in the form and marked.
+
+The page edits the file line by line. A line such as `NAME=value` or
+`export NAME=value` defines `NAME`; a save replaces the first such line and
+removes any later ones, or adds a new line at the end, and every other line
+(comments, entries you wrote by hand) is left as it was. Removing the last
+entry that is not a comment or a blank line deletes the file.
+
+A save takes effect on the next sandbox launch, with no restart. As with a
+file edited by hand, the agent can read the values in its sandbox, so use
+development credentials only. A project whose repo URL has no remote host (a
+local path) has no secrets file, and its page says so. The same applies when
+the place the file would be in is taken by something that is not a regular
+file.
+
 ## Settings
 
 The Settings link (shortcut `g s`) is in the rail on a wide screen and behind

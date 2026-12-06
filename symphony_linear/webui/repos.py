@@ -21,7 +21,10 @@ for old bookmarks.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
+
+from symphony_linear.local_tracker import RepoEntry
+from symphony_linear.webui.secrets_page import read_names, secrets_path
 
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.templates import render
@@ -32,6 +35,10 @@ from symphony_linear.webui.views import needs_input_count
 class RepoRow:
     url: str
     name: str
+    #: ``/projects/secrets?url=...``, which the row's Secrets link opens.
+    secrets_url: str
+    #: How many names the project's secrets file defines.
+    secret_count: int
 
 
 @dataclass(frozen=True)
@@ -66,13 +73,25 @@ def _page(
     new_name: str = "",
 ) -> ReposPage:
     return ReposPage(
-        repos=tuple(
-            RepoRow(url=entry.url, name=entry.name)
-            for entry in request.app.store.list_repos()
-        ),
+        repos=tuple(_row(request, entry) for entry in request.app.store.list_repos()),
         error=error,
         new_url=new_url,
         new_name=new_name,
+    )
+
+
+def _row(request: Request, entry: RepoEntry) -> RepoRow:
+    """Build one row, including the count on its Secrets link.
+
+    The count comes from the file the secrets page will edit, through the
+    same path resolution, so the link and the page never disagree.
+    """
+    names = read_names(secrets_path(request, entry.url))
+    return RepoRow(
+        url=entry.url,
+        name=entry.name,
+        secrets_url=f"/projects/secrets?{urlencode({'url': entry.url})}",
+        secret_count=len(names) if names is not None else 0,
     )
 
 

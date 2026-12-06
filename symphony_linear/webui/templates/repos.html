@@ -49,6 +49,7 @@
       <li class="repo-row">
         <span class="repo-name">{{ repo.name }}</span>
         <span class="repo-url mono">{{ repo.url }}</span>
+        <a class="btn btn--quiet repo-secrets" href="{{ repo.secrets_url }}">{% if repo.secret_count %}Secrets · {{ repo.secret_count }}{% else %}Secrets{% endif %}</a>
         <form method="post" action="/projects/remove">
           <input type="hidden" name="url" value="{{ repo.url }}">
           <button class="btn btn--quiet" type="submit">Remove</button>

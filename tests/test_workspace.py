@@ -562,6 +562,58 @@ class TestEnsureSecretsFile:
         assert result is None
         assert not (workspace_root / "TEAM-1" / "secrets.env").exists()
 
+    def test_source_removed_after_the_check_removes_the_stale_copy(
+        self, tmp_path: Path
+    ) -> None:
+        workspace_root = tmp_path / "ws"
+        secrets_dir = tmp_path / "secrets"
+        source = secrets_dir / "github.com" / "org" / "repo.env"
+        source.parent.mkdir(parents=True)
+        source.write_text("TOKEN=abc\n")
+        stale = workspace_root / "TEAM-1" / "secrets.env"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("OLD=1\n")
+
+        # isfile sees the source; the open that follows does not, which is
+        # what a removal between the two looks like.  Without the fix the
+        # copy raises SecretsError instead of falling through to the removal.
+        with mock.patch.object(
+            shutil,
+            "copyfile",
+            side_effect=FileNotFoundError(2, "No such file", str(source)),
+        ) as copy:
+            result = ensure_secrets_file(
+                "https://github.com/org/repo.git",
+                "TEAM-1",
+                str(workspace_root),
+                str(secrets_dir),
+            )
+
+        copy.assert_called_once_with(str(source), str(stale))
+        assert result is None
+        assert not stale.exists()
+        assert source.read_text() == "TOKEN=abc\n"
+
+    def test_a_missing_destination_still_fails(self, tmp_path: Path) -> None:
+        workspace_root = tmp_path / "ws"
+        source = workspace_root / "secrets" / "github.com" / "org" / "repo.env"
+        source.parent.mkdir(parents=True)
+        source.write_text("TOKEN=abc\n")
+        target = workspace_root / "TEAM-1" / "secrets.env"
+
+        with mock.patch.object(
+            shutil,
+            "copyfile",
+            side_effect=FileNotFoundError(2, "No such file", str(target)),
+        ):
+            with pytest.raises(SecretsError):
+                ensure_secrets_file(
+                    "https://github.com/org/repo.git",
+                    "TEAM-1",
+                    str(workspace_root),
+                    None,
+                )
+
     def test_returned_path_is_canonical_under_a_symlinked_root(
         self, tmp_path: Path
     ) -> None:

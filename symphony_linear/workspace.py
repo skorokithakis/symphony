@@ -478,11 +478,21 @@ def ensure_secrets_file(
             os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
             shutil.copyfile(source, target)
             os.chmod(target, 0o600)
+        except FileNotFoundError as exc:
+            # copyfile opens the source before it creates the target, so a
+            # missing source means it was removed between the isfile check
+            # and the open: the same case as no source at all.  A missing
+            # target is a real failure and is not swallowed.
+            if exc.filename != source:
+                raise SecretsError(
+                    f"Failed to install secrets file {source!r} at {target!r}: {exc}"
+                ) from exc
         except OSError as exc:
             raise SecretsError(
                 f"Failed to install secrets file {source!r} at {target!r}: {exc}"
             ) from exc
-        return target
+        else:
+            return target
 
     try:
         os.remove(target)

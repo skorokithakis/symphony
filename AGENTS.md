@@ -79,6 +79,7 @@ symphony_linear/
                     ticket.py (list, editor and ticket pages), files.py (uploaded-file serving),
                     markdown.py (safe Markdown), title.py (optional Anthropic
                     titles), summary.py (optional one-line reply summaries),
+                    secrets_page.py (the per-project secrets page),
                     settings.py / settings_page.py (the config.yaml editor and
                     its page), agent_api.py + agent_api.md (the
                     bearer-authenticated /api/v1 API and its guide),
@@ -92,6 +93,8 @@ symphony_linear/
   pi.py             pi adapter: run_initial / run_resume; shared pi-family parser
   claude.py         Claude Code adapter: run_initial / run_resume; own stream-JSON parser
   workspace.py      prepare() / remove(): clone, branch switch, .symphony/setup; path-containment check
+  secrets_file.py   Line-by-line set, remove and name listing for a per-repo secrets file (the web UI's
+                    secrets page is the caller)
   orchestrator.py   The brain: poll loop, per-ticket pipelines, ThreadPoolExecutor, cancellation
   webhook.py        Optional webhook receiver; wakes poll loop on Linear updates. Absent config means polling only.
   logging.py        stderr logging setup
@@ -424,7 +427,25 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   it is or contains the ticket dir, the launch fails closed with
   `WorkspaceError`. `.` and `..` URL components are rejected outright,
   because a `..` that stays inside `secrets_dir` would still select another
-  repo's file.
+  repo's file. On the web UI backend the same file is also written from the
+  browser: `GET /projects/secrets?url=` and its two POSTs
+  (`webui/secrets_page.py`) resolve the path with the same
+  `resolve_secrets_dir`, `_clone_url` and `repo_secrets_path`, so the page
+  and the sandbox always name one file, and the file edits live outside the
+  web layer in `secrets_file.py`. Values are write-only from the browser: no
+  response, an error re-render included, carries a stored or submitted value,
+  and the page lists names only. Names come from lines matching
+  `^\s*(export\s+)?NAME=`; every other line is kept byte for byte, a set
+  replaces the first defining line and drops later ones, and a remove that
+  leaves only comments and blanks deletes the file. Writes go through one
+  process-wide lock and `os.replace` (mode 0600). Only a project in the
+  store's project list has a page (otherwise 404). A project whose mapping
+  raises, or whose mapped path exists but is not a regular file (a directory,
+  a FIFO or a symlink), is "not available" for that project alone: a plain
+  Secrets link and the page's note, never a failed Projects page. The file is
+  only ever read through one `os.open` with `O_NOFOLLOW|O_NONBLOCK` followed
+  by an `fstat` of that descriptor that must say regular file; do not check a
+  path and open it afterwards, and never open a FIFO without `O_NONBLOCK`.
 - **The OpenCode session id is captured from the first NDJSON event** that
   includes `sessionID`; that value is the main session and any event whose
   top-level `sessionID` differs is subagent chatter. The final assistant

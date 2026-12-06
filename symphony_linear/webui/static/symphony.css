@@ -1780,14 +1780,26 @@ textarea.input--big { flex: 1 0 auto; min-height: 13rem; padding: var(--s3) var(
 .repo-new { display: flex; flex-direction: column; gap: 6px; }
 .repo-list { display: flex; flex-direction: column; }
 .repo-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas: "name remove" "url remove";
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "name secrets remove" "url secrets remove";
   column-gap: var(--s3); align-items: center;
   padding: var(--s3) 0; border-bottom: 1px solid var(--rule);
 }
 .repo-name { grid-area: name; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .repo-url { grid-area: url; font-size: var(--t-xs); color: var(--ink-2); overflow-wrap: anywhere; }
 .repo-row form { grid-area: remove; }
+.repo-secrets { grid-area: secrets; }
+/* The per-project secrets page.  Local, not in the design file. */
+.secret-list { display: flex; flex-direction: column; }
+.secret-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--s3); padding: var(--s3) 0; border-bottom: 1px solid var(--rule);
+}
+.secret-name { font-weight: 600; overflow-wrap: anywhere; }
+.crumb {
+  display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2);
+  text-decoration: none; font-size: var(--t-sm); margin-bottom: var(--s2);
+}
 .repo-form { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s4) 0; }
 .repo-form > div:last-child { display: flex; }
 

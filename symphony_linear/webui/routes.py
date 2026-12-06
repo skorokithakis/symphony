@@ -96,6 +96,11 @@ from symphony_linear.webui.repos import (
     repos_redirect,
 )
 from symphony_linear.webui.settings_page import post_settings, settings_page
+from symphony_linear.webui.secrets_page import (
+    post_remove_secret,
+    post_secret,
+    secrets_page,
+)
 from symphony_linear.webui.static import serve_static
 from symphony_linear.webui.ticket import (
     post_reply,
@@ -176,6 +181,13 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"^/projects$"), repos_page),
     Route("POST", re.compile(r"^/projects$"), post_add_repo),
     Route("POST", re.compile(r"^/projects/remove$"), post_remove_repo),
+    # The per-project secrets page edits one repo's secrets file.  The page
+    # never sends a value back, so unlike the settings page it needs no
+    # Cache-Control override; the POSTs go through the same Basic auth,
+    # same-origin check and body cap as every other write.
+    Route("GET", re.compile(r"^/projects/secrets$"), secrets_page),
+    Route("POST", re.compile(r"^/projects/secrets$"), post_secret),
+    Route("POST", re.compile(r"^/projects/secrets/remove$"), post_remove_secret),
     # The page was called "repositories" before the wording change, so an old
     # bookmark still lands on it.  Only GET is redirected: a POST to the old
     # path must fail rather than perform an action at an address the page no

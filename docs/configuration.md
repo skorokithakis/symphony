@@ -310,6 +310,11 @@ load the values into the environment itself. Your scripts do that; see
 not set. Changes take effect on the next launch, so you do not need to
 restart the daemon.
 
+You can keep the file from the built-in web UI instead of a text editor: each
+project on the Projects page has a **Secrets** link that opens a page for
+adding, replacing and removing entries (see the web UI's
+[project secrets](web-ui.md#project-secrets)). The page never shows a value.
+
 When the file exists, every message Symphony sends to the agent (the first
 prompt and each reply) includes one sentence near the end. The sentence names
 the file and tells the agent to load it with
