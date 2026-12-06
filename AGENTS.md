@@ -704,6 +704,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   true — `_reconcile_serve` runs the repo's `.symphony/serve` script in the
   sandbox and stores the Popen in `Orchestrator._active_serve` (an
   `_ActiveServe` dataclass). At most one serve runs across the whole daemon.
+  When QA is enabled, the initial prompt (only, not resumes) ends its body
+  with `QA_SCRIPTS_NOTE` (`orchestrator.py`), one sentence naming `setup`,
+  `serve` and `stop`, because the agent never sees Symphony's docs.
   The newest QA entrant always wins — QA ends for incumbents (kill, then
   stop) and they are bumped back to
   `needs_input_state`. When a winner has an in-flight agent turn,

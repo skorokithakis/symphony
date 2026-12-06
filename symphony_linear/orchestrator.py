@@ -183,6 +183,22 @@ SECRETS_FILE_NOTE = (
 )
 
 
+# The scripts are documented only in Symphony's own docs, which the agent never
+# sees from the ticket's repo, so without this note it does not know QA exists
+# or that it can write these scripts. Unlike the secrets and question-format
+# notes it is sent in the initial prompt only: it is reference information an
+# agent needs only when asked to set up QA, and repeating it costs context on
+# every turn. It is sent only when QA is enabled, because otherwise serve and
+# stop never run.
+QA_SCRIPTS_NOTE = (
+    "Symphony runs optional executable scripts from this repo's `.symphony/` "
+    "directory inside the same sandbox: `setup` once after a fresh clone, "
+    "`serve` while the ticket is in QA (for a dev server or similar), and `stop` "
+    "when QA ends (to undo what `serve` started outside its own processes, such "
+    "as Docker containers)."
+)
+
+
 def _with_secrets_note(text: str, secrets_file: str | None) -> str:
     if secrets_file is None:
         return text
@@ -2806,6 +2822,8 @@ class Orchestrator:
         # not downloaded or passed to run_initial here.  Accepted limitation.
         if extra_context:
             prompt += f"\n\n---\n\n{extra_context}"
+        if self._tracker.qa_enabled:
+            prompt += f"\n\n{QA_SCRIPTS_NOTE}"
 
         prompt, reply_files = self._with_reply_files_note(
             _with_secrets_note(prompt, secrets_file), tmp_path
