@@ -231,6 +231,8 @@ def test_a_diff_with_too_many_lines_shows_no_body() -> None:
     assert "too large to show" in text
     assert "view-text" not in text
     assert "data-view-copy" not in text
+    assert "view-wrap" not in text
+    assert "viewer.js" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +280,10 @@ class TestViewerRoutes:
         assert f'href="/raw/SYM-1/{name}"' in text
         assert f'href="/files/SYM-1/{name}"' in text
         assert f"{ticket_id} · Ticket text" in text
+        # A Markdown page has no Wrap toggle and keeps the reading column.
+        assert "view-wrap" not in text
+        assert "viewer--wide" not in text
+        assert "viewer.js" not in text
         assert f"Markdown · {len(document)} B" in text
 
     def test_text_and_diff_are_escaped(self, tmp_path: Path) -> None:
@@ -295,7 +301,10 @@ class TestViewerRoutes:
 
         text = text_body.decode()
         assert text_status == 200
-        assert '<pre class="vtext" id="view-text">\n&lt;i&gt;&amp;&lt;/i&gt;' in text
+        assert (
+            '<pre class="vtext" id="view-text" tabindex="0" '
+            'aria-label="notes.txt">' in text
+        )
         assert "<i>" not in text
 
         diff = diff_body.decode()
@@ -308,6 +317,16 @@ class TestViewerRoutes:
             '<span class="add">+&lt;b&gt;&amp;amp;&lt;/b&gt;</span>\n</pre>' in diff
         )
         assert "<b>" not in diff
+        # The toggle is rendered on both kinds, hidden until viewer.js runs.
+        for page in (text, diff):
+            assert (
+                '<button class="btn" type="button" id="view-wrap" '
+                'aria-pressed="true" hidden>Wrap</button>' in page
+            )
+            assert 'class="viewer viewer--wide"' in page
+            # The toggle's script is on the page, and is not deferred.
+            assert '<script src="/static/viewer.js?' in page
+            assert 'viewer.js" defer' not in page
 
     def test_raw_serves_the_bytes_as_plain_text(self, tmp_path: Path) -> None:
         document = b"\xef\xbb\xbf# Plan\n<script>alert(1)</script>\n\xff"

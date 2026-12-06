@@ -87,6 +87,10 @@ class ViewerPage:
     download_url: str
     #: What the page's Copy button copies: ``"markdown"`` or ``"text"``.
     copy_kind: str
+    #: The diff and text kinds: their lines may be shown unwrapped, one to a
+    #: row, so the page offers the Wrap toggle and takes the full width next
+    #: to the rail.  A Markdown page always wraps in the reading column.
+    wrappable: bool
     html: str | None = None
     lines: tuple[DiffLine, ...] | None = None
     #: Whether the diff's text ends with a newline.  The template writes one
@@ -252,6 +256,7 @@ def viewer_page(request: Request) -> ViewerPage | None:
         raw_url=file_url("raw", ticket_id, stored_name),
         download_url=file_url("files", ticket_id, stored_name),
         copy_kind="markdown" if kind == "markdown" else "text",
+        wrappable=kind != "markdown",
         html=render_markdown(text) if shown and kind == "markdown" else None,
         lines=diff_lines(text) if shown and kind == "diff" else None,
         lines_end_with_newline=shown and kind == "diff" and text.endswith("\n"),

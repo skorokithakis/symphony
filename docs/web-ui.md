@@ -489,7 +489,13 @@ link, which saves it. Copy puts the document on the clipboard; from a
 Markdown page a paste into an editor that reads formatting keeps the headings
 and tables, and Copy raw copies the Markdown source. A file larger than about
 2 MB, or a diff longer than 20,000 lines, is not shown on the page; use Raw or
-Download for it. Other file types, HTML and SVG included, still
+Download for it.
+
+Long lines in a diff or a text file wrap by default. The Wrap button next to Copy
+turns wrapping off, so that each line stays on its own row and the file's panel
+scrolls sideways; the choice is remembered on your device for every such file. On
+a wide screen a diff or a text file uses the whole width beside the rail, while a
+Markdown document keeps the narrower reading column. Other file types, HTML and SVG included, still
 download.
 
 The agent can attach files to its own reply. Every turn is told to save them

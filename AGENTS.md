@@ -1302,8 +1302,23 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the bytes), and above `MAX_VIEW_BYTES` (2 MiB) the page shows a size notice
   with the Raw and Download links instead of a body, as does a diff of more
   than `MAX_DIFF_LINES` (20,000) lines. No body means no copy buttons: the
-  toolbar then holds Raw and Download only. A `FileChip` for a
-  viewable file has a `/view/` `url`, and `markdown._rewrite_view_links`
+  toolbar then holds Raw and Download only. A diff or text page also offers a
+  Wrap toggle (`#view-wrap`, a `button[aria-pressed]` rendered `hidden` and
+  revealed by `static/viewer.js`, included without `defer` right after the
+  toolbar and only on the pages that have the button, so the remembered
+  choice is applied before the body is laid out and the page does not jump;
+  a refused `localStorage` only means the default). Lines wrap by default;
+  the script sets `data-wrap` on `<main class="viewer">` from one remembered
+  choice (`localStorage` key `symphony.viewer.wrap`, shared by every diff
+  and text page on the device, nothing on the server) and the stylesheet
+  reads it:
+  `off` makes the `<pre>` the horizontal scroller and a diff a grid whose
+  one column is as wide as its longest line, so every row's colour spans the
+  full scrolled width. The `<pre>` is focusable (`tabindex="0"`, labelled
+  with the file's name) so the keyboard can scroll it. From the rail layout
+  up those two pages drop the `--measure` cap (`viewer--wide`); Markdown
+  keeps it and never gets the toggle. A `FileChip` for a viewable file has
+  a `/view/` `url`, and `markdown._rewrite_view_links`
   rewrites a link whose target matches `upload_path` and names a viewable
   file to the same `/view/` URL, in the same token pass as the audio rule;
   because the two produce the same string, `ticket._file_chips` still hides
