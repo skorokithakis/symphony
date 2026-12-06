@@ -468,6 +468,7 @@
     var pickerVisible = [];
     var pickerActive = -1;
     var pickerReturnTo = null;
+    var pickerCaret = null;
 
     /* In-order subsequence match, so "acb" matches "a-c-b".  Caller folds the
        case: both sides are lowercased once, not per character. */
@@ -609,19 +610,44 @@
            so Ctrl+K mid-title keeps typing there; any other opener (the page
            itself, the select, a new-repository field this pick just hid)
            would leave the user with nowhere to type. */
-        var target =
+        var returning =
           (pickerReturnTo === title || pickerReturnTo === description) &&
-          pickerReturnTo.getClientRects().length > 0
-            ? pickerReturnTo
-            : description;
+          pickerReturnTo.getClientRects().length > 0;
+        var target = returning ? pickerReturnTo : description;
         if (target) {
           target.focus();
+          /* focus() alone is not enough.  Closing the modal dialog already
+             hands focus back to the opener, so focus() is often a no-op, and
+             in Vivaldi the field then reports focus while typing goes
+             nowhere: the text caret stays behind in the closed dialog.
+             Chrome does the same after a mouse pick without the mousedown
+             guard below.  Setting the selection moves the caret into the
+             field.  The opener gets its own caret position back; a field the
+             user was not in gets the caret at the end. */
+          if (returning && pickerCaret) {
+            target.setSelectionRange(
+              pickerCaret.start,
+              pickerCaret.end,
+              pickerCaret.direction
+            );
+          } else {
+            var end = target.value.length;
+            target.setSelectionRange(end, end);
+          }
         }
       }
     }
 
     function openPicker() {
       pickerReturnTo = document.activeElement;
+      pickerCaret =
+        pickerReturnTo === title || pickerReturnTo === description
+          ? {
+              start: pickerReturnTo.selectionStart,
+              end: pickerReturnTo.selectionEnd,
+              direction: pickerReturnTo.selectionDirection,
+            }
+          : null;
       /* A recent repository is listed twice in the select (in "Recent" and in
          "All projects").  Keep the first copy only, so the picker shows
          each repository once, with the recent ones first. */
