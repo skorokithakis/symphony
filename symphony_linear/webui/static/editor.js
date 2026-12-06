@@ -604,14 +604,18 @@
         /* The URL is what the user must type next; the name is optional. */
         repoNewUrl.focus();
       } else {
-        if (pickerReturnTo && typeof pickerReturnTo.focus === "function") {
-          pickerReturnTo.focus();
-        }
-        /* Picking an existing repository hides the new-repository fields, so
-           an opener that was one of them has nowhere to take focus.  The
-           select is what the picker acted on, so it is the fallback. */
-        if (document.activeElement !== pickerReturnTo) {
-          repo.focus();
+        /* Writing the ticket is what comes next, so the description is the
+           default.  Only the title and the description are given focus back,
+           so Ctrl+K mid-title keeps typing there; any other opener (the page
+           itself, the select, a new-repository field this pick just hid)
+           would leave the user with nowhere to type. */
+        var target =
+          (pickerReturnTo === title || pickerReturnTo === description) &&
+          pickerReturnTo.getClientRects().length > 0
+            ? pickerReturnTo
+            : description;
+        if (target) {
+          target.focus();
         }
       }
     }
@@ -666,6 +670,20 @@
     });
 
     pickerInput.addEventListener("input", renderPicker);
+
+    /* A mouse press on a row would move focus and the text selection out of
+       the search field and into the row.  The picker then closes and focuses
+       the description, but Chrome keeps the selection in the closed dialog,
+       so the field reports focus while typing goes nowhere.  Keeping the
+       press from taking focus is the usual combobox pattern; the click still
+       fires and picks the row. */
+    pickerList.addEventListener("mousedown", function (event) {
+      /* Only the primary button picks, so the middle button keeps its
+         autoscroll. */
+      if (event.button === 0) {
+        event.preventDefault();
+      }
+    });
 
     pickerInput.addEventListener("keydown", function (event) {
       /* During an IME composition Enter confirms the candidate and the arrows
