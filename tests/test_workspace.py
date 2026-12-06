@@ -53,6 +53,7 @@ from symphony_linear.workspace import (
     repo_secrets_path,
     resolve_dir_map,
     resolve_secrets_dir,
+    run_stop_script,
     start_serve,
 )
 
@@ -1950,6 +1951,40 @@ class TestStartServeMissingScript:
 
         with pytest.raises(ServeScriptMissing, match=r"\.symphony/serve"):
             start_serve(str(workspace), hide_paths=[], tmp_path=str(tmp_path / "t"))
+
+
+# ---------------------------------------------------------------------------
+# Unit: run_stop_script — missing / non-executable script
+# ---------------------------------------------------------------------------
+
+
+class TestRunStopScriptMissingScript:
+    """run_stop_script reports no script as None, without launching anything."""
+
+    @pytest.mark.parametrize("layout", ["no-dir", "no-file", "not-executable"])
+    def test_returns_none_when_script_unusable(
+        self, tmp_path: Path, layout: str
+    ) -> None:
+        workspace = tmp_path / "ws"
+        if layout == "no-dir":
+            workspace.mkdir()
+        else:
+            symphony_dir = workspace / ".symphony"
+            symphony_dir.mkdir(parents=True)
+            if layout == "not-executable":
+                stop_file = symphony_dir / "stop"
+                stop_file.write_text("#!/bin/bash\ndocker compose down\n")
+                stop_file.chmod(0o644)
+
+        with mock.patch("symphony_linear.workspace.run_in_sandbox") as m_sandbox:
+            assert (
+                run_stop_script(
+                    str(workspace), hide_paths=[], tmp_path=str(tmp_path / "t")
+                )
+                is None
+            )
+
+        m_sandbox.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

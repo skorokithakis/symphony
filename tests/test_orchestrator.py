@@ -7008,8 +7008,13 @@ def _make_active_serve(
     ticket_id: str = "ticket-1",
     identifier: str = "TEAM-1",
     proc: mock.MagicMock | None = None,
+    workspace_path: str = "/nonexistent/ws/TEAM-1/repo",
 ) -> _ActiveServe:
-    """Create an _ActiveServe for tests."""
+    """Create an _ActiveServe for tests.
+
+    The workspace path does not exist unless a test passes one that does, so
+    the end-of-QA stop is skipped in tests that do not care about it.
+    """
     if proc is None:
         proc = _make_fake_proc(returncode=None)
     return _ActiveServe(
@@ -7017,6 +7022,10 @@ def _make_active_serve(
         ticket_identifier=identifier,
         proc=proc,
         start_monotonic=time.monotonic(),
+        workspace_path=workspace_path,
+        tmp_path="/nonexistent/ws/TEAM-1/tmp",
+        dir_map=[],
+        secrets_file=None,
     )
 
 
@@ -7075,6 +7084,104 @@ class TestReconcileServe:
         fake_proc.kill.assert_called_once()
         assert orch._active_serve is None
 
+    def test_stop_runs_once_when_the_owner_leaves_qa(
+        self,
+        tmp_path: Path,
+        state_mgr: StateManager,
+        linear: FakeLinearClient,
+    ) -> None:
+        """Leaving QA runs .symphony/stop with the serve's mounts, once.
+
+        The serve exited cleanly, as `docker compose up -d` does: there is no
+        process left to kill, and the stop is the only thing that can undo
+        what it started.
+        """
+        config = _make_qa_config(tmp_path)
+        orch = Orchestrator(
+            config=config,
+            state=state_mgr,
+            tracker=LinearTracker(linear=linear, config=config.linear),
+            workspace=tmp_path / "ws",
+        )  # type: ignore[arg-type]
+        workspace = tmp_path / "ws" / "TEAM-1" / "repo"
+        workspace.mkdir(parents=True)
+        tmp_dir = workspace.parent / "tmp"
+        tmp_dir.mkdir()
+
+        clean_proc = _make_fake_proc(returncode=0)
+        av = _make_active_serve(
+            proc=clean_proc,
+            workspace_path=str(workspace),
+        )
+        av.daemonised = True
+        av.tmp_path = str(tmp_dir)
+        av.secrets_file = str(workspace.parent / "secrets.env")
+        orch._active_serve = av
+
+        with mock.patch(
+            "symphony_linear.orchestrator.run_stop_script", return_value=(0, "")
+        ) as m_stop:
+            orch._reconcile_serve([], {})
+            # A later tick finds no record and must not run the stop again.
+            orch._reconcile_serve([], {})
+
+        m_stop.assert_called_once()
+        assert m_stop.call_args.kwargs["workspace_path"] == str(workspace)
+        assert m_stop.call_args.kwargs["tmp_path"] == str(tmp_dir)
+        assert m_stop.call_args.kwargs["secrets_file"] == av.secrets_file
+        # The workspace root is masked, as for every sandbox launch.
+        assert str(tmp_path / "ws") in m_stop.call_args.kwargs["hide_paths"]
+        clean_proc.kill.assert_not_called()
+        assert orch._active_serve is None
+        assert "post_comment" not in linear.calls
+
+    @pytest.mark.parametrize(
+        ("returncode", "outcome"),
+        [(3, "rc=3"), (None, "timed out")],
+        ids=["nonzero-exit", "timeout"],
+    )
+    def test_failed_stop_comments_and_leaves_state_alone(
+        self,
+        tmp_path: Path,
+        state_mgr: StateManager,
+        linear: FakeLinearClient,
+        returncode: int | None,
+        outcome: str,
+    ) -> None:
+        """A stop that fails or hangs is reported on the ticket and changes nothing else."""
+        config = _make_qa_config(tmp_path)
+        orch = Orchestrator(
+            config=config,
+            state=state_mgr,
+            tracker=LinearTracker(linear=linear, config=config.linear),
+            workspace=tmp_path / "ws",
+        )  # type: ignore[arg-type]
+        _add_ticket_state(orch)
+
+        def snapshot() -> dict[str, object]:
+            entry = state_mgr.get("ticket-1")
+            assert entry is not None
+            return entry.model_dump()
+
+        before = snapshot()
+        workspace = tmp_path / "ws" / "TEAM-1" / "repo"
+        workspace.mkdir(parents=True)
+        orch._active_serve = _make_active_serve(workspace_path=str(workspace))
+
+        with mock.patch(
+            "symphony_linear.orchestrator.run_stop_script",
+            return_value=(returncode, "container still in use"),
+        ):
+            orch._reconcile_serve([], {})
+
+        assert orch._active_serve is None
+        assert "transition_to_state" not in linear.calls
+        comments = [body for _, body in linear.calls.get("post_comment", [])]
+        assert len(comments) == 1
+        assert outcome in comments[0]
+        assert "container still in use" in comments[0]
+        assert snapshot() == before
+
     def test_dead_proc_posts_comment_and_no_reserve_this_tick(
         self,
         tmp_path: Path,
@@ -7092,10 +7199,12 @@ class TestReconcileServe:
         )  # type: ignore[arg-type]
         _add_ticket_state(orch)
 
-        # Simulate a dead proc (returncode is set, poll() returns non-None).
+        # Simulate a serve that died after the watchdog window: returncode is
+        # set, poll() returns non-None, and the watchdog has finished.
         dead_proc = _make_fake_proc(returncode=1)
         dead_proc.poll.return_value = 1
         av = _make_active_serve(proc=dead_proc)
+        av.watchdog_done.set()
         orch._active_serve = av
 
         issue = _make_qa_issue()
@@ -7548,13 +7657,13 @@ class TestReconcileServe:
         assert orch._active_serve is None
         assert "post_comment" not in linear.calls
 
-    def test_watchdog_zero_exit_clears_silently(
+    def test_watchdog_zero_exit_keeps_the_record_silently(
         self,
         tmp_path: Path,
         state_mgr: StateManager,
         linear: FakeLinearClient,
     ) -> None:
-        """Watchdog: proc exits with rc=0 within 10s → _active_serve cleared, no comment."""
+        """Watchdog: proc exits with rc=0 within 10s → record kept and marked, no comment."""
         config = _make_qa_config(tmp_path)
         orch = Orchestrator(
             config=config,
@@ -7574,8 +7683,156 @@ class TestReconcileServe:
 
         orch._serve_watchdog(av)
 
-        assert orch._active_serve is None
+        assert orch._active_serve is av
+        assert av.daemonised
         assert "post_comment" not in linear.calls
+
+    def test_clean_early_exit_is_not_served_again_nor_reported_dead(
+        self,
+        tmp_path: Path,
+        state_mgr: StateManager,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A serve that exits 0 within 10s keeps its QA place across ticks.
+
+        The record used to be cleared on the clean exit, so every later tick
+        saw a QA winner with no serve and ran the script again, once per poll
+        for as long as the ticket stayed in QA; had the record stayed, the
+        post-watchdog check would instead have reported the exited process as
+        dead and moved the ticket to Needs Input.
+        """
+        config = _make_qa_config(tmp_path)
+        orch = Orchestrator(
+            config=config,
+            state=state_mgr,
+            tracker=LinearTracker(linear=linear, config=config.linear),
+            workspace=tmp_path / "ws",
+        )  # type: ignore[arg-type]
+        _add_ticket_state(orch)
+
+        clean_proc = _make_fake_proc(returncode=0)
+        av = _make_active_serve(proc=clean_proc)
+        orch._active_serve = av
+        orch._serve_watchdog(av)
+
+        issue = _make_qa_issue()
+        with mock.patch("symphony_linear.orchestrator.start_serve") as m_serve:
+            for _ in range(3):
+                orch._reconcile_serve([issue], {issue.id: issue})
+
+        m_serve.assert_not_called()
+        assert "post_comment" not in linear.calls
+        assert "transition_to_state" not in linear.calls
+        assert orch._active_serve is av
+
+        # Leaving QA still ends the ticket's ownership: the record is dropped,
+        # and nothing is signalled because the process has already exited.
+        orch._reconcile_serve([], {})
+        assert orch._active_serve is None
+        clean_proc.kill.assert_not_called()
+
+    def test_exited_cleanly_before_the_watchdog_finished_is_left_to_it(
+        self,
+        tmp_path: Path,
+        state_mgr: StateManager,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A reconcile inside the watchdog window does not judge the exit.
+
+        The process has exited with 0, as `docker compose up -d` does, but the
+        watchdog has not marked the record daemonised yet.  The reconcile used
+        to read that as a dead serve: it posted "serve died", moved the ticket
+        to Needs Input and ran `.symphony/stop`, tearing down what the serve
+        had just started.  The watchdog is the only classifier of an exit
+        inside its window.
+        """
+        config = _make_qa_config(tmp_path)
+        orch = Orchestrator(
+            config=config,
+            state=state_mgr,
+            tracker=LinearTracker(linear=linear, config=config.linear),
+            workspace=tmp_path / "ws",
+        )  # type: ignore[arg-type]
+        _add_ticket_state(orch)
+        workspace = tmp_path / "ws" / "TEAM-1" / "repo"
+        workspace.mkdir(parents=True)
+
+        clean_proc = _make_fake_proc(returncode=0)
+        av = _make_active_serve(proc=clean_proc, workspace_path=str(workspace))
+        orch._active_serve = av
+        assert not av.watchdog_done.is_set()
+
+        issue = _make_qa_issue()
+        with (
+            mock.patch("symphony_linear.orchestrator.run_stop_script") as m_stop,
+            mock.patch("symphony_linear.orchestrator.start_serve") as m_serve,
+        ):
+            orch._reconcile_serve([issue], {issue.id: issue})
+
+        m_stop.assert_not_called()
+        m_serve.assert_not_called()
+        assert "post_comment" not in linear.calls
+        assert "transition_to_state" not in linear.calls
+        assert orch._active_serve is av
+        assert not av.daemonised
+
+        # Once the watchdog has classified the exit the record is kept the
+        # same way, and a later exit is still reported.
+        orch._serve_watchdog(av)
+        assert av.watchdog_done.is_set()
+        assert av.daemonised
+
+    @pytest.mark.parametrize(
+        ("error", "detail"),
+        [
+            (
+                OSError(8, "Exec format error", "./.symphony/stop"),
+                "could not be started: [Errno 8] Exec format error",
+            ),
+            (
+                WorkspaceError("cannot list the workspace root"),
+                "could not be started: cannot list the workspace root",
+            ),
+        ],
+        ids=["oserror", "workspace-error"],
+    )
+    def test_stop_launch_failure_comments_and_does_not_escape(
+        self,
+        tmp_path: Path,
+        state_mgr: StateManager,
+        linear: FakeLinearClient,
+        error: Exception,
+        detail: str,
+    ) -> None:
+        """A stop that cannot be launched is reported like a failed stop.
+
+        The record is already detached when the stop is launched, so an
+        exception here would abort the cleanup or the shutdown that ended QA.
+        """
+        config = _make_qa_config(tmp_path)
+        orch = Orchestrator(
+            config=config,
+            state=state_mgr,
+            tracker=LinearTracker(linear=linear, config=config.linear),
+            workspace=tmp_path / "ws",
+        )  # type: ignore[arg-type]
+        workspace = tmp_path / "ws" / "TEAM-1" / "repo"
+        workspace.mkdir(parents=True)
+        av = _make_active_serve(workspace_path=str(workspace))
+        av.daemonised = True
+        orch._active_serve = av
+
+        with mock.patch(
+            "symphony_linear.orchestrator.run_stop_script", side_effect=error
+        ):
+            orch._reconcile_serve([], {})
+
+        assert orch._active_serve is None
+        comments = [body for _, body in linear.calls.get("post_comment", [])]
+        assert len(comments) == 1
+        assert ".symphony/stop` did not finish" in comments[0]
+        assert detail in comments[0]
+        assert "transition_to_state" not in linear.calls
 
     def test_watchdog_timeout_no_comment(
         self,

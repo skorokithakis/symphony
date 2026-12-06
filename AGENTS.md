@@ -286,11 +286,13 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   check) and any stash entry counts. Commits reachable only from the reflog
   are deliberately not counted: the reflog also holds every amended and
   rebased commit, so nearly every checkout would read as unsaved;
-  `_prepare_workspace` first stops a QA serve that this ticket owns
-  (`_kill_active_serve(ticket_id=...)`, one lock acquisition, since this is a
+  `_prepare_workspace` first ends QA for a serve that this ticket owns
+  (`_end_qa(ticket_id=...)`, one lock acquisition, since this is a
   worker thread racing `_reconcile_serve`), because a serve that dies when
   its checkout is replaced would be reported as "serve died" and move the
-  ticket to Needs Input under the new turn. `.symphony/config.yaml` is read
+  ticket to Needs Input under the new turn. The stop that ends QA there is
+  synchronous, so it always finishes before the checkout is replaced.
+  `.symphony/config.yaml` is read
   from the checkout's files in
   `_prepare_workspace` only, so once per workspace preparation (a retried
   start or a session-less recovery reads it again, a resume never does). The
@@ -356,8 +358,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `state.json`, `tickets/` and every sibling ticket dir were readable with a
   plain `cat ../../config.yaml`.
   `Orchestrator._sandbox_hide_paths_for` appends the workspace root itself to
-  the configured `sandbox.hide_paths`, and all four sandbox launch points use
-  it (initial turn, resume turn, `.symphony/setup`, QA serve), as does
+  the configured `sandbox.hide_paths`, and all five sandbox launch points use
+  it (initial turn, resume turn, `.symphony/setup`, QA serve, `.symphony/stop`), as does
   `workspace._run_git_in_sandbox` and every other `run_in_sandbox` caller that
   passes that list. A hide path that strictly contains the checkout's ticket
   directory is treated by `run_in_sandbox` as a whole-subtree mask: one
@@ -400,8 +402,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   logs that once from `run()` at startup. It warns rather than blocks on
   purpose: exposing the workspace has legitimate uses, such as running Symphony
   on Symphony where the agent needs a real `state.json`.
-- **Per-repo secrets are copied, not mounted.** Before each of the four
-  sandbox launches, `workspace.ensure_secrets_file` maps the repo URL to
+- **Per-repo secrets are copied, not mounted.** Before four of the five
+  sandbox launches (all but `.symphony/stop`, which reuses the path the
+  serve was given, kept on `_ActiveServe`), `workspace.ensure_secrets_file` maps the repo URL to
   `<secrets_dir>/<host>/<path>.env` (default `<workspace>/secrets`) and copies
   it to `<ticket_dir>/secrets.env` (0600), or deletes a stale copy; the path
   is passed as `SYMPHONY_SECRETS_FILE`. That path is built from the
@@ -701,7 +704,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   true — `_reconcile_serve` runs the repo's `.symphony/serve` script in the
   sandbox and stores the Popen in `Orchestrator._active_serve` (an
   `_ActiveServe` dataclass). At most one serve runs across the whole daemon.
-  The newest QA entrant always wins — incumbents are killed and bumped back to
+  The newest QA entrant always wins — QA ends for incumbents (kill, then
+  stop) and they are bumped back to
   `needs_input_state`. When a winner has an in-flight agent turn,
   `_reconcile_serve` cancels it before starting the serve. For a `working` or
   `bootstrapping` state entry, the cancellation parks the internal status at
@@ -715,7 +719,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   gets a tracker comment with the rc and a stdout/stderr tail, and the ticket
   is transitioned back to `needs_input_state` to avoid a respawn loop — except
   clean exits within 10s, which are silent (the script is assumed to have
-  daemonized a child). A winner with **no state entry and no session snapshot**
+  daemonized a child). A clean exit is not an end of QA: the watchdog marks
+  the record `daemonised` and keeps it, so the ticket stays the QA owner and
+  the next tick does not start the serve again. (Clearing the record there, as
+  this used to, started the serve once more per poll for as long as the
+  ticket stayed in QA.) A winner with
+  **no state entry and no session snapshot**
   is a ticket that never worked, so `_reconcile_serve` schedules a background
   setup task (`_qa_setup_pipeline`) that runs the shared `_prepare_workspace`
   helper — clone, project config, branch, `.symphony/setup` — instead of
@@ -728,6 +737,66 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   *does* have a session snapshot keeps the refusal below (`_bail_qa_no_workspace`):
   re-cloning it would serve base-branch code, since the agent's commits lived
   only in the deleted local clone (gnosis zqgxcm).
+  **Every end of QA goes through `_end_qa`**, the only way a record leaves
+  `_active_serve`. There are five: the owner left QA or a newer ticket won
+  (`_reconcile_serve`); the serve failed (the watchdog and the post-watchdog
+  reconcile both call it, so stop runs after a failed serve too, because what
+  the serve started before it failed is still out there); the ticket was
+  cancelled (`_cancel_ticket`, which the tick calls for an untriggered ticket
+  and `_reconcile_serve` for a winner with an agent turn in flight); its
+  checkout is about to be replaced (`_prepare_workspace`); and daemon
+  shutdown. The record is
+  selected by identity (`av`: a no-op unless it is still the active one, so a
+  late watcher of a serve that was already ended, or replaced by a newer serve
+  of the same ticket, never ends that one) or by `ticket_id` (`None` selects
+  whichever record is active), and the ownership test and the detach share
+  one `_serve_lock` acquisition, so a serve replaced between a caller's own
+  check and the call is never ended twice or killed by mistake, and stop
+  runs exactly once per serve. After the detach `intentional_kill` is set and
+  the process is killed if it is still alive, which is what suppresses the
+  failure comment in the watchdog and the reconcile. Stop then runs for
+  every record, even one whose process already exited: killing bwrap removes
+  processes only, and a serve such as `docker compose up -d` leaves its work
+  in containers. A `daemonised` record is not an exception — it is ended by
+  the same five paths, and killing its exited process is a no-op.
+  The watchdog is the only classifier of an exit inside its 10s window: it
+  sets `watchdog_done` when it returns, on the still-alive path too, and the
+  post-watchdog check in `_reconcile_serve` skips a record whose watchdog has
+  not finished. Without that, a reconcile between a clean exit and
+  `daemonised = True` reported the serve as dead, moved the ticket to Needs
+  Input and ran stop on what `docker compose up -d` had just started.
+  `workspace.run_stop_script` gives it the mounts the serve had (`dir_map`,
+  the secrets file path and `tmp/` are kept on the record; the hide paths are
+  rebuilt, as every launch rebuilds them). It skips silently at debug level
+  when the repo has no executable `.symphony/stop`, logs and skips when the
+  checkout is gone, and posts one `qa`-kind comment, never a state change,
+  when the script exits non-zero, is killed at `STOP_TIMEOUT_SECONDS`
+  (`workspace.py`, 120), or cannot be launched at all (`WorkspaceError`,
+  a missing bwrap, or any other `OSError`, such as the interpreter-less
+  script the unsandboxed trial cannot exec). A launch failure is caught in
+  `_run_stop_script` because the record is already detached when it runs: an
+  exception there would abort the cleanup or the shutdown that ended QA.
+  The script's stdout goes to `DEVNULL`; only stderr is captured, for that
+  comment. Nothing about a pending stop is persisted: a daemon
+  crash means the stop never runs, and the docs tell repos to write serve so
+  it copes with what it left behind.
+  **`_qa_lock` is held for the whole of a stop and for a serve start**:
+  `_end_qa` takes it, and `_reconcile_serve` launches the serve and publishes
+  the record under it. It exists because every checkout is `<ticket>/repo`,
+  so a tool that names its resources after the working directory (docker
+  compose's default project name is `repo`) gives every ticket the same
+  name: a stop for ticket A that ran after ticket B's serve started would
+  tear down B's resources. With the lock a stop finishes before the next
+  serve starts and none can begin between the two. It is separate from
+  `_serve_lock` on purpose: that one guards the record pointer and stays
+  short, and it is never held across a stop. Stop is synchronous, on
+  whichever thread calls `_end_qa`: the poll loop thread (`_reconcile_serve`,
+  `_cancel_ticket` from the tick, and shutdown), the serve watchdog thread,
+  and worker threads (`_prepare_workspace`). A tick can therefore stall
+  for `STOP_TIMEOUT_SECONDS` (120, plus up to 10 more to collect stderr
+  after the kill), and a shutdown for the same on top of its kill wait; both
+  are accepted, because a cleanup path that removes the workspace right
+  after must never remove it under a running stop.
 - **Model override via `Model: <value>` labels, two tiers.** Resolved per
   turn from the freshly fetched issue by `model_for_issue` in `tracker.py`:
   the issue's own labels first, then `issue.project.labels` (a `None`

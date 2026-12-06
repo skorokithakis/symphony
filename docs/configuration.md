@@ -161,7 +161,8 @@ linear:
 sandbox:
   # Paths to conceal from the agent inside the sandbox. Directories become
   # an empty tmpfs; files and sockets are replaced with /dev/null. ~ and
-  # symlinks are expanded.
+  # symlinks are expanded. The last two keep sandboxed scripts away from the
+  # Docker daemon; see "Docker in QA scripts" before you remove them.
   hide_paths:
     - ~/.ssh
     - ~/.gnupg
@@ -302,7 +303,8 @@ lowercased; the owner and name keep their case, so `Acme/API.git` needs
 
 Before each sandbox launch (setup, every agent turn, and QA serve), Symphony
 copies the file to `secrets.env` in the ticket's directory, outside the git
-checkout, and sets `SYMPHONY_SECRETS_FILE` to its path. Symphony does not
+checkout, and sets `SYMPHONY_SECRETS_FILE` to its path. The stop script is
+given the same path as the serve it follows. Symphony does not
 load the values into the environment itself. Your scripts do that; see
 [`.symphony/setup`](#symphonysetup). If there is no file, the variable is
 not set. Changes take effect on the next launch, so you do not need to
@@ -339,11 +341,45 @@ output. If it exits non-zero within ten seconds, or exits later for any
 reason, the daemon posts a comment containing the exit code and a thousand
 characters of stdout/stderr, and the ticket goes back to the needs-input
 state. Clean exits within ten seconds are treated as a parent that has
-daemonised a child, and are silent.
+daemonised a child, and are silent: the ticket keeps its place in QA and the
+script is not run again until the ticket re-enters QA.
+
+### When QA ends
+
+QA ends for a ticket in five cases:
+
+- it leaves the QA state, because you moved it, you replied to it or its
+  serve failed;
+- another ticket enters QA, which takes the serve over;
+- the ticket is cancelled or no longer tracked;
+- the ticket starts over, so Symphony prepares its checkout again;
+- the daemon shuts down.
+
+When QA ends, the daemon kills the serve if it is still running and then
+runs the repo's [`.symphony/stop`](#symphonystop) script, if there is one.
+The stop runs once per serve, after a failed serve too, because what a
+serve started before it failed is still out there. A stop that exits
+non-zero or runs for more than two minutes gets one comment with the exit
+code, or "timed out", and the end of its stderr. The same comment is posted
+when the script cannot be launched, for example because `bwrap` is not
+installed. The ticket's state does not change.
+
+If the daemon crashes or is killed without a clean shutdown, the stop does
+not run, and nothing about the serve survives a restart. Write serve so it
+copes with what it left behind. For Docker, put `docker compose down`
+before `docker compose up -d`.
+
+### Docker in QA scripts
+
+The default `hide_paths` hides `/run/docker.sock` and `~/.docker`, so
+`docker` inside the sandbox cannot reach the Docker daemon. To use Docker
+in serve or stop, remove both entries. That setting applies to every
+sandbox, so the agent's turns get the Docker socket too, and anything the
+agent runs can then control the Docker daemon.
 
 ## Repo conventions
 
-Three optional files in a repo change how Symphony treats it. All three
+Four optional files in a repo change how Symphony treats it. All four
 live under `.symphony/` at the repo root.
 
 ### `.symphony/setup`
@@ -363,6 +399,22 @@ If the repo has a [secrets file](#secrets), load it with:
 
 An executable script run inside the sandbox when the ticket enters the
 configured `qa_state`. See [Manual QA](#manual-qa) for the details.
+
+If the repo has a [secrets file](#secrets), load it with:
+
+```sh
+[ -n "$SYMPHONY_SECRETS_FILE" ] && { set -a; . "$SYMPHONY_SECRETS_FILE"; set +a; }
+```
+
+### `.symphony/stop`
+
+An executable script run inside the sandbox once when the ticket's QA
+ends. See [Manual QA](#manual-qa) for the five cases.
+
+It runs after the serve has been killed, with the same mounts and
+environment as the serve, so it can undo what the serve left outside its
+own process. Containers started with `docker compose up -d` are the common
+case. It has a two-minute timeout.
 
 If the repo has a [secrets file](#secrets), load it with:
 

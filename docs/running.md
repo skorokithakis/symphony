@@ -221,6 +221,17 @@ State is persisted at `<workspace>/state.json` and rewritten atomically.
 `SIGINT` (Ctrl+C) or `SIGTERM` triggers a clean shutdown: in-flight
 subprocesses are killed, state is persisted, and the daemon exits.
 
+If a ticket is in QA, the shutdown also runs the repo's
+[`.symphony/stop`](configuration.md#symphonystop) script, which has a
+two-minute timeout. The daemon waits for it, so a shutdown can take about
+135 seconds longer than usual. systemd gives a service 90 seconds to stop
+and then kills it, so a long stop would be cut short. If your repos have a
+stop script, add a longer limit to the unit:
+
+```ini
+TimeoutStopSec=180
+```
+
 ## Troubleshooting
 
 ### Find the workspace and session id

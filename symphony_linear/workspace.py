@@ -5,7 +5,8 @@ credentials.  Every git command in an existing ticket checkout — ``status``,
 ``rev-list`` and ``switch`` — runs inside the sandbox, because the agent that
 worked in the checkout can write its configuration and hooks.  The
 ``.symphony/setup`` and ``.symphony/serve`` scripts also run inside the sandbox
-via the sandbox wrapper.
+via the sandbox wrapper, as does the optional ``.symphony/stop``, which undoes
+the serve once the ticket leaves QA.
 """
 
 from __future__ import annotations
@@ -51,6 +52,13 @@ _REMOTE_SCHEMES = frozenset({"ssh", "https", "http", "git"})
 
 # Default timeout for the setup script (5 minutes).
 SETUP_TIMEOUT_SECONDS = 300
+
+# Time limit for the optional ``.symphony/stop`` script, run once when the
+# ticket that owns the QA serve leaves QA.  It is far shorter than setup's
+# limit because stop runs on the poll loop thread as often as on a worker
+# thread (serve reconciliation and shutdown), and the poll loop and a shutdown
+# both wait for it: this is the longest a tick can stall.
+STOP_TIMEOUT_SECONDS = 120
 
 # Time limit for a git command run in a ticket checkout inside the sandbox.
 # dirty_summary runs on the poll loop thread, so a hung git would stall every
@@ -795,6 +803,106 @@ def start_serve(
         extra_rw_paths=extra_rw_paths or [],
         dir_map=dir_map,
     )
+
+
+def run_stop_script(
+    workspace_path: str,
+    hide_paths: list[str],
+    extra_rw_paths: list[str] | None = None,
+    dir_map: list[tuple[str, str]] | None = None,
+    secrets_file: str | None = None,
+    *,
+    tmp_path: str,
+) -> tuple[int | None, str] | None:
+    """Run ``.symphony/stop`` inside the sandbox and wait for it to finish.
+
+    The counterpart of :func:`start_serve`, with the same mounts and
+    environment.  It exists because killing the serve's bwrap only removes
+    processes: a serve such as ``docker compose up -d`` starts containers
+    outside the sandbox's process tree, which only the repo's own script can
+    undo.
+
+    The script is repo code, so it runs inside the sandbox and never on the
+    host, exactly like ``.symphony/setup`` and ``.symphony/serve``.
+
+    Args:
+        workspace_path: Host path to the workspace directory.
+        hide_paths: Paths to conceal inside the sandbox.
+        extra_rw_paths: Additional host paths to bind read-write inside the
+            sandbox.
+        dir_map: Pre-resolved ``(host_source, sandbox_dest)`` bind pairs from
+            :func:`ensure_dir_map`; both sides must exist on the host.
+        secrets_file: Host path to the per-ticket secrets file installed by
+            :func:`ensure_secrets_file`, exported as :data:`SECRETS_ENV_VAR`.
+            ``None`` leaves the variable unset.
+        tmp_path: Host path to the per-ticket tmp directory, mounted at
+            ``/tmp`` inside the sandbox.  Must exist on the host (bwrap
+            ``--bind`` is fatal otherwise).
+
+    Returns:
+        ``None`` when there is no executable ``.symphony/stop``, which is the
+        normal case and not a failure.  Otherwise the exit code and the tail
+        of its stderr; the exit code is ``None`` when the script was killed
+        at :data:`STOP_TIMEOUT_SECONDS`.
+
+    Raises:
+        OSError: If the sandbox could not be started.  Without bwrap that is
+            the process launch itself (``bwrap`` missing, or a script with no
+            interpreter line); with bwrap the sandbox reports its own failures
+            through the exit code instead.
+    """
+    stop_path = os.path.join(workspace_path, ".symphony", "stop")
+    if not os.path.isfile(stop_path) or not os.access(stop_path, os.X_OK):
+        logger.debug("No executable .symphony/stop found at %s – skipping", stop_path)
+        return None
+
+    logger.info("Running .symphony/stop for workspace %s", workspace_path)
+
+    env = {"HOME": os.environ.get("HOME", str(Path.home()))}
+    if secrets_file:
+        env[SECRETS_ENV_VAR] = secrets_file
+
+    # Nothing reads the script's stdout and the pipe would fill once the
+    # script prints enough, which would hang it until the time limit; only
+    # stderr is captured, for the comment on a failed stop.
+    proc = run_in_sandbox(
+        cmd=["./.symphony/stop"],
+        workspace_path=workspace_path,
+        tmp_path=tmp_path,
+        hide_paths=hide_paths,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        extra_rw_paths=extra_rw_paths or [],
+        dir_map=dir_map,
+    )
+
+    try:
+        _, stderr_bytes = proc.communicate(timeout=STOP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            _, stderr_bytes = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            stderr_bytes = b"(timed out collecting stderr)"
+        stderr_text = stderr_bytes.decode(errors="replace")
+        logger.error(
+            ".symphony/stop timed out for workspace %s and was killed", workspace_path
+        )
+        return None, _tail(stderr_text)
+
+    stderr_text = stderr_bytes.decode(errors="replace")
+    if proc.returncode == 0:
+        logger.info(
+            ".symphony/stop completed successfully for workspace %s", workspace_path
+        )
+    else:
+        logger.error(
+            ".symphony/stop failed (rc=%s) for workspace %s",
+            proc.returncode,
+            workspace_path,
+        )
+    return proc.returncode, _tail(stderr_text)
 
 
 def _tail(text: str, lines: int = 20) -> str:

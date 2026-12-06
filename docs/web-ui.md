@@ -229,8 +229,9 @@ Every started ticket except a Done one has a reply box. It stays editable while
 the agent works, and its text is saved on the server, so a reload or another
 device sees the same draft. While the ticket is In Progress, **Stop** replaces
 Send as the primary action; Send returns when the turn finishes. In QA,
-sending resumes the agent, which pulls the ticket out of QA and stops the serve
-on the next tick.
+sending resumes the agent, which pulls the ticket out of QA. On the next tick
+the daemon stops the serve and runs the repo's `.symphony/stop` script, if
+there is one.
 
 When a turn fails, or the ticket's workspace setup does, the ticket returns to
 Needs Input with an error comment. While the newest **Symphony error** alert

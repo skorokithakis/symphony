@@ -108,7 +108,8 @@ which has no terminal. There is no setting that turns the sandbox off: when
 `bwrap` is installed, Symphony always uses it.
 
 Without the sandbox, nothing in the section above applies. The coding agent,
-`.symphony/setup` and `.symphony/serve` run as plain processes of your user:
+`.symphony/setup`, `.symphony/serve` and `.symphony/stop` run as plain
+processes of your user:
 
 - They can read and write everything you can. That includes `config.yaml`
   with the web UI password, every other ticket's checkout, the per-repo

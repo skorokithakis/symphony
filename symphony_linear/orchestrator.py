@@ -55,6 +55,7 @@ from symphony_linear.workspace import (
     finalize_workspace,
     remove,
     resolve_secrets_dir,
+    run_stop_script,
     start_serve,
 )
 
@@ -241,10 +242,46 @@ class _ActiveServe:
     ticket_identifier: str
     proc: subprocess.Popen[bytes]
     start_monotonic: float
+    # What the optional ``.symphony/stop`` needs to run with the same mounts
+    # as the serve it undoes (see Orchestrator._end_qa).  The hide paths are
+    # not kept: they are rebuilt from the identifier and the checkout at stop
+    # time, as every sandbox launch rebuilds them, because the workspace
+    # root's entries change while the ticket is in QA.
+    workspace_path: str
+    tmp_path: str
+    dir_map: list[tuple[str, str]]
+    secrets_file: str | None
     stdout_head: bytearray = field(default_factory=bytearray)
     stderr_head: bytearray = field(default_factory=bytearray)
     intentional_kill: threading.Event = field(default_factory=threading.Event)
     failure_comment_posted: bool = False
+    # Set by the watchdog when the script exited with rc 0 inside its window.
+    # The record is then deliberately kept: a script such as
+    # `docker compose up -d` starts a server in the background and exits, so
+    # an exited process is still a serving ticket.  The record is what makes
+    # the ticket the QA owner, so clearing it here (as this used to) made the
+    # next tick start the serve again, once per poll for as long as the ticket
+    # stayed in QA.
+    daemonised: bool = False
+    # Set by the watchdog once it has classified the process's exit, or once
+    # the 10s window has passed with the process still alive.  Until then the
+    # watchdog is the only reader allowed to judge an exit: a process that
+    # exited with rc 0 and one that crashed look the same to ``poll()``, and
+    # the watchdog needs its whole window to tell them apart.  The
+    # post-watchdog check in _reconcile_serve waits for this, so a clean
+    # `docker compose up -d` exit is never reported as a dead serve and torn
+    # down a moment before the watchdog marks it daemonised.
+    watchdog_done: threading.Event = field(default_factory=threading.Event)
+
+
+def _format_stop_failed_comment(outcome: str, stderr_tail: str) -> str:
+    """Format the comment for a ``.symphony/stop`` that failed or timed out."""
+    return (
+        f"**Symphony**: QA ended for this ticket, but `.symphony/stop` did not "
+        f"finish ({outcome}). Whatever the QA serve started outside its own "
+        "process — containers, remote resources — may still be running.\n\n"
+        f"stderr tail:\n```\n{stderr_tail}\n```"
+    )
 
 
 def _format_serve_died_comment(rc: int | None, stdout: str, stderr: str) -> str:
@@ -337,6 +374,16 @@ class Orchestrator:
         # Active QA serve process (in-memory only; not persisted).
         self._active_serve: _ActiveServe | None = None
         self._serve_lock = threading.Lock()
+        # Held for the whole of a `.symphony/stop` run and for a serve start, so
+        # a new serve never starts while a stop runs.  Every checkout is
+        # `<ticket>/repo`, so a tool that names its resources after the
+        # working directory (docker compose's default project name) gives
+        # every ticket the same name: a stop for ticket A that ran after
+        # ticket B's serve started would tear down B's resources.  It is
+        # separate from _serve_lock on purpose: that one guards the record
+        # pointer and stays short, while this one is held across a sandbox
+        # launch and up to STOP_TIMEOUT_SECONDS.
+        self._qa_lock = threading.Lock()
 
         # Serialises upsert+save pairs.
         self._state_lock = threading.Lock()
@@ -1446,7 +1493,9 @@ class Orchestrator:
             av = self._active_serve
         if (
             av is not None
+            and av.watchdog_done.is_set()
             and not av.intentional_kill.is_set()
+            and not av.daemonised
             and av.proc.poll() is not None
         ):
             rc = av.proc.returncode
@@ -1474,9 +1523,9 @@ class Orchestrator:
             # Prune from qa_tickets so we don't re-serve this tick.
             qa_tickets = [t for t in qa_tickets if t.id != av.ticket_id]
             qa_ids = {t.id for t in qa_tickets}
-            with self._serve_lock:
-                if self._active_serve is av:
-                    self._active_serve = None
+            # A serve that failed ends QA for its owner too: whatever it
+            # started before exiting is still out there, so stop runs.
+            self._end_qa(av)
 
         with self._serve_lock:
             active_id = self._active_serve.ticket_id if self._active_serve else None
@@ -1484,7 +1533,7 @@ class Orchestrator:
         # 1. Kill the active serve if its owner left QA.
         if active_id is not None and active_id not in qa_ids:
             logger.info("QA serve owner %s left QA — killing serve", active_id)
-            self._kill_active_serve()
+            self._end_qa()
 
         if not qa_tickets:
             return
@@ -1504,7 +1553,7 @@ class Orchestrator:
                 active_id,
                 winner_id,
             )
-            self._kill_active_serve()
+            self._end_qa()
             active_id = None
 
         # 3. Bump losers: Fix 3 — transition first, comment only on success.
@@ -1591,29 +1640,49 @@ class Orchestrator:
             "Starting QA serve for %s (workspace=%s)", winner.identifier, workspace_path
         )
         try:
-            # The serve-reconcile path runs without prepare(), so ensure the
-            # per-ticket tmp directory exists before launching the sandbox
-            # (bwrap --bind is fatal when the source dir is missing).
-            tmp_path = ensure_tmp_dir(winner.identifier, str(self._workspace))
-            dir_map = ensure_dir_map(
-                self._config.sandbox.dir_map, winner.identifier, str(self._workspace)
-            )
-            secrets_file = ensure_secrets_file(
-                ts.repo_url,
-                winner.identifier,
-                str(self._workspace),
-                self._config.sandbox.secrets_dir,
-            )
-            proc = start_serve(
-                workspace_path=workspace_path,
-                hide_paths=self._sandbox_hide_paths_for(
-                    winner.identifier, workspace_path
-                ),
-                extra_rw_paths=self._config.sandbox.extra_rw_paths,
-                dir_map=dir_map,
-                secrets_file=secrets_file,
-                tmp_path=tmp_path,
-            )
+            # Under _qa_lock for the whole launch and the record's
+            # publication: a stop that a worker thread is running for the
+            # previous owner finishes before this serve starts, and none can
+            # begin between the two (see _qa_lock in __init__).
+            with self._qa_lock:
+                # The serve-reconcile path runs without prepare(), so ensure
+                # the per-ticket tmp directory exists before launching the
+                # sandbox (bwrap --bind is fatal when the source dir is
+                # missing).
+                tmp_path = ensure_tmp_dir(winner.identifier, str(self._workspace))
+                dir_map = ensure_dir_map(
+                    self._config.sandbox.dir_map,
+                    winner.identifier,
+                    str(self._workspace),
+                )
+                secrets_file = ensure_secrets_file(
+                    ts.repo_url,
+                    winner.identifier,
+                    str(self._workspace),
+                    self._config.sandbox.secrets_dir,
+                )
+                proc = start_serve(
+                    workspace_path=workspace_path,
+                    hide_paths=self._sandbox_hide_paths_for(
+                        winner.identifier, workspace_path
+                    ),
+                    extra_rw_paths=self._config.sandbox.extra_rw_paths,
+                    dir_map=dir_map,
+                    secrets_file=secrets_file,
+                    tmp_path=tmp_path,
+                )
+                av = _ActiveServe(
+                    ticket_id=winner_id,
+                    ticket_identifier=winner.identifier,
+                    proc=proc,
+                    start_monotonic=time.monotonic(),
+                    workspace_path=workspace_path,
+                    tmp_path=tmp_path,
+                    dir_map=dir_map,
+                    secrets_file=secrets_file,
+                )
+                with self._serve_lock:
+                    self._active_serve = av
         except (ServeScriptMissing, WorkspaceError, FileNotFoundError) as exc:
             logger.error("Failed to start QA serve for %s: %s", winner.identifier, exc)
             try:
@@ -1629,15 +1698,6 @@ class Orchestrator:
                 f"**Symphony**: QA serve failed to start:\n```\n{exc}\n```",
             )
             return
-
-        av = _ActiveServe(
-            ticket_id=winner_id,
-            ticket_identifier=winner.identifier,
-            proc=proc,
-            start_monotonic=time.monotonic(),
-        )
-        with self._serve_lock:
-            self._active_serve = av
 
         # Fix 4: start drainer threads immediately so pipes never block.
         self._start_drainers(av)
@@ -1808,10 +1868,29 @@ class Orchestrator:
         """Watch the serve process for the first 10 seconds.
 
         - If it exits with rc != 0 within 10s and was NOT intentionally killed:
-          post a failure comment and clear _active_serve.
-        - If it exits with rc == 0 within 10s: clear _active_serve silently.
+          post a failure comment and end QA for the record (stop included).
+        - If it exits with rc == 0 within 10s: mark the serve as daemonised and keep
+          _active_serve, so the ticket stays the QA owner.
         - If still alive after 10s: exit the watchdog (drainers are already running).
+        - If it was killed intentionally: the record was already ended elsewhere;
+          this only confirms it is gone.
+
+        ``watchdog_done`` is set on every return, including the still-alive one.
+        The post-watchdog check in ``_reconcile_serve`` skips a record whose
+        watchdog has not finished, which hands this method the whole window as
+        the only classifier of an exit.  Without that, a reconcile between a
+        clean exit and ``daemonised = True`` below saw an exited process,
+        posted "serve died", moved the ticket to Needs Input and ran
+        ``.symphony/stop``, undoing what a serve such as ``docker compose
+        up -d`` had just started.
         """
+        try:
+            self._classify_exit(av)
+        finally:
+            av.watchdog_done.set()
+
+    def _classify_exit(self, av: _ActiveServe) -> None:
+        """Wait out the watchdog window and act on how the serve ended."""
         try:
             av.proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -1823,8 +1902,17 @@ class Orchestrator:
         rc = av.proc.returncode
         if rc == 0:
             logger.info(
-                "QA serve for %s exited cleanly (rc=0) within 10s", av.ticket_identifier
+                "QA serve for %s exited cleanly (rc=0) within 10s — keeping it as the "
+                "QA owner",
+                av.ticket_identifier,
             )
+            # Keep the record, so the ticket stays the QA owner and the next
+            # tick's reconciliation does not start the serve again.  The
+            # ordinary end-of-QA paths (_end_qa, the shutdown handler) drop
+            # the record as before, and run .symphony/stop there; killing a
+            # process that has already exited is a no-op there.
+            av.daemonised = True
+            return
         elif av.intentional_kill.is_set():
             # Fix 1: we killed it ourselves — suppress the failure comment.
             logger.info(
@@ -1852,10 +1940,10 @@ class Orchestrator:
                     av.ticket_id,
                 )
 
-        # Clear _active_serve (only if it still points to this _ActiveServe).
-        with self._serve_lock:
-            if self._active_serve is av:
-                self._active_serve = None
+        # A failed serve ends QA for its owner.  _end_qa detaches this record
+        # only if it is still the active one and then runs .symphony/stop;
+        # the process has already exited, so nothing is signalled.
+        self._end_qa(av)
 
     def _start_drainers(self, av: _ActiveServe) -> None:
         """Start two daemon threads that drain stdout and stderr of *av.proc*.
@@ -1899,33 +1987,118 @@ class Orchestrator:
         except Exception:
             pass
 
-    def _kill_active_serve(self, *, ticket_id: str | None = None) -> None:
-        """Kill the active serve process and clear _active_serve (under _serve_lock).
+    def _end_qa(
+        self, av: _ActiveServe | None = None, *, ticket_id: str | None = None
+    ) -> None:
+        """End QA for one serve record: kill the serve, then run ``.symphony/stop``.
 
-        With *ticket_id*, the method is a no-op unless the active serve belongs
-        to that ticket.  The ownership test and the detach happen in the same
-        lock acquisition, so a serve replaced between a caller's own check and
-        this call can never be killed by mistake.
+        This is the only way a serve record leaves ``_active_serve``, so it is
+        the one place every end of QA goes through: the owner left QA or a
+        newer ticket won, the serve failed, the ticket was cancelled or its
+        checkout replaced, and daemon shutdown.  A serve that exited cleanly
+        within the watchdog window is none of these and keeps its record.
 
-        Sets intentional_kill before killing so the watchdog and the
-        post-watchdog reconcile suppress the failure comment.
+        The record is selected by identity (*av*: no-op unless it is still the
+        active one, so a late watcher of a serve that was already ended, or
+        replaced by a newer serve of the same ticket, never ends that one) or
+        by *ticket_id* (no-op unless the active serve belongs to that ticket;
+        ``None`` selects whichever record is active).  Detaching the record
+        and the ownership test share one ``_serve_lock`` acquisition, so a
+        serve replaced between a caller's own check and this call is never
+        ended twice or killed by mistake, and the stop runs exactly once per
+        serve.
+
+        ``intentional_kill`` is set before killing so the watchdog and the
+        post-watchdog reconcile suppress the failure comment.  The stop then
+        runs for every record, whether or not its process is still alive:
+        ``docker compose up -d`` exits at once and leaves its work in
+        containers that killing bwrap cannot reach.  It is synchronous, so a
+        cleanup caller that removes the workspace afterwards cannot remove it
+        under a running stop.  Nothing here changes the tracker state or the
+        ticket's ``TicketStatus``.
         """
-        with self._serve_lock:
-            if self._active_serve is None:
-                return
-            if ticket_id is not None and self._active_serve.ticket_id != ticket_id:
-                return
-            av = self._active_serve
-            self._active_serve = None
+        with self._qa_lock:
+            with self._serve_lock:
+                active = self._active_serve
+                if av is not None:
+                    if active is not av:
+                        return
+                elif active is None or (
+                    ticket_id is not None and active.ticket_id != ticket_id
+                ):
+                    return
+                self._active_serve = None
 
-        if av.proc.returncode is None:
-            logger.info("Killing active QA serve process")
-            av.intentional_kill.set()
-            try:
-                av.proc.kill()
-                av.proc.wait(timeout=5)
-            except Exception:
-                pass
+            if active.proc.returncode is None:
+                logger.info("Killing QA serve process for %s", active.ticket_id)
+                active.intentional_kill.set()
+                try:
+                    active.proc.kill()
+                    active.proc.wait(timeout=5)
+                except Exception:
+                    pass
+
+            self._run_stop_script(active)
+
+    def _run_stop_script(self, av: _ActiveServe) -> None:
+        """Run the repo's optional ``.symphony/stop`` for an ended serve.
+
+        Nothing happens, at debug level only, when the repo has no executable
+        script.  A stop that exits non-zero, hits its time limit or cannot be
+        launched gets one ``qa`` comment; the person is the only one who can
+        clean up what the serve left behind, and the ticket's state is
+        deliberately untouched.
+
+        No launch failure may leave this method: ``_end_qa`` calls it after the
+        record is already detached, so an escaping exception would abort the
+        cleanup or the shutdown that asked for the end of QA.
+        """
+        if not os.path.isdir(av.workspace_path):
+            logger.info(
+                "Skipping .symphony/stop for %s: workspace %s no longer exists",
+                av.ticket_id,
+                av.workspace_path,
+            )
+            return
+        try:
+            hide_paths = self._sandbox_hide_paths_for(
+                av.ticket_identifier, av.workspace_path
+            )
+            outcome = run_stop_script(
+                workspace_path=av.workspace_path,
+                hide_paths=hide_paths,
+                extra_rw_paths=self._config.sandbox.extra_rw_paths,
+                dir_map=av.dir_map,
+                secrets_file=av.secrets_file,
+                tmp_path=av.tmp_path,
+            )
+        except (WorkspaceError, OSError) as exc:
+            # The same failures that keep any sandbox launch from starting: an
+            # unlistable workspace root cannot be masked, bwrap is missing, or
+            # the unsandboxed trial could not exec the script.  Commented on
+            # exactly like a failed stop, because the outcome for the human is
+            # the same: whatever the serve started is still out there, and
+            # only they can undo it.
+            logger.error("Cannot run .symphony/stop for %s: %s", av.ticket_id, exc)
+            self._post_comment_safe(
+                av.ticket_id,
+                _format_stop_failed_comment(
+                    f"could not be started: {exc}", "(no stderr)"
+                ),
+                kind="qa",
+            )
+            return
+        if outcome is None:
+            return
+        returncode, stderr_tail = outcome
+        if returncode == 0:
+            return
+        outcome_text = "timed out" if returncode is None else f"rc={returncode}"
+        self._post_comment_safe(
+            av.ticket_id,
+            _format_stop_failed_comment(outcome_text, stderr_tail),
+            kind="qa",
+        )
 
     # ==================================================================
     # Task scheduling
@@ -2025,24 +2198,8 @@ class Orchestrator:
             except Exception:
                 pass
 
-        # Also kill the QA serve if this ticket owns it.
-        with self._serve_lock:
-            if (
-                self._active_serve is not None
-                and self._active_serve.ticket_id == ticket_id
-            ):
-                serve_av = self._active_serve
-                self._active_serve = None
-            else:
-                serve_av = None
-        if serve_av is not None and serve_av.proc.returncode is None:
-            logger.info("Cancelling QA serve for %s", ticket_id)
-            serve_av.intentional_kill.set()
-            try:
-                serve_av.proc.kill()
-                serve_av.proc.wait(timeout=5)
-            except Exception:
-                pass
+        # Also end this ticket's QA serve, if it owns it (stop included).
+        self._end_qa(ticket_id=ticket_id)
 
     def _is_cancelled(self, ticket_id: str) -> bool:
         with self._subprocess_lock:
@@ -2242,8 +2399,8 @@ class Orchestrator:
         # would kill this turn.  Killing it intentionally is silent, and the
         # next tick does the same anyway because this turn takes the ticket out
         # of QA.  The ownership test and the detach share one lock acquisition
-        # inside _kill_active_serve, so another ticket's newer serve is safe.
-        self._kill_active_serve(ticket_id=tid)
+        # inside _end_qa, so another ticket's newer serve is safe.
+        self._end_qa(ticket_id=tid)
 
         # --- Clone workspace ---
         try:
@@ -3583,18 +3740,10 @@ class Orchestrator:
                 except Exception:
                     pass
 
-        # Kill the active QA serve process (if any).
-        with self._serve_lock:
-            active_serve = self._active_serve
-            self._active_serve = None
-        if active_serve is not None:
-            if active_serve.proc.returncode is None:
-                logger.info("Killing QA serve process on shutdown")
-                active_serve.intentional_kill.set()
-                try:
-                    active_serve.proc.kill()
-                except Exception:
-                    pass
+        # End the active QA serve (kill, then .symphony/stop): the daemon will
+        # not run again for this serve, so nothing else would stop what it
+        # started outside its process tree.
+        self._end_qa()
 
         deadline = time.monotonic() + _SHUTDOWN_GRACE_SECONDS
         while time.monotonic() < deadline:
