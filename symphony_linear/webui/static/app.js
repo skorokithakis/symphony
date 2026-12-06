@@ -488,15 +488,56 @@
     document.documentElement.classList.add("has-clipboard");
   }
 
+  /* The document viewer's toolbar (viewer.html).  Its three buttons are told
+   * apart by data-view-copy: "source" and "text" copy one string, while
+   * "markdown" also returns the rendered body as HTML, so a paste into an
+   * editor that reads rich text keeps the headings and tables.  Everything is
+   * read from the page at click time, never fetched: iPhone Safari drops the
+   * user's tap after an awaited request, and the clipboard write needs that
+   * tap.  The source is the hidden textarea's value; the HTML is a clone of
+   * the rendered body with the code blocks' copy buttons removed, so the
+   * markup does not carry controls that belong to this page. */
+  function viewerCopy(kind) {
+    var source = document.getElementById("view-source");
+    var plain = source ? source.value : null;
+    if (kind === "source") {
+      return { text: plain, html: null };
+    }
+    var pre = document.getElementById("view-text");
+    if (kind === "text") {
+      return { text: pre ? pre.textContent : null, html: null };
+    }
+    var body = document.querySelector(".vbody");
+    if (body) {
+      body = body.cloneNode(true);
+      body.querySelectorAll(".code-copy").forEach(function (control) {
+        control.remove();
+      });
+    }
+    return { text: plain, html: body ? body.innerHTML : null };
+  }
+
   var copyRestore = new WeakMap();
   document.addEventListener("click", function (event) {
     var button = event.target.closest(
-      "[data-copy], [data-copy-code], [data-copy-input]",
+      "[data-copy], [data-copy-code], [data-copy-input], [data-view-copy]",
     );
     if (!button || !navigator.clipboard) {
       return;
     }
     var text = button.getAttribute("data-copy");
+    // The rich form of a viewer copy: null for every other button, and for a
+    // viewer copy whose browser has no ClipboardItem, which then falls back
+    // to the plain text.
+    var html = null;
+    if (button.hasAttribute("data-view-copy")) {
+      var viewer = viewerCopy(button.getAttribute("data-view-copy"));
+      text = viewer.text;
+      html = viewer.html;
+    }
+    if (html !== null && !window.ClipboardItem) {
+      html = null;
+    }
     // An input's button reads the value at click time, because the field may
     // have been edited since the page rendered.  It also works on a masked
     // password field, where the browser itself refuses to copy.
@@ -512,8 +553,13 @@
     if (text === null) {
       return;
     }
-    navigator.clipboard
-      .writeText(text)
+    var written =
+      html === null
+        ? navigator.clipboard.writeText(text)
+        : navigator.clipboard.write([
+            new window.ClipboardItem({ "text/plain": text, "text/html": html }),
+          ]);
+    written
       .then(function () {
         var state = copyRestore.get(button);
         if (!state) {

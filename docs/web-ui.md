@@ -479,6 +479,19 @@ carries a Download link that saves the file instead of opening it. The page's
 security policy allows audio from the UI's own origin only (`media-src
 'self'`), so a player cannot load a recording from somewhere else.
 
+Text documents open as a page instead of downloading: Markdown, diffs and
+plain text or code (`.md`, `.markdown`, `.diff`, `.patch`, `.txt`, `.log`,
+`.py`, `.js`, `.json`, `.yaml`, `.yml`, `.toml`, `.csv`). Markdown is rendered
+like a reply, with raw HTML left out; a diff has its added, removed and hunk
+lines coloured; everything else is shown as plain text. Every such page has a
+Raw link, which shows the file's exact text in the browser, and a Download
+link, which saves it. Copy puts the document on the clipboard; from a
+Markdown page a paste into an editor that reads formatting keeps the headings
+and tables, and Copy raw copies the Markdown source. A file larger than about
+2 MB, or a diff longer than 20,000 lines, is not shown on the page; use Raw or
+Download for it. Other file types, HTML and SVG included, still
+download.
+
 The agent can attach files to its own reply. Every turn is told to save them
 in the ticket's `tmp/symphony-outbox/` directory (the sandbox sees it at
 `/tmp/symphony-outbox/`), creating it if it is missing, and to link to each

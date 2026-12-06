@@ -104,6 +104,7 @@ from symphony_linear.webui.ticket import (
     ticket_page,
 )
 from symphony_linear.webui.views import archive, home, metrics_page, next_ticket, search
+from symphony_linear.webui.viewer import serve_raw, serve_viewer
 from symphony_linear.webui.voice import (
     api_speech_text,
     api_speech_text_audio,
@@ -145,6 +146,8 @@ _API_SPEECH_TEXT = re.compile(r"^/api/speech/text$")
 _API_SPEECH_TEXT_AUDIO = re.compile(r"^/api/speech/text/(?P<digest>[0-9a-f]{64})$")
 
 _FILES = re.compile(r"^/files/(?P<ticket_id>[^/]+)/(?P<name>[^/]+)$")
+_VIEW = re.compile(r"^/view/(?P<ticket_id>[^/]+)/(?P<name>[^/]+)$")
+_RAW = re.compile(r"^/raw/(?P<ticket_id>[^/]+)/(?P<name>[^/]+)$")
 
 _API_V1_TICKETS = re.compile(r"^/api/v1/tickets$")
 _API_V1_TICKET = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)$")
@@ -187,6 +190,10 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", _TICKET_EDIT, edit_page),
     Route("GET", re.compile(r"^/tickets/(?P<ticket_id>[^/]+)$"), ticket_page),
     Route("GET", _FILES, serve_file),
+    # The document viewer and its plain-text twin.  Both read the same
+    # registered files as /files/, only for types the viewer can show.
+    Route("GET", _VIEW, serve_viewer),
+    Route("GET", _RAW, serve_raw),
     # The Web Push service worker must be at the root for its scope to cover
     # the ticket pages a notification opens; see webui/push.py.
     Route("GET", re.compile(r"^/sw\.js$"), serve_service_worker),

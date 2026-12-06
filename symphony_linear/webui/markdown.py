@@ -42,6 +42,7 @@ from markdown_it.token import Token
 from markdown_it.utils import EnvType, OptionsDict
 
 from symphony_linear.local_tracker import audio_content_type, upload_path
+from symphony_linear.webui.files import view_kind
 
 # One parser for the whole process.  Parsing and rendering keep no mutable
 # state on the instance, so sharing it between the web server's handler
@@ -264,12 +265,38 @@ def _replace_audio_media(children: list[Token]) -> list[Token]:
 def _render_audio_media(tokens: list[Token]) -> None:
     """Turn every audio upload link and image in *tokens* into a player.
 
-    Every inline token is visited, at any nesting depth, so a link in a list
-    item or a blockquote renders the same way as one in a plain paragraph.
+    The same visit also rewrites links to viewable documents (see
+    :func:`_rewrite_view_links`).  Every inline token is visited, at any
+    nesting depth, so a link in a list item or a blockquote renders the same
+    way as one in a plain paragraph.
     """
     for token in tokens:
         if token.type == "inline" and token.children:
             token.children = _replace_audio_media(token.children)
+            _rewrite_view_links(token.children)
+
+
+def _rewrite_view_links(children: list[Token]) -> None:
+    """Point links to viewable uploads at the document viewer.
+
+    A link whose target is one of our canonical ``/files/`` URLs and whose
+    stored name the viewer shows gets the matching ``/view/`` URL, so the
+    reader lands on a readable page instead of a download.  The same strict
+    :func:`upload_path` match as the audio rule decides: an absolute URL, a
+    percent-encoded alias or a query string is left exactly as written.  The
+    new value is built from the two matched groups, whose characters the
+    pattern already restricts, so it is the renderer's own output.  Images are
+    left alone: an ``<img>`` cannot show a document, and rewriting its ``src``
+    would only turn a broken image into a 404.
+    """
+    for child in children:
+        if child.type != "link_open":
+            continue
+        url = child.attrGet("href")
+        matched = upload_path(url) if url is not None else None
+        if matched is not None and view_kind(matched[1]) is not None:
+            ticket_id, stored_name = matched
+            child.attrSet("href", f"/view/{ticket_id}/{stored_name}")
 
 
 def _question_card_render(

@@ -18,10 +18,11 @@
 {%- endmacro %}
 
 {# Read-only files under a thread entry: images open the lightbox, audio gets
-   a player, everything else is a download link.  The stored file name is
-   never shown; only the original name the user uploaded.  ``large`` turns the
-   images into content-width previews; the agent reply keeps the compact
-   thumbnails. #}
+    a player, a document the viewer can show opens as a page (``FileChip.url``
+    is then a /view/ address) and everything else is a download link.  The
+    stored file name is never shown; only the original name the user uploaded.
+    ``large`` turns the images into content-width previews; the agent reply
+    keeps the compact thumbnails. #}
 {% macro file_list(files, large=false) -%}
 {% if files %}
 <ul class="files{% if large %} files--large{% endif %}">

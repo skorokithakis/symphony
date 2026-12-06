@@ -1276,6 +1276,47 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   rendered HTML, like an image chip, and the lightbox handler matches only
   `.md img`, so it never hijacks a player. The page's CSP allows audio from
   this origin alone (`media-src 'self'`).
+- **Text documents open in a viewer page, and one rule decides which.**
+  `files.view_kind` maps the stored name's extension to `markdown` (`.md`,
+  `.markdown`), `diff` (`.diff`, `.patch`) or `text` (`.txt`, `.log`, `.py`,
+  `.js`, `.json`, `.yaml`, `.yml`, `.toml`, `.csv`); `None` means the file is
+  only ever a download, and HTML and SVG are deliberately not viewable. The
+  viewer's two routes (`webui/viewer.py`) read through `store.read_file`, so
+  they get the same registration and containment checks as `/files/`, and
+  they swap their `/view/` or `/raw/` prefix for `/files/` and match the raw
+  request path with `upload_path`, so there is one strict rule and a
+  percent-encoded alias is a 404. (`server._split_target` has already taken
+  any query and authority off the path, so a `/view/...?x` or absolute-form
+  target reaches the same canonical path and is served; nothing on these
+  pages depends on the query.)
+  `GET /view/<ticket>/<stored-name>` renders the page: Markdown
+  through `render_markdown` (never `render_markdown_sections`, so a document
+  gains no folded sections or question cards) and marked safe as the only
+  `|safe` value; diff and text as Jinja-escaped `<pre>` content, one
+  `<span>` per diff line classed `add`, `del`, `hunk` or `file-header`.
+  `GET /raw/<ticket>/<stored-name>` sends the same bytes as
+  `text/plain; charset=utf-8` with no size limit. Both answer 404 for a file
+  the viewer does not show, and both send `Cache-Control: private, no-store`
+  and write nothing. The text is decoded as UTF-8 with undecodable bytes
+  replaced and a leading byte order mark dropped (`utf-8-sig`; `/raw/` keeps
+  the bytes), and above `MAX_VIEW_BYTES` (2 MiB) the page shows a size notice
+  with the Raw and Download links instead of a body, as does a diff of more
+  than `MAX_DIFF_LINES` (20,000) lines. No body means no copy buttons: the
+  toolbar then holds Raw and Download only. A `FileChip` for a
+  viewable file has a `/view/` `url`, and `markdown._rewrite_view_links`
+  rewrites a link whose target matches `upload_path` and names a viewable
+  file to the same `/view/` URL, in the same token pass as the audio rule;
+  because the two produce the same string, `ticket._file_chips` still hides
+  the chip beside a rewritten link. The toolbar's Copy buttons join the one
+  delegated copy handler in `app.js` through `data-view-copy` (hidden unless
+  `html.has-clipboard`, like every copy button): Copy on a Markdown page
+  makes one `navigator.clipboard.write` with a `ClipboardItem` holding the
+  rendered body as `text/html` (a clone, minus the code blocks' copy buttons)
+  and the Markdown source as `text/plain`, falling back to `writeText` of the
+  source where `ClipboardItem` is missing; Copy raw and Copy on any other
+  kind are a `writeText`. The text is read from the page at click time, never
+  fetched, because iPhone Safari drops the user gesture after an awaited
+  request.
 - **The agent's reply outbox is read by the daemon on the host, and the open
   flags are the security boundary.** On the web UI backend only, every turn is
   told to save files for its final reply in `<ticket_dir>/tmp/symphony-outbox`

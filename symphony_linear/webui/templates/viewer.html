@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% from "_macros.html" import dock, site_footer %}
+
+{# The document viewer: one text upload as a readable page.  It has the home
+   page's rail (wordmark bar and dock) and a centred reading column.
+
+   Only ``page.html`` is marked safe, and it comes from ``render_markdown``:
+   raw HTML in the file is escaped there, and the page never uses
+   ``render_markdown_sections``, so a ``> [!QUESTION]`` callout in a document
+   stays a quote and never grows answer controls.  Diff lines and plain text
+   are escaped by Jinja here.
+
+   The two copy buttons carry a data-view-copy attribute that app.js's copy
+   handler reads: ``markdown`` copies the rendered body as rich text plus the
+   source in the hidden textarea, ``source`` the Markdown text alone and
+   ``text`` the ``<pre>``'s own text. #}
+{% block title %}{{ page.name }} · Symphony{% endblock %}
+
+{% block content %}
+<header class="bar">
+  <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
+</header>
+<main class="viewer">
+  <header class="vhead">
+    <div class="vhead-top">
+      <a class="back" href="/tickets/{{ page.ticket_id }}"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4l-6 6 6 6"></path></svg><span class="back-t">{{ page.ticket_id }} · {{ page.ticket_title }}</span></a>
+    </div>
+    <h1 class="vtitle">{{ page.name }}</h1>
+    <p class="vmeta">{{ page.kind_label }} · {{ page.size }}</p>
+    <div class="vtools">
+      {% if not page.too_large %}
+      <button class="btn" type="button" data-view-copy="{{ page.copy_kind }}"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg>Copy</button>
+      {% if page.source is not none %}<button class="btn" type="button" data-view-copy="source"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg>Copy raw</button>{% endif %}
+      {% endif %}
+      <a class="btn btn--quiet" href="{{ page.raw_url }}">Raw</a>
+      <a class="btn btn--quiet" href="{{ page.download_url }}">Download</a>
+    </div>
+  </header>
+  {% if page.too_large %}
+  <div class="vbody">
+    <p class="vnote">This file is too large to show here. <a href="{{ page.raw_url }}">Raw</a> · <a href="{{ page.download_url }}">Download</a></p>
+  </div>
+  {% elif page.source is not none %}
+  {# The source the copy buttons read.  A textarea rather than a script block,
+     because inside a script the Markdown would be JavaScript, not text; Jinja
+     escapes it here like any other value.  The parser drops one newline right
+     after the opening tag, so a newline is written there on purpose: without
+     it a document that starts with a blank line would be copied without
+     that line. #}
+  <textarea id="view-source" hidden readonly>
+{{ page.source }}</textarea>
+  <div class="vbody md">{{ page.html|safe }}</div>
+  {% elif page.lines is not none %}
+  {# One element per line, each followed by the newline that ends it in the
+     source, so the <pre>'s text is the diff itself when it is copied.  The
+     stylesheet drops those newlines from the display.  The newline right
+     after the opening tag is dropped by the HTML parser, and is there so
+     that a diff starting with a blank line keeps it. #}
+  <div class="vbody"><pre class="vtext vdiff" id="view-text">
+{% for line in page.lines %}<span class="{{ line.css_class }}">{{ line.text }}</span>{% if not loop.last or page.lines_end_with_newline %}
+{% endif %}{% endfor %}</pre></div>
+  {% else %}
+  {# The newline after the opening tag is dropped by the HTML parser; a
+     leading blank line in the file would otherwise be dropped with it. #}
+  <div class="vbody"><pre class="vtext" id="view-text">
+{{ page.text }}</pre></div>
+  {% endif %}
+</main>
+{{ site_footer("main") }}
+{{ dock("", needs_input_count, speech_enabled) }}
+{% endblock %}

@@ -1267,8 +1267,8 @@ html.has-clipboard .code { padding-right: 44px; min-height: var(--tap); }
 /* Every copy button needs the asynchronous Clipboard API, which exists only
    in a secure context.  Hidden by default and revealed by the class app.js
    puts on <html>, so none of them appears on plain http. */
-[data-copy], [data-copy-code], [data-copy-input] { display: none; }
-html.has-clipboard [data-copy], html.has-clipboard [data-copy-code], html.has-clipboard [data-copy-input] { display: inline-flex; }
+[data-copy], [data-copy-code], [data-copy-input], [data-view-copy] { display: none; }
+html.has-clipboard [data-copy], html.has-clipboard [data-copy-code], html.has-clipboard [data-copy-input], html.has-clipboard [data-view-copy] { display: inline-flex; }
 .scroll-x { overflow-x: auto; }
 .md table { border-collapse: collapse; min-width: 100%; font-size: var(--t-sm); }
 /* Cells wrap at every width. The minimum width keeps a many-column table from
@@ -2148,4 +2148,59 @@ dialog.confirm:not([open]) { display: none; }
   }
   .voice-action { min-height: 280px; }
   .voice-hint { min-height: 1.4em; }
+}
+
+/* ---------- 13. Document viewer ---------- */
+
+/* The page has the home layout's rail; its own column is the reading measure
+   at every width.  The header and toolbar scroll away with the document: a
+   fixed toolbar over a long file would cover the text it describes. */
+.viewer {
+  width: 100%; padding: 0 var(--s4) var(--s7);
+  display: flex; flex-direction: column;
+}
+.vhead {
+  display: flex; flex-direction: column; gap: var(--s1);
+  padding: var(--s1) 0 var(--s3); border-bottom: 1px solid var(--rule);
+}
+.vhead-top { display: flex; align-items: center; gap: var(--s2); min-height: var(--tap); }
+/* The ticket this file belongs to is the only way back, so its label shows
+   on the phone too, where the ticket page hides its own behind an icon. */
+.vhead-top .back-t { display: inline; }
+.vtitle {
+  font: 700 var(--t-lg)/var(--lh-tight) var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.vmeta { font-size: var(--t-sm); color: var(--ink-2); }
+.vtools { display: flex; flex-wrap: wrap; gap: var(--s1); margin-top: var(--s2); }
+.vtools .btn { gap: var(--s1); padding-inline: 12px; }
+.vbody { padding-top: var(--s5); }
+.vnote { font-size: var(--t-md); color: var(--ink-2); }
+
+/* Plain text and diffs: wrapped, never sideways-scrolling, because a long
+   line in a document is read where it falls. */
+.vtext {
+  font: 400 var(--t-sm)/1.55 var(--font-mono); white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r2);
+  padding: var(--s3) var(--s4);
+}
+
+/* A diff is one block element per line, so a stripe of colour runs the full
+   width.  The newline the template writes after each line is there for the
+   copy button: it makes the <pre>'s text the diff itself.  Under
+   white-space: pre-wrap each of those newlines would render as a blank line
+   between two stripes, so the <pre> collapses whitespace and each line keeps
+   it instead.  min-height keeps an empty line (a context line of one space
+   is not empty, but a hand-written patch can have one) as tall as its
+   neighbours. */
+.vdiff { white-space: normal; padding: var(--s2) 0; }
+.vdiff span { display: block; white-space: pre-wrap; padding: 0 var(--s4); min-height: 1.55em; }
+.vdiff .add { background: rgb(46 160 67 / 0.16); }
+.vdiff .del { background: rgb(218 54 51 / 0.16); }
+.vdiff .hunk { color: var(--link); background: var(--sunken); }
+.vdiff .file-header { font-weight: 700; color: var(--ink-2); }
+@container sym (min-width: 800px) {
+  .vtitle { font-size: var(--t-xl); }
+  .viewer { padding: 0 max(var(--s7), calc((100% - var(--measure)) / 2)) var(--s7); }
 }

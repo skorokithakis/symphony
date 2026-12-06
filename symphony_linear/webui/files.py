@@ -15,6 +15,7 @@ downloading all of it first.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 
@@ -44,6 +45,27 @@ _RANGE_RE = re.compile(r"bytes=(\d{0,18})-(\d{0,18})\Z")
 #: same way as the whole file, because it is the same private file.
 _INLINE_CACHE = ("Cache-Control", "private, max-age=3600")
 
+#: Stored-name extensions the document viewer can show, and how it shows them.
+#: Like the two content-type tables this is an extension allowlist decided from
+#: the stored name, never from the file's bytes.  An HTML or SVG file is
+#: deliberately absent: the viewer renders Markdown as this origin's own page,
+#: and a document type has no business being one of the viewable kinds.
+_VIEW_KINDS: dict[str, str] = {
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".diff": "diff",
+    ".patch": "diff",
+    ".txt": "text",
+    ".log": "text",
+    ".py": "text",
+    ".js": "text",
+    ".json": "text",
+    ".yaml": "text",
+    ".yml": "text",
+    ".toml": "text",
+    ".csv": "text",
+}
+
 
 def media_type_and_disposition(stored_name: str) -> tuple[str, str | None]:
     """Return the response content type and disposition for a stored name.
@@ -59,6 +81,19 @@ def media_type_and_disposition(stored_name: str) -> tuple[str, str | None]:
     if inline_type is not None:
         return inline_type, None
     return "application/octet-stream", _CONTENT_DISPOSITION.format(stored_name)
+
+
+def view_kind(stored_name: str) -> str | None:
+    """Return how the document viewer shows *stored_name*, or ``None``.
+
+    The result is ``"markdown"``, ``"diff"`` or ``"text"``; ``None`` means the
+    viewer refuses the file and it stays a plain download.  This is the one
+    rule for that decision: the viewer's two routes, the file chips and the
+    Markdown link rewrite all ask here, so a chip can never promise a page the
+    viewer would answer 404 for.  The match is case-insensitive, like the two
+    content-type lookups.
+    """
+    return _VIEW_KINDS.get(os.path.splitext(stored_name)[1].lower())
 
 
 def _parse_range(value: str | None) -> tuple[int | None, int | None] | None:
@@ -155,7 +190,12 @@ def _serve_audio(data: bytes, content_type: str, range_value: str | None) -> Res
 
 @dataclass(frozen=True)
 class FileChip:
-    """One uploaded file, formatted for a template."""
+    """One uploaded file, formatted for a template.
+
+    ``url`` is where the chip's link goes: ``/view/`` for a file the document
+    viewer shows, and the ``/files/`` URL otherwise (an image thumbnail's
+    source, an audio player's stream or a download).
+    """
 
     ticket_id: str
     stored_name: str
@@ -175,13 +215,26 @@ def format_size(size: int) -> str:
     return f"{size / (1024 * 1024):.1f} MB"
 
 
+def file_url(route: str, ticket_id: str, stored_name: str) -> str:
+    """Return ``/<route>/<ticket>/<stored-name>`` for a stored file."""
+    return f"/{route}/{ticket_id}/{stored_name}"
+
+
 def chip_for(ticket_id: str, record: LocalFile) -> FileChip:
-    """Build the display chip for one stored file."""
+    """Build the display chip for one stored file.
+
+    A viewable document links to the viewer.  That is also what keeps the
+    chip de-duplication in ``ticket._file_chips`` working: a Markdown link to
+    the same file is rewritten to the same ``/view/`` URL by
+    ``markdown._rewrite_view_links``, so the page does not show the link and a
+    chip for one file.
+    """
+    route = "view" if view_kind(record.name) is not None else "files"
     return FileChip(
         ticket_id=ticket_id,
         stored_name=record.name,
         name=record.original_name,
-        url=f"/files/{ticket_id}/{record.name}",
+        url=file_url(route, ticket_id, record.name),
         size=format_size(record.size),
         image=image_content_type(record.name) is not None,
         audio=audio_content_type(record.name) is not None,
