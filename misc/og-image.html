@@ -1,0 +1,79 @@
+<!doctype html>
+<!--
+  Source of site/og.png, the OpenGraph and Twitter card image of the project
+  page. It is a committed PNG rather than something rendered at deploy time,
+  because the site has no build step and the image changes only when the icon,
+  the font or the tagline does. Regenerate it from the repository root with:
+
+    google-chrome --headless=new --hide-scrollbars --allow-file-access-from-files \
+      --user-data-dir="$(mktemp -d)" --window-size=1200,630 \
+      --screenshot=site/og.png "file://$PWD/misc/og-image.html"
+
+  1200x630 is the size Facebook, LinkedIn, Slack and X all crop to without
+  letterboxing. The colours match the dark end of the icon's gradient and the
+  site's muted text, so the icon's own tile blends into the background.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <style>
+    @font-face {
+      font-family: "Atkinson Hyperlegible Mono";
+      font-weight: 400 600;
+      src: url("../symphony_linear/webui/static/fonts/atkinson-hyperlegible-mono.woff2") format("woff2");
+    }
+
+    @font-face {
+      font-family: "Atkinson Hyperlegible Next";
+      font-weight: 400 700;
+      src: url("../symphony_linear/webui/static/fonts/atkinson-hyperlegible-next.woff2") format("woff2");
+    }
+
+    html,
+    body {
+      margin: 0;
+      width: 1200px;
+      height: 630px;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 44px;
+      background: #0c0c1a;
+      color: #ececf6;
+    }
+
+    .lockup {
+      display: flex;
+      align-items: center;
+      gap: 48px;
+    }
+
+    .icon {
+      width: 224px;
+      height: 224px;
+    }
+
+    /* Same face and weight as the site header's wordmark. */
+    .wordmark {
+      font: 600 152px/1 "Atkinson Hyperlegible Mono";
+      letter-spacing: -0.01em;
+    }
+
+    .tagline {
+      font: 400 56px/1 "Atkinson Hyperlegible Next";
+      color: #ababc2;
+    }
+  </style>
+</head>
+<body>
+  <div class="lockup">
+    <img class="icon" src="icon.svg" alt="">
+    <span class="wordmark">Symphony</span>
+  </div>
+  <div class="tagline">Your coding agents, in concert</div>
+</body>
+</html>
