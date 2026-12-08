@@ -117,7 +117,13 @@
     label in data-outline.  It is plain text that Jinja escapes, never safe
     HTML, because it is derived from a body anyone can write.  The attribute
     is rendered even when the label is empty, so the page script finds it on
-    every conversation entry alike. #}
+    every conversation entry alike.
+
+    Both a human message and an agent reply put their body in an .entry-b
+    wrapper under a header that stays outside the box.  The stylesheet tells
+    the two apart by the entry's kind class (.entry--user .entry-b is the
+    filled note, .entry--agent > .entry-b the outlined box), so the wrapper
+    itself carries no kind of its own. #}
 {% macro entry(entry) -%}
 {% if entry.kind == "user" %}
 <article class="entry entry--user" data-outline="{{ entry.label }}">
@@ -139,8 +145,7 @@
       {{ speak(entry) }}
     </span>
   </header>
-  <div class="md">{{ entry.html|safe }}</div>
-  {{ file_list(entry.files) }}
+  <div class="entry-b"><div class="md">{{ entry.html|safe }}</div>{{ file_list(entry.files) }}</div>
 </article>
 {% elif entry.kind == "notice" %}
 <p class="notice">{{ new_badge(entry) }}<span>{{ entry.notice }}</span><time datetime="{{ entry.created_at }}" data-format="time">{{ entry.clock }}</time></p>
