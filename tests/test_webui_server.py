@@ -29,6 +29,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from symphony_linear.config import AppConfig
 from symphony_linear.local_tracker import (
     STATE_DONE,
+    WEB_UI_ROUTE_SEGMENTS,
     STATE_DRAFT,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
@@ -41,7 +42,7 @@ from symphony_linear.webui import templates
 from symphony_linear.webui.agent_api import _GUIDE_PATH
 from symphony_linear.webui.http_types import Request, Response, Route
 from symphony_linear.webui.push import PUBLIC_ICON_URL
-from symphony_linear.webui.routes import ROUTES
+from symphony_linear.webui.routes import ROUTES, routes_for
 from symphony_linear.webui.server import _CSP, WebUIServer
 from symphony_linear.webui.views import display_title, short_repo
 
@@ -2206,3 +2207,21 @@ class TestWebPush:
         assert status == 400
         assert "https" in json.loads(body)["error"]
         assert store.subscriptions() == []
+
+
+def test_route_segments_match_the_reply_link_check() -> None:
+    # ``local_tracker`` keeps its own copy of the first path segment of every
+    # route (conditional ones included), because it must not import the web
+    # layer. A route that is added
+    # here without a matching entry there makes a reply's working link carry
+    # a wrong "not attached" line.
+    routes = routes_for(_config(soniox_api_key="key", anthropic_api_key="key"))
+    segments = {
+        route.pattern.pattern.removeprefix("^/")
+        .split("/", 1)[0]
+        .removesuffix("$")
+        .replace("\\.", ".")
+        for route in routes
+    }
+
+    assert segments == set(WEB_UI_ROUTE_SEGMENTS)

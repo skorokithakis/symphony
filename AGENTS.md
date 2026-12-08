@@ -1393,9 +1393,21 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   live process swapped in meanwhile survives.  A crash between the persist and
   the unlinks can attach a file twice later, which is accepted.  Links are
   rewritten by exact text match on `](<prefix>/<name>)` to
-  `](/files/<ticket>/<stored-name>)`, never by Markdown parsing, and each
-  skipped file and each distinct unresolved name gets one plain line appended
-  (link text is left as written).  Only `_post_final_message` collects: error,
+  `](/files/<ticket>/<stored-name>)`, never by Markdown parsing.  The prefix
+  is the sandbox path the agent was told to use, plus two aliases of the same
+  directory: the host outbox path (`ReplyFiles.host_dir`) and that path with
+  only its parent resolved, because inside bwrap the ticket directory is also
+  visible at its real host path (the outbox's own name is not resolved: the
+  agent controls it and may make it a symlink).  Each skipped file and each
+  distinct unresolved name under any of those prefixes gets one plain line
+  appended (link text is left as written).
+  Any other link target that starts with `/` (not `//`) and whose first path
+  segment is not a web UI route (`WEB_UI_ROUTE_SEGMENTS`, a deliberate copy of
+  the route table's first segments, since `local_tracker` must not import the
+  web layer) gets one line, `<target>: not attached, only outbox files are`;
+  the daemon never opens such a path to check (that scan alone reads the
+  destination with balanced parentheses and drops a link title).  Only
+  `_post_final_message` collects: error,
   notice and QA comments never do, and a failed or stopped turn's files wait in
   the outbox for the next final reply.  Do not loosen the pinned descriptor,
   the open flags or the nlink check.

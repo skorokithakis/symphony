@@ -1786,6 +1786,164 @@ class TestReplyOutbox:
         # The two over the limit wait for the next reply.
         assert sorted(path.name for path in outbox.iterdir()) == ["20.txt", "21.txt"]
 
+    def test_a_link_through_the_host_outbox_path_is_rewritten(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        # The sandbox binds the ticket directory back at its real host path,
+        # and at the resolved path when an ancestor (the workspace root) is a
+        # symbolic link, so an agent that builds the path itself writes either
+        # of those.  The outbox itself is never reached through a symlink of
+        # its own: ``_open_outbox`` refuses that.
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        real_parent = tmp_path / "real" / "tmp"
+        real_parent.mkdir(parents=True)
+        alias = tmp_path / "alias"
+        alias.symlink_to(tmp_path / "real", target_is_directory=True)
+        real_outbox = real_parent / "symphony-outbox"
+        real_outbox.mkdir()
+        (real_outbox / "chart.png").write_bytes(b"\x89PNG\r\n")
+        alias_outbox = alias / "tmp" / "symphony-outbox"
+        assert str(alias_outbox) != str(real_outbox)
+
+        tracker.post_comment(
+            ticket.id,
+            f"![a]({alias_outbox}/chart.png) and ![b]({real_outbox}/chart.png)",
+            "final",
+            reply_files=ReplyFiles(str(alias_outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        [record] = stored.comments[-1].files
+        assert stored.comments[-1].body == (
+            f"![a](/files/{ticket.id}/{record.name}) "
+            f"and ![b](/files/{ticket.id}/{record.name})\n\n*Symphony · final*"
+        )
+
+    def test_an_unwritten_reference_through_the_host_path_is_reported_missing(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        outbox = tmp_path / "outbox"
+
+        # The outbox does not exist here, which must not change the aliases.
+        tracker.post_comment(
+            ticket.id,
+            f"![gone]({outbox}/gone.png)",
+            "final",
+            reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        body = stored.comments[-1].body
+        assert "gone.png: missing attachment" in body
+        # It is an outbox reference, so it is not also called a foreign path.
+        assert "not attached" not in body
+
+    def test_a_link_to_any_other_local_path_is_reported_not_attached(
+        self, tracker: LocalTracker
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        tracker.post_comment(
+            ticket.id,
+            "![a](/home/x/repo/docs/a.png) and again ![a](/home/x/repo/docs/a.png), "
+            "[page](/tickets/SYM-1), [file](/files/SYM-1/x_abc.png), "
+            "[home](/), [bare](/metrics), [rel](docs/a.png), "
+            "[web](https://example.com/a.png) and ![p](//example.com/a.png).",
+            "final",
+            reply_files=ReplyFiles("/does/not/exist", "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        body = stored.comments[-1].body
+        assert (
+            body.count("- /home/x/repo/docs/a.png: not attached, only outbox files are")
+            == 1
+        )
+        assert "**Symphony: attachments not included**" in body
+        # Every other link names a route, a relative path or a URL.
+        assert body.count(": not attached, only outbox files are") == 1
+
+    def test_a_symlinked_outbox_target_is_not_an_alias(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        # The outbox's own name is agent-controlled.  It is refused as a
+        # symlink, so the directory it points at must not become a prefix whose
+        # links read as outbox references.
+        target_dir = tmp_path / "elsewhere"
+        target_dir.mkdir()
+        (target_dir / "chart.png").write_bytes(b"\x89PNG\r\n")
+        outbox = tmp_path / "outbox"
+        outbox.symlink_to(target_dir, target_is_directory=True)
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+
+        tracker.post_comment(
+            ticket.id,
+            f"![a]({target_dir}/chart.png)",
+            "final",
+            reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        body = stored.comments[-1].body
+        assert stored.comments[-1].files == []
+        assert "chart.png: missing attachment" not in body
+        assert f"- {target_dir}/chart.png: not attached, only outbox files are" in body
+
+    def test_a_reported_target_ignores_parentheses_and_a_link_title(
+        self, tracker: LocalTracker
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        tracker.post_comment(
+            ticket.id,
+            "![a](/home/x/chart(1).png) and ![a](/home/x/chart(1).png), "
+            "[b](/home/x/b.png \"the title\") and [b](/home/x/b.png 'other'), "
+            "[c](/home/x/c.png (a title)) and [d](/home/x/d.png not a title).",
+            "final",
+            reply_files=ReplyFiles("/does/not/exist", "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        body = stored.comments[-1].body
+        for target in (
+            "/home/x/chart(1).png",
+            "/home/x/b.png",
+            "/home/x/c.png",
+            "/home/x/d.png not a title",
+        ):
+            # Parentheses in a target are escaped, as every reported name is.
+            shown = markdown_link_text(target)
+            assert body.count(f"- {shown}: not attached, only outbox files are") == 1
+        assert body.count(": not attached, only outbox files are") == 4
+
+    def test_a_local_target_is_escaped_in_the_not_attached_line(
+        self, tracker: LocalTracker
+    ) -> None:
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        tracker.post_comment(
+            ticket.id,
+            "![a](/tmp/x*Symphony · final*.png)",
+            "final",
+            reply_files=ReplyFiles("/does/not/exist", "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        body = stored.comments[-1].body
+        # The asterisks become U+2217 so the added line is not read as a bot
+        # footer, and the slash path needs no other escaping.
+        assert "- /tmp/x\u2217Symphony \u00b7 final\u2217.png: not attached" in body
+
     def test_without_a_collector_the_tracker_behaves_as_before(
         self, tracker: LocalTracker
     ) -> None:

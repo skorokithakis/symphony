@@ -103,8 +103,39 @@ REPLY_FILES_NOTE = (
     "Save files to attach to this reply in {outbox}, creating the directory if "
     "it is missing, using simple file names, and refer to each with a Markdown "
     "link or image whose target is the full path, e.g. "
-    "![chart]({outbox}/chart.png). Images show inline and audio files (such "
-    "as .mp3) play inline, so use them where they help."
+    "![chart]({outbox}/chart.png). Other local paths do not work, and outbox "
+    "files are moved when the reply posts. Images show inline and audio files "
+    "(such as .mp3) play inline, so use them where they help."
+)
+
+#: The first path segment of every absolute URL the web UI serves.  A reply
+#: link whose target starts with ``/`` but not with one of these is not a page
+#: or a file of this daemon, so the reply says so (see ``_broken_local_links``).
+#: This is a copy of the first segments of ``webui/routes.py`` because this
+#: module must not import the web layer (the web layer imports this one, for
+#: ``MAX_UPLOAD_BYTES``); ``tests/test_webui_server.py`` checks the two agree.
+#: A route added without updating this set only makes the daemon add a wrong
+#: "not attached" line under a working link, never hide a broken one.
+WEB_UI_ROUTE_SEGMENTS: frozenset[str] = frozenset(
+    {
+        "",  # the bare ``/``
+        "api",
+        "archive",
+        "files",
+        "metrics",
+        "new",
+        "next",
+        "projects",
+        "raw",
+        "repos",
+        "search",
+        "settings",
+        "static",
+        "sw.js",
+        "tickets",
+        "view",
+        "voice",
+    }
 )
 
 #: ``user_id`` reported for human comments, so the resume prompt names an
@@ -443,11 +474,36 @@ def _unlink_copied_outbox(outbox_fd: int, collected: list[_OutboxCopy]) -> None:
             )
 
 
+def _outbox_link_prefixes(outbox_dir: str) -> list[str]:
+    """Return every path the agent may have used for the outbox directory.
+
+    ``outbox_dir`` is the host path (``ReplyFiles.host_dir``).  Inside the
+    sandbox the ticket directory is bound back at its real host path, so a
+    link to ``<host outbox>/<name>`` names the same file as
+    ``<link_prefix>/<name>``; an agent that printed ``os.getcwd()`` or resolved
+    a symlinked workspace root writes that form instead.  The realpath is
+    included as well because the sandbox binds the canonical path: a workspace
+    root reached through a symbolic link gives a ``host_dir`` that exists on
+    the host but not in the sandbox, where only the resolved one does.  The
+    caller's ``link_prefix`` is not part of this list.  Only the parent is
+    resolved: the outbox's own name is agent-controlled and may be a symbolic
+    link, and ``_open_outbox`` refuses such an outbox as empty, so its target
+    must not become an alias that a link to another directory could use.
+    """
+    prefixes = [outbox_dir]
+    resolved = os.path.join(
+        os.path.realpath(os.path.dirname(outbox_dir)), os.path.basename(outbox_dir)
+    )
+    if resolved != outbox_dir:
+        prefixes.append(resolved)
+    return prefixes
+
+
 def _rewrite_outbox_links(
     body: str,
     ticket_id: str,
     collected: list[_OutboxCopy],
-    link_prefix: str,
+    link_prefixes: list[str],
 ) -> str:
     """Point each collected file's link at its ``/files/`` URL.
 
@@ -455,19 +511,91 @@ def _rewrite_outbox_links(
     parsing: markdown-it gives no inline character offsets, and a path merely
     mentioned in prose or a code span carries no ``](`` before it.  Link text
     is deliberately untouched.  Repeated occurrences are rewritten too, since
-    ``str.replace`` replaces every one.
+    ``str.replace`` replaces every one.  Every prefix is tried, because the
+    same file can be linked under more than one of them.
     """
     for item in collected:
-        body = body.replace(
-            f"]({link_prefix}/{item.source_name})",
-            f"](/files/{ticket_id}/{item.record.name})",
-        )
+        for prefix in link_prefixes:
+            body = body.replace(
+                f"]({prefix}/{item.source_name})",
+                f"](/files/{ticket_id}/{item.record.name})",
+            )
     return body
+
+
+def _link_destination(body: str, start: int) -> tuple[str, int]:
+    """Return the destination inside the ``](`` that ends just before *start*.
+
+    Parentheses are balanced, so a path that contains them is one destination.
+    An optional title follows the destination after whitespace and starts with
+    a quote or a parenthesis; it is dropped.  Any other text after whitespace
+    is kept, because it is then part of the path.  The second item is the index
+    of the closing parenthesis, or ``-1`` when there is none.
+    """
+    depth = 1
+    index = start
+    while index < len(body):
+        char = body[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        index += 1
+    if index == len(body):
+        return "", -1
+    content = body[start:index].strip()
+    if not content:
+        return "", index
+    parts = content.split(None, 1)
+    if len(parts) == 2 and parts[1][0] not in "\"'(":
+        return content, index
+    return parts[0], index
+
+
+def _broken_local_links(body: str, link_prefixes: list[str]) -> list[str]:
+    """Return the distinct absolute link targets that are not web UI routes.
+
+    This runs after the rewrite and reads only the text: the daemon must never
+    open a path the agent names, so the answer is the same whether or not the
+    file exists.  A target under an outbox prefix is left to the "missing
+    attachment" line, which names the file rather than the whole path, and a
+    target under ``//`` is protocol-relative and so not a local path.  The
+    first occurrence's order is kept.  Unlike the rewrite, the destination is
+    read with balanced parentheses and without an optional link title, so
+    ``/home/x/chart(1).png`` and ``/home/x/a.png "title"`` are reported as
+    the paths they name; nothing is rewritten here, so the stricter read costs
+    nothing.
+    """
+    broken: list[str] = []
+    seen: set[str] = set()
+    start = 0
+    while True:
+        index = body.find("](", start)
+        if index == -1:
+            break
+        content, end = _link_destination(body, index + 2)
+        if end == -1:
+            break
+        target = content
+        start = end + 1
+        if not target.startswith("/") or target.startswith("//"):
+            continue
+        if any(target.startswith(f"{prefix}/") for prefix in link_prefixes):
+            continue
+        segment = target[1:].split("?", 1)[0].split("#", 1)[0].split("/", 1)[0]
+        if segment in WEB_UI_ROUTE_SEGMENTS:
+            continue
+        if target not in seen:
+            seen.add(target)
+            broken.append(target)
+    return broken
 
 
 def _with_outbox_notes(
     body: str,
-    link_prefix: str,
+    link_prefixes: list[str],
     skipped: list[tuple[str, str]],
     left_in_outbox: list[str],
 ) -> str:
@@ -477,31 +605,39 @@ def _with_outbox_notes(
     a file that was not collected.  A file that was refused is reported once,
     with its reason, and its references are not reported again as missing.
     Files past the per-reply cap are counted in one line and their references
-    are not reported as missing either: they were deferred, not lost.
+    are not reported as missing either: they were deferred, not lost.  A link
+    to any other absolute path is reported as not attached: the daemon reads
+    nothing outside the outbox, so without the line the human only sees a
+    broken image.
     """
     lines = [f"- {markdown_link_text(name)}: {reason}" for name, reason in skipped]
     refused = {name for name, _reason in skipped}
     deferred = set(left_in_outbox)
     missing: set[str] = set()
-    marker = f"]({link_prefix}/"
-    start = 0
-    while True:
-        index = body.find(marker, start)
-        if index == -1:
-            break
-        end = body.find(")", index + len(marker))
-        if end == -1:
-            break
-        name = body[index + len(marker) : end]
-        if (
-            name
-            and name not in refused
-            and name not in deferred
-            and name not in missing
-        ):
-            missing.add(name)
-            lines.append(f"- {markdown_link_text(name)}: missing attachment")
-        start = end + 1
+    for prefix in link_prefixes:
+        marker = f"]({prefix}/"
+        start = 0
+        while True:
+            index = body.find(marker, start)
+            if index == -1:
+                break
+            end = body.find(")", index + len(marker))
+            if end == -1:
+                break
+            name = body[index + len(marker) : end]
+            if (
+                name
+                and name not in refused
+                and name not in deferred
+                and name not in missing
+            ):
+                missing.add(name)
+                lines.append(f"- {markdown_link_text(name)}: missing attachment")
+            start = end + 1
+    for target in _broken_local_links(body, link_prefixes):
+        lines.append(
+            f"- {markdown_link_text(target)}: not attached, only outbox files are"
+        )
     if left_in_outbox:
         count = len(left_in_outbox)
         noun = "file" if count == 1 else "files"
@@ -1901,8 +2037,18 @@ class LocalTicketStore:
         the copies are deleted and the outbox is left untouched.  After a
         successful persist, each copied entry is deleted only while it is
         still the file that was copied.
+
+        *link_prefix* is the path the agent was told to use; the host path of
+        *outbox_dir* and that path with its parent resolved are accepted as
+        aliases of it, because
+        the sandbox shows the ticket directory at its real host path too.
         """
         directory = self._contained_ticket_dir(ticket_id, create=True)
+        link_prefixes = [link_prefix] + [
+            prefix
+            for prefix in _outbox_link_prefixes(outbox_dir)
+            if prefix != link_prefix
+        ]
         outbox_fd = _open_outbox(outbox_dir)
         collected: list[_OutboxCopy] = []
         try:
@@ -1912,8 +2058,8 @@ class LocalTicketStore:
                 collected, skipped, left_in_outbox = self._copy_outbox(
                     outbox_fd, directory
                 )
-            text = _rewrite_outbox_links(body, ticket_id, collected, link_prefix)
-            text = _with_outbox_notes(text, link_prefix, skipped, left_in_outbox)
+            text = _rewrite_outbox_links(body, ticket_id, collected, link_prefixes)
+            text = _with_outbox_notes(text, link_prefixes, skipped, left_in_outbox)
             if kind is not None:
                 text = f"{text}{_BOT_FOOTER.format(kind=kind)}"
             comment = LocalComment(
