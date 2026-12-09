@@ -132,12 +132,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   state named "Needs Input". The same applies to GitHub, where the internal
   status is separate from the project's Status field value, and to the web UI
   backend, whose *tracker* states are named `Draft`, `In Progress`,
-  `Needs Input`, `QA` and `Done` (fixed strings in `local_tracker.py`) but are
-  still a different thing from the internal status.
+  `Needs Input`, `QA`, `Parked` and `Done` (fixed strings in `local_tracker.py`)
+  but are still a different thing from the internal status.
 - **The daemon polls tickets in `in_progress_state`, `needs_input_state`, and
   (if configured) `qa_state`** (see `_fetch_triggered_issues`). The built-in
   backend has no such config: `LocalTracker` always polls `In Progress`,
-  `Needs Input` and `QA`, and never `Draft` or `Done`. When a human
+  `Needs Input` and `QA`, and never `Draft`, `Parked` or `Done`. When a human
   comments on a `needs_input` ticket, `_resume_pipeline` transitions it back
   to `in_progress` itself — users don't need to do that manually. Human
   comments on a ticket in `qa_state` also trigger the normal resume pipeline:
@@ -1154,8 +1154,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `Sym.setCanReload` check, again on every later JSON response.  A page without
   a registration never auto-reloads: the editor, settings and voice pages
   deliberately do not register, and a page that does not poll (the search page
-  included) simply gets the new version on its next load.  `home.js` (home and
-  archive) always allows it.
+  included) simply gets the new version on its next load.  `home.js` (home,
+  archive and parked) always allows it.
   `ticket.js` allows it only when the reply has no unsaved text, no draft save,
   Send, Retry or state action is in flight, no upload, dictation or speech is
   active, no text field has focus and no failed upload waits to be retried;

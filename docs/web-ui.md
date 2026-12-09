@@ -98,32 +98,33 @@ symphony.example.com {
 ## Moving around
 
 The web UI has two layouts. On a wide screen the left rail carries a search
-field above the New ticket button, then Tickets, Archive, Projects and
+field above the New ticket button, then Tickets, Archive, Parked, Projects and
 Settings. On a phone the bottom dock keeps three controls within thumb reach:
 Tickets, More and New ticket. **More** opens a small menu above the dock with
-Archive and Projects. The link to the page you are on is hidden on a phone and
-highlighted on the wide screen, and on a phone Search and Settings move into
-the page header instead, as a magnifying glass and a gear. The ticket page and
-the editor hide the phone dock and header, so search and settings are reached
-from a list page there.
+Archive, Parked and Projects. The link to the page you are on is hidden on a
+phone and highlighted on the wide screen, and on a phone Search and Settings
+move into the page header instead, as a magnifying glass and a gear. The ticket
+page and the editor hide the phone dock and header, so search and settings are
+reached from a list page there.
 
-With a keyboard, `g` followed by `t`, `a`, `f`, `p` or `s` opens Tickets,
-Archive, Search, Projects or Settings from any page. On a wide screen `g f`
-puts the cursor in the rail's search field and selects its text, so typing
+With a keyboard, `g` followed by `t`, `a`, `k`, `f`, `p` or `s` opens Tickets,
+Archive, Parked, Search, Projects or Settings from any page. On a wide screen
+`g f` puts the cursor in the rail's search field and selects its text, so typing
 replaces the previous query; on a phone it opens the Search page
 with its field focused. Those keys work on a phone too, including while the More
 menu is closed, and `?` shows every shortcut.
 
 ## Tickets and states
 
-Tickets are in one of five fixed states:
+Tickets are in one of six fixed states:
 
 | State | What it means | Actions |
 |---|---|---|
 | Draft | an idea in the editor; nothing has run | Start, Discard |
 | In Progress | the agent is working | Stop |
-| Needs Input | the agent has replied and is waiting for you | Send, Done and Send to QA in the Change state menu, Retry in the newest error alert (after a failed turn) |
-| QA | your `.symphony/serve` script is running | Send, Done and Back to Needs Input in the Change state menu |
+| Needs Input | the agent has replied and is waiting for you | Send, Done, Park and Send to QA in the Change state menu, Retry in the newest error alert (after a failed turn) |
+| QA | your `.symphony/serve` script is running | Send, Done, Park and Back to Needs Input in the Change state menu |
+| Parked | set aside for later; the daemon has stopped working on it | Reopen |
 | Done | finished and archived | Reopen |
 
 - **Start** validates the editor and moves the Draft to In Progress. The
@@ -136,10 +137,10 @@ Tickets are in one of five fixed states:
 - **Stop** moves an In Progress ticket back to Needs Input. Any in-flight turn
   is killed on the next tick.
 - **Change state** is the button with two opposite arrows, to the right of the
-  Model select. It opens the ticket's other state actions: Done and Send to QA
-  in Needs Input, Done and Back to Needs Input in QA. It is absent in In
-  Progress, and the `s d`, `s q` and `s n` shortcuts work whether the menu is
-  open or closed.
+  Model select. It opens the ticket's other state actions: Done, Park and Send
+  to QA in Needs Input, Done, Park and Back to Needs Input in QA. It is absent
+  in In Progress, and the `s d`, `s p`, `s q` and `s n` shortcuts work whether
+  the menu is open or closed.
 - **Send to QA** moves a Needs Input ticket to QA without posting the composer
   text. If the repo has a `.symphony/serve` script, the daemon starts it, as
   described under [Manual QA](configuration.md#manual-qa); QA is always enabled for this
@@ -148,11 +149,15 @@ Tickets are in one of five fixed states:
   workspace has uncommitted or unpushed work, or a stash, the daemon refuses
   the first time: it posts a comment telling you what is at risk and moves the ticket
   back to Needs Input. Moving it to Done a second time deletes the workspace.
-- **Reopen** moves a Done ticket back to work. If the daemon still tracks the
-  ticket, it goes to Needs Input, so a reply resumes the session through the
-  normal path. If it does not (the cleanup tick already ran), it goes to In
-  Progress: the daemon's new-ticket pipeline picks it up and itself ends in
-  Needs Input, with or without a session snapshot. On that path Send is
+- **Park** behaves like Done — it stops tracking the ticket and cleans up its
+  workspace, with the same refusal while the workspace is dirty — but the
+  ticket keeps its place on its own Parked page until you reopen it. Use it for
+  work you are setting aside rather than finishing.
+- **Reopen** moves a Done or Parked ticket back to work. If the daemon still
+  tracks the ticket, it goes to Needs Input, so a reply resumes the session
+  through the normal path. If it does not (the cleanup tick already ran), it
+  goes to In Progress: the daemon's new-ticket pipeline picks it up and itself
+  ends in Needs Input, with or without a session snapshot. On that path Send is
   unavailable until the first turn ends.
 - **Discard** deletes a Draft, its text and its uploaded files. Its number is
   never reused.
@@ -210,8 +215,8 @@ somewhere in the ticket's title, description, your comments or the agent's
 replies, case-insensitively; the words may be spread across fields, so
 `importer dry-run` finds a ticket whose title says "Add --dry-run" and whose
 description names the importer. There is no ranking, query syntax or paging:
-results are newest activity first, and Done tickets are included, so the state
-tag on each row tells you which state it is in.
+results are newest activity first, and Done and Parked tickets are included, so
+the state tag on each row tells you which state it is in.
 
 A result says where the match was: **Title**, or a **Description** or
 **Comment** excerpt around the first matching word, with every query word in
@@ -225,10 +230,10 @@ same matching rule; see [Agent API](#agent-api).
 
 ## Reply composer
 
-Every started ticket except a Done one has a reply box. It stays editable while
-the agent works, and its text is saved on the server, so a reload or another
-device sees the same draft. While the ticket is In Progress, **Stop** replaces
-Send as the primary action; Send returns when the turn finishes. In QA,
+Every started ticket except a Done or Parked one has a reply box. It stays
+editable while the agent works, and its text is saved on the server, so a reload
+or another device sees the same draft. While the ticket is In Progress, **Stop**
+replaces Send as the primary action; Send returns when the turn finishes. In QA,
 sending resumes the agent, which pulls the ticket out of QA. On the next tick
 the daemon stops the serve and runs the repo's `.symphony/stop` script, if
 there is one.
@@ -769,8 +774,8 @@ What an agent can do:
 
 - **Tickets:** list them (filtered by `state`, `updated_since` and `q`), read
   one with its comments, create one as a Draft or started straight away, edit,
-  start or delete a Draft, stop it, send it to QA, mark it Done, reopen it,
-  and reply to the agent.
+  start or delete a Draft, stop it, send it to QA, mark it Done, park it, reopen
+  it, and reply to the agent.
 - **Files:** upload one file per request to a Draft's description, delete a
   description file, and download any file registered on a ticket (including
   the files on its comments). The files the agent sees are Markdown links

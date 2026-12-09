@@ -228,9 +228,11 @@
 <div class="state-menu" id="state-menu" role="menu" aria-labelledby="state-menu-button" data-shortcut-menu hidden>
   {% if page.ticket.state == "Needs Input" %}
   <button class="btn menu-item" type="submit" form="ticket-state-done" role="menuitem" id="act-done" data-shortcut="sd" data-shortcut-key="d" title="Done (s d)">Done</button>
+  <button class="btn menu-item" type="submit" form="ticket-state-park" role="menuitem" id="act-park" data-shortcut="sp" data-shortcut-key="p" title="Park (s p)">Park</button>
   <button class="btn menu-item" type="submit" form="ticket-state-qa" role="menuitem" id="act-qa" data-shortcut="sq" data-shortcut-key="q" title="Send to QA (s q)">Send to QA</button>
   {% elif page.ticket.state == "QA" %}
   <button class="btn menu-item" type="submit" form="ticket-state-done" role="menuitem" id="act-done" data-shortcut="sd" data-shortcut-key="d" title="Done (s d)">Done</button>
+  <button class="btn menu-item" type="submit" form="ticket-state-park" role="menuitem" id="act-park" data-shortcut="sp" data-shortcut-key="p" title="Park (s p)">Park</button>
   <button class="btn menu-item" type="submit" form="ticket-state-needs-input" role="menuitem" id="act-needs-input" data-shortcut="sn" data-shortcut-key="n" title="Back to Needs Input (s n)">Back to Needs Input</button>
   {% endif %}
 </div>
@@ -310,7 +312,7 @@
    implements a menu.  From 800 px up the More button goes and the popover
    container becomes part of the rail's link column (``display: contents``),
    which is why the DOM order here is already the rail's order: Tickets,
-   Archive, Projects, Settings.
+   Archive, Parked, Projects, Settings.
 
    Search is a field rather than a destination on the wide layout, so the
    plain GET form comes first and sits above New ticket in the rail.  It is
@@ -337,6 +339,7 @@
     <button class="dock-link dock-link--more" type="button" popovertarget="dock-more">More</button>
     <div class="dock-more" id="dock-more" popover>
       <a class="dock-link" data-shortcut="ga" data-shortcut-key="a" title="Archive (g a)" href="/archive"{% if current == "archive" %} aria-current="page"{% endif %}>Archive</a>
+      <a class="dock-link" data-shortcut="gk" data-shortcut-key="k" title="Parked (g k)" href="/parked"{% if current == "parked" %} aria-current="page"{% endif %}>Parked</a>
       <a class="dock-link" data-shortcut="gp" data-shortcut-key="p" title="Projects (g p)" href="/projects"{% if current == "repos" %} aria-current="page"{% endif %}>Projects</a>
       <a class="dock-link dock-link--settings" data-shortcut="gs" data-shortcut-key="s" title="Settings (g s)" href="/settings"{% if current == "settings" %} aria-current="page"{% endif %}>Settings</a>
     </div>
@@ -348,7 +351,8 @@
 {# One footer, two placements.  The stylesheet shows the dock copy from 800 px
    up, where the rail has room and the dock is a column, and the main copy
    below that.  The main copy follows </main> rather than sitting inside it,
-   because the home and archive poll replaces #home-body's whole content.
+   because the home, archive and parked poll replaces #home-body's whole
+   content.
    The ticket and editor pages only carry the dock one, because their phone
    layout has no room for it and hides the dock. #}
 {% macro site_footer(placement) -%}
@@ -381,14 +385,14 @@
 {% endif %}
 {%- endmacro %}
 
-{% macro archive_body(page) -%}
+{% macro finished_body(page) -%}
 <div>
-  <h1 class="page-t">Archive</h1>
-  <p class="page-sub">Done tickets, newest first.</p>
+  <h1 class="page-t">{{ page.heading }}</h1>
+  <p class="page-sub">{{ page.state }} tickets, newest first.</p>
 </div>
 <section class="group">
   <h2 class="group-h">
-    <span class="state state--done">Done</span>
+    <span class="state {{ page.state_class }}">{{ page.state }}</span>
     <span class="group-n">{{ page.count }}</span>
   </h2>
   {% if page.rows %}
@@ -396,7 +400,7 @@
     {% for row in page.rows %}{{ ticket_row(row) }}{% endfor %}
   </ul>
   {% else %}
-  <p class="group-empty">No done tickets.</p>
+  <p class="group-empty">{{ page.empty_text }}</p>
   {% endif %}
 </section>
 {%- endmacro %}

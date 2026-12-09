@@ -1,4 +1,4 @@
-"""Views for the home and archive pages.
+"""Views for the home, archive and parked pages.
 
 The pages are rendered on the server with Jinja2.  The view models are plain
 data in dataclasses here, which keeps the templates free of formatting rules.
@@ -18,6 +18,7 @@ from symphony_linear.local_tracker import (
     STATE_DRAFT,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
+    STATE_PARKED,
     STATE_QA,
     LocalComment,
     LocalTicket,
@@ -42,12 +43,23 @@ _HOME_GROUPS: tuple[tuple[str, str, str], ...] = (
 )
 
 #: The CSS class of each workflow state's tag.  Taken from the home groups so a
-#: search result's tag cannot disagree with the home page's heading, plus Done,
-#: which the archive page renders separately.
+#: search result's tag cannot disagree with the home page's heading, plus Done
+#: and Parked, which have their own list pages rather than a home group.
 _STATE_CLASSES: dict[str, str] = {
     state: state_class for state, state_class, _ in _HOME_GROUPS
 }
 _STATE_CLASSES[STATE_DONE] = "state--done"
+_STATE_CLASSES[STATE_PARKED] = "state--parked"
+
+#: The finished-ticket pages: the state each one lists, its page heading and
+#: its empty text.  Done and Parked differ only in these labels; the rows, the
+#: poll endpoint shape and the reopen behaviour are identical, so one view and
+#: one template render both.  The page key is the route name: it names the
+#: poll endpoint and the dock link marked current.
+_FINISHED_PAGES: dict[str, tuple[str, str, str]] = {
+    STATE_DONE: ("archive", "Archive", "No done tickets."),
+    STATE_PARKED: ("parked", "Parked", "No parked tickets."),
+}
 
 #: The words a result's match line starts with, keyed by the store's field.
 _MATCH_LABELS: dict[str, str] = {
@@ -141,13 +153,25 @@ class HomeList:
 
 
 @dataclass(frozen=True)
-class ArchiveList:
-    """The Done list, plus the count shown in the tab title."""
+class FinishedList:
+    """A finished-ticket list page (Archive or Parked) and its fingerprint.
+
+    Done and Parked behave identically for the daemon and for the ticket page,
+    so one view model serves both lists.  Only the labels and the route key
+    differ, and both come from ``_FINISHED_PAGES``.
+    """
 
     rows: tuple[Row, ...]
     count: int
     needs_input_count: int
     version: str
+    #: The route key: "archive" for Done, "parked" for Parked.
+    key: str
+    #: The page heading, and the state whose tickets the list holds.
+    heading: str
+    state: str
+    state_class: str
+    empty_text: str
 
 
 @dataclass(frozen=True)
@@ -335,24 +359,38 @@ def home_list(request: Request) -> HomeList:
     )
 
 
-def archive_list(request: Request) -> ArchiveList:
-    """Build the archive page's Done rows and their fingerprint."""
-    done = [
-        ticket
-        for ticket in request.app.store.list_tickets()
-        if ticket.state == STATE_DONE
+def finished_list(request: Request, state: str) -> FinishedList:
+    """Build a finished-ticket list (Done or Parked) and its fingerprint."""
+    key, heading, empty_text = _FINISHED_PAGES[state]
+    tickets = [
+        ticket for ticket in request.app.store.list_tickets() if ticket.state == state
     ]
-    done.sort(key=lambda ticket: _sort_key(ticket.state_changed_at), reverse=True)
+    tickets.sort(key=lambda ticket: _sort_key(ticket.state_changed_at), reverse=True)
     names = repo_names(request.app.store.list_repos())
     # The working/failed row variants belong to the home page; a finished
     # ticket is shown plainly even if a stale StateManager entry lingers.
-    rows = tuple(_row(ticket, None, names) for ticket in done)
-    return ArchiveList(
+    rows = tuple(_row(ticket, None, names) for ticket in tickets)
+    return FinishedList(
         rows=rows,
         count=len(rows),
         needs_input_count=needs_input_count(request),
         version=_fingerprint([asdict(row) for row in rows]),
+        key=key,
+        heading=heading,
+        state=state,
+        state_class=_STATE_CLASSES[state],
+        empty_text=empty_text,
     )
+
+
+def archive_list(request: Request) -> FinishedList:
+    """Build the archive page's Done rows and their fingerprint."""
+    return finished_list(request, STATE_DONE)
+
+
+def parked_list(request: Request) -> FinishedList:
+    """Build the parked page's Parked rows and their fingerprint."""
+    return finished_list(request, STATE_PARKED)
 
 
 def search_page(request: Request) -> SearchPage:
@@ -413,10 +451,19 @@ def home(request: Request) -> Response:
 
 def archive(request: Request) -> Response:
     """Render Done tickets, newest first."""
-    page = archive_list(request)
+    return _finished_page(request, STATE_DONE)
+
+
+def parked(request: Request) -> Response:
+    """Render Parked tickets, newest first."""
+    return _finished_page(request, STATE_PARKED)
+
+
+def _finished_page(request: Request, state: str) -> Response:
+    page = finished_list(request, state)
     return Response.html(
         render(
-            "archive.html",
+            "finished.html",
             app_class="app app--home",
             page=page,
             needs_input_count=page.needs_input_count,

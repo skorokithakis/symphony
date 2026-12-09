@@ -24,6 +24,7 @@ from symphony_linear.local_tracker import (
     STATE_DRAFT,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
+    STATE_PARKED,
     STATE_QA,
     TARGET_REPLY,
     LocalTicketStore,
@@ -267,10 +268,29 @@ class TestTicketsRead:
 
         assert status == 200
         assert [ticket["id"] for ticket in payload["tickets"]] == ["SYM-2", "SYM-1"]
-        assert payload["tickets"][0]["allowed_actions"] == ["qa", "done", "reply"]
+        assert payload["tickets"][0]["allowed_actions"] == [
+            "qa",
+            "done",
+            "park",
+            "reply",
+        ]
         # Both names carry the repository on a summary too.
         assert payload["tickets"][0]["repo_url"] == "acme/widgets"
         assert payload["tickets"][0]["repo"] == "acme/widgets"
+
+    def test_list_accepts_the_parked_state_filter(self, tmp_path: Path) -> None:
+        _write_ticket(tmp_path, "SYM-1", state=STATE_PARKED)
+        _write_ticket(tmp_path, "SYM-2", state=STATE_PARKED)
+        _write_ticket(tmp_path, "SYM-3", state=STATE_NEEDS_INPUT)
+
+        with _server(tmp_path) as (port, _t, _s, _wake):
+            status, payload, _headers = _call(
+                port, "GET", "/api/v1/tickets?state=Parked"
+            )
+
+        assert status == 200
+        assert [ticket["id"] for ticket in payload["tickets"]] == ["SYM-1", "SYM-2"]
+        assert payload["tickets"][0]["allowed_actions"] == ["reopen"]
 
     def test_list_q_restricts_to_matching_tickets(self, tmp_path: Path) -> None:
         _write_ticket(
@@ -893,7 +913,12 @@ class TestWorkLoop:
 
         assert status == 200
         assert payload["state"] == STATE_QA
-        assert payload["allowed_actions"] == ["needs_input", "done", "reply"]
+        assert payload["allowed_actions"] == [
+            "needs_input",
+            "done",
+            "park",
+            "reply",
+        ]
         assert stored is not None and stored.state == STATE_QA
         wake.assert_called_once()
 
@@ -909,6 +934,32 @@ class TestWorkLoop:
 
         assert status == 409
         assert "stop" in payload["hint"]
+
+    def test_park_then_reopen_round_trips(self, tmp_path: Path) -> None:
+        """Parked behaves like Done: no state entry, so Reopen starts over."""
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_NEEDS_INPUT)
+
+            parked = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/actions",
+                {"action": "park"},
+            )
+            reopened = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/actions",
+                {"action": "reopen"},
+            )
+            stored = tracker.store.get(ticket_id)
+
+        assert parked[0] == 200
+        assert parked[1]["state"] == STATE_PARKED
+        assert parked[1]["allowed_actions"] == ["reopen"]
+        assert reopened[0] == 200
+        assert reopened[1]["state"] == STATE_IN_PROGRESS
+        assert stored is not None and stored.state == STATE_IN_PROGRESS
 
 
 # ---------------------------------------------------------------------------

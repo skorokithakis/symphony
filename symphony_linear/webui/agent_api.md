@@ -76,6 +76,7 @@ with a hint pointing back at this guide.
 | `In Progress` | The agent is working or queued. Do not post comments; stop it if you must. |
 | `Needs Input` | The agent has replied and is waiting for you. Read the last agent comment, then reply or finish the ticket. |
 | `QA` | A `.symphony/serve` script from the repository is running for manual review. Comments are accepted and resume the agent, which ends the serve. |
+| `Parked` | Set aside, not finished: the daemon has stopped working on it. Reopen it like a Done ticket when you want to continue. |
 | `Done` | Finished and archived. Reopen it if more work is needed. |
 
 `allowed_actions` on every ticket tells you exactly what is possible now, so
@@ -91,7 +92,7 @@ mean:
 | `upload` | `POST /api/v1/tickets/{ticket_id}/files?name=<original name>` |
 | `start` | `POST /api/v1/tickets/{ticket_id}/start` |
 | `delete` | `DELETE /api/v1/tickets/{ticket_id}` |
-| `stop`, `needs_input`, `qa`, `done`, `reopen` | `POST /api/v1/tickets/{ticket_id}/actions` with `{"action": "<name>"}` |
+| `stop`, `needs_input`, `qa`, `done`, `park`, `reopen` | `POST /api/v1/tickets/{ticket_id}/actions` with `{"action": "<name>"}` |
 
 ## The ticket object
 
@@ -108,7 +109,7 @@ A summary, returned by the list endpoint:
   "created_at": "2026-11-25T09:00:00+00:00",
   "updated_at": "2026-11-25T09:41:12.345678+00:00",
   "state_changed_at": "2026-11-25T09:41:12.345678+00:00",
-  "allowed_actions": ["qa", "done", "reply"]
+  "allowed_actions": ["qa", "done", "park", "reply"]
 }
 ```
 
@@ -139,7 +140,7 @@ every comment:
   "created_at": "2026-11-25T09:00:00+00:00",
   "updated_at": "2026-11-25T09:41:12.345678+00:00",
   "state_changed_at": "2026-11-25T09:41:12.345678+00:00",
-  "allowed_actions": ["qa", "done", "reply"],
+  "allowed_actions": ["qa", "done", "park", "reply"],
   "description": "Add a --dry-run flag to the importer and a test.",
   "files": [
     {
@@ -285,7 +286,7 @@ The response body is this document.
 
 List ticket summaries, newest `updated_at` first. All filters are optional.
 
-- `state`: one of `Draft`, `In Progress`, `Needs Input`, `QA`, `Done`.
+- `state`: one of `Draft`, `In Progress`, `Needs Input`, `QA`, `Parked`, `Done`.
 - `updated_since`: an ISO-8601 timestamp. Only tickets whose `updated_at` is
   strictly greater are returned, so poll with the largest `updated_at` you
   have already seen.
@@ -293,8 +294,9 @@ List ticket summaries, newest `updated_at` first. All filters are optional.
   appears, case-insensitively, somewhere in its title, description, human
   comments or agent replies; the words may be spread across fields. There is
   no ranking or query syntax, and the order is still newest `updated_at`
-  first. An empty or absent `q` means no search filter. Search covers Done
-  tickets too, so combine it with `state` when you want a narrower result.
+  first. An empty or absent `q` means no search filter. Search covers Done and
+  Parked tickets too, so combine it with `state` when you want a narrower
+  result.
 
 ```bash
 curl -sG "$BASE/api/v1/tickets" \
@@ -317,7 +319,7 @@ curl -sG "$BASE/api/v1/tickets" \
       "created_at": "2026-11-25T09:00:00+00:00",
       "updated_at": "2026-11-25T09:41:12.345678+00:00",
       "state_changed_at": "2026-11-25T09:41:12.345678+00:00",
-      "allowed_actions": ["qa", "done", "reply"]
+      "allowed_actions": ["qa", "done", "park", "reply"]
     }
   ]
 }
@@ -475,7 +477,7 @@ The response is the updated ticket detail, so read the new `state` and
 `allowed_actions` from it; it has the same shape as
 `GET /api/v1/tickets/{ticket_id}`. `qa` starts the repository's `.symphony/serve`
 script (a pure transition: it does not post a comment). `reopen` returns a Done
-ticket to `Needs Input` when the daemon still tracks it, otherwise to
+or Parked ticket to `Needs Input` when the daemon still tracks it, otherwise to
 `In Progress`. An action that is not allowed in the current state answers
 `409` with the list that is.
 
@@ -781,6 +783,6 @@ curl -s "$BASE/api/v1/models" -H "Authorization: Bearer $SYMPHONY_TOKEN"
      -d '{"action": "done"}'
    ```
 
-   `allowed_actions` is the authority at every step; if it lacks `reply` or
-   `done`, follow the state it is in (and the `409` hint) instead of retrying
-   the same call.
+   `allowed_actions` is the authority at every step; if it lacks `reply`, `done`
+   or `park`, follow the state it is in (and the `409` hint) instead of
+   retrying the same call.

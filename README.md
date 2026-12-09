@@ -106,6 +106,7 @@ works). Then:
 
 The ticket moves to In Progress. When the agent finishes its turn, the ticket
 moves to Needs Input and shows the reply. Reply to continue, or press **Done**.
+If you want to set the work aside instead, **Park** it and reopen it later.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/skorokithakis/symphony/master/docs/images/ticket-desktop.png" alt="A ticket thread, with the agent's reply in Markdown and the reply box below it" width="800">

@@ -34,6 +34,7 @@ from symphony_linear.local_tracker import (
     REPLY_FILES_NOTE,
     STATE_DONE,
     STATE_NEEDS_INPUT,
+    STATE_PARKED,
     LocalTracker,
 )
 from symphony_linear.opencode import (
@@ -9685,14 +9686,19 @@ class TestLocalTrackerDoneDuringATurn:
 
 
 class TestLocalTrackerDirtyWorkspaceRefusal:
-    def test_one_done_click_never_deletes_uncommitted_work(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("finished_state", [STATE_DONE, STATE_PARKED])
+    def test_one_finished_click_never_deletes_uncommitted_work(
+        self, tmp_path: Path, finished_state: str
     ) -> None:
-        """Done with a dirty workspace: the refusal must be able to move it back.
+        """Done or Parked with a dirty workspace: the refusal must be able to
+        move it back.
 
-        The first tick on a Done ticket with a dirty workspace transitions it
-        to Needs Input and records that state.  If the transition is a no-op
-        the next tick sees a difference and deletes the dirty workspace.
+        The first tick on an untriggered ticket with a dirty workspace
+        transitions it to Needs Input and records that state.  If the
+        transition is a no-op the next tick sees a difference and deletes the
+        dirty workspace.  A second click, after the refusal moved the ticket
+        back, is the user moving it away from that recorded state, which is
+        the one case that does delete.
         """
         config = _make_config(tmp_path)
         tracker = LocalTracker(tmp_path / "local")
@@ -9725,8 +9731,8 @@ class TestLocalTrackerDirtyWorkspaceRefusal:
             workspace=ws_root,
         )
 
-        # The user's single Done click.
-        store.set_state(ticket.id, STATE_DONE)
+        # The user's single Done or Park click.
+        store.set_state(ticket.id, finished_state)
 
         with mock.patch(
             "symphony_linear.orchestrator.dirty_summary",
@@ -9746,6 +9752,13 @@ class TestLocalTrackerDirtyWorkspaceRefusal:
             assert after_second is not None
             assert after_second.state == STATE_NEEDS_INPUT
             assert repo_dir.exists()
+
+            # A second click moves the ticket away from the recorded refusal
+            # state, so this time the cleanup is allowed to delete.
+            store.set_state(ticket.id, finished_state)
+            orchestrator._tick()
+            assert state_mgr.get(ticket.id) is None
+            assert not repo_dir.exists()
 
 
 class TestLocalTrackerReplyOutbox:

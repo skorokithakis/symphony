@@ -126,16 +126,25 @@ def api_home(request: Request) -> Response:
     )
 
 
-def api_archive(request: Request) -> Response:
-    """Return the archive list fragment and the Needs Input count."""
-    page = views.archive_list(request)
+def _finished_list(page: views.FinishedList) -> Response:
+    """Return one finished-ticket list fragment and the Needs Input count."""
     return _json(
         {
             "version": page.version,
-            "html": render_macro("archive_body", page),
+            "html": render_macro("finished_body", page),
             "needs_input_count": page.needs_input_count,
         }
     )
+
+
+def api_archive(request: Request) -> Response:
+    """Return the archive list fragment and the Needs Input count."""
+    return _finished_list(views.archive_list(request))
+
+
+def api_parked(request: Request) -> Response:
+    """Return the parked list fragment and the Needs Input count."""
+    return _finished_list(views.parked_list(request))
 
 
 # ---------------------------------------------------------------------------

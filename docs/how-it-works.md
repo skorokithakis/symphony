@@ -159,7 +159,7 @@ change.
   list, puts a `(N) Symphony` count in the browser tab title, and pushes a
   browser notification for a ticket that reaches Needs Input once you allow it.
   There is no email or webhook notification and nothing is sent for other
-  events (replies, QA, Done).
+  events (replies, QA, Parked, Done).
 - **No grouping by project.** The web UI groups tickets by
   state only. Saved projects have names, but the ticket list does not group
   or filter tickets by project.

@@ -22,6 +22,7 @@ from symphony_linear.local_tracker import (
     STATE_DONE,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
+    STATE_PARKED,
     STATE_QA,
     LocalComment,
     LocalFile,
@@ -317,16 +318,26 @@ class TestTicketPage:
         assert status == 303
         assert headers["Location"] == f"/tickets/{ticket.id}/edit"
 
-    def test_done_page_has_no_composer_and_offers_reopen(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("state", "class_name", "bar_text"),
+        [
+            (STATE_DONE, "state--done", "This ticket is done."),
+            (STATE_PARKED, "state--parked", "This ticket is parked."),
+        ],
+    )
+    def test_a_finished_page_has_no_composer_and_offers_reopen(
+        self, tmp_path: Path, state: str, class_name: str, bar_text: str
+    ) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
-            ticket = _ticket(tracker.store, state=STATE_DONE)
+            ticket = _ticket(tracker.store, state=state)
             text = _page(port, ticket.id)
 
         assert 'class="composer"' not in text
         assert 'class="readonly"' in text
+        assert bar_text in text
         assert 'value="reopen"' in text
         assert "Reopen" in text
-        assert "state--done" in text
+        assert class_name in text
 
     def test_in_progress_page_shows_working_and_stop_in_sends_place(
         self, tmp_path: Path
@@ -410,6 +421,7 @@ class TestTicketPage:
                 STATE_NEEDS_INPUT,
                 {
                     "act-done": ("sd", "Done (s d)"),
+                    "act-park": ("sp", "Park (s p)"),
                     "act-qa": ("sq", "Send to QA (s q)"),
                 },
             ),
@@ -417,10 +429,12 @@ class TestTicketPage:
                 STATE_QA,
                 {
                     "act-done": ("sd", "Done (s d)"),
+                    "act-park": ("sp", "Park (s p)"),
                     "act-needs-input": ("sn", "Back to Needs Input (s n)"),
                 },
             ),
             (STATE_DONE, {"act-reopen": ("sn", "Reopen (s n)")}),
+            (STATE_PARKED, {"act-reopen": ("sn", "Reopen (s n)")}),
         ],
     )
     def test_each_state_action_carries_its_keyboard_shortcut(
@@ -994,17 +1008,37 @@ class TestStateActions:
         assert stored.state == STATE_NEEDS_INPUT
         wake.assert_called_once()
 
-    def test_reopen_without_a_state_entry_moves_done_to_in_progress(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("state", [STATE_NEEDS_INPUT, STATE_QA])
+    def test_park_is_offered_where_done_is_and_moves_to_parked(
+        self, tmp_path: Path, state: str
+    ) -> None:
+        """Parking is Done's sibling: same states, same un-triggering effect."""
+        with _server(tmp_path) as (port, tracker, _state, wake):
+            ticket = _ticket(tracker.store, state=state)
+
+            status, _headers, _body = _post(
+                port, f"/tickets/{ticket.id}/state", {"action": "park"}
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert status == 303
+        assert stored is not None
+        assert stored.state == STATE_PARKED
+        wake.assert_called_once()
+
+    @pytest.mark.parametrize("state", [STATE_DONE, STATE_PARKED])
+    def test_reopen_without_a_state_entry_moves_a_finished_ticket_to_in_progress(
+        self, tmp_path: Path, state: str
     ) -> None:
         """No daemon entry: the new-ticket pipeline must pick the ticket up.
 
         With Needs Input the composer would accept a reply before the daemon
         has restored or created a session, and the fresh-ticket path would
-        never deliver it to the agent.
+        never deliver it to the agent.  Done and Parked are both untriggered,
+        so Reopen must treat them the same.
         """
         with _server(tmp_path) as (port, tracker, _state, wake):
-            ticket = _ticket(tracker.store, state=STATE_DONE)
+            ticket = _ticket(tracker.store, state=state)
 
             status, _headers, _body = _post(
                 port, f"/tickets/{ticket.id}/state", {"action": "reopen"}
@@ -1016,18 +1050,19 @@ class TestStateActions:
         assert stored.state == STATE_IN_PROGRESS
         wake.assert_called_once()
 
-    def test_reopen_with_a_state_entry_moves_done_to_needs_input(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("state", [STATE_DONE, STATE_PARKED])
+    def test_reopen_with_a_state_entry_moves_a_finished_ticket_to_needs_input(
+        self, tmp_path: Path, state: str
     ) -> None:
         """The daemon still tracks the ticket: do not strand it in In Progress.
 
         Needs Input lets a reply resume the normal session path.  A second
-        Done/Reopen while the entry still exists therefore must not leave the
-        page showing "working" with nothing running.
+        Done or Parked/Reopen while the entry still exists therefore must not
+        leave the page showing "working" with nothing running.
         """
-        with _server(tmp_path) as (port, tracker, state, _wake):
-            ticket = _ticket(tracker.store, state=STATE_DONE)
-            state.upsert(_state_entry(ticket.id))
+        with _server(tmp_path) as (port, tracker, state_manager, _wake):
+            ticket = _ticket(tracker.store, state=state)
+            state_manager.upsert(_state_entry(ticket.id))
 
             status, _headers, _body = _post(
                 port, f"/tickets/{ticket.id}/state", {"action": "reopen"}
@@ -1046,8 +1081,12 @@ class TestStateActions:
             pytest.param(STATE_NEEDS_INPUT, "explode", id="unknown-action"),
             pytest.param(STATE_DONE, "done", id="done-done"),
             pytest.param(STATE_DONE, "stop", id="done-stop"),
+            pytest.param(STATE_DONE, "park", id="done-park"),
+            pytest.param(STATE_PARKED, "done", id="parked-done"),
+            pytest.param(STATE_PARKED, "park", id="parked-park"),
             pytest.param(STATE_IN_PROGRESS, "qa", id="in-progress-qa"),
             pytest.param(STATE_IN_PROGRESS, "done", id="in-progress-done"),
+            pytest.param(STATE_IN_PROGRESS, "park", id="in-progress-park"),
         ],
     )
     def test_an_unavailable_or_unknown_action_is_409(

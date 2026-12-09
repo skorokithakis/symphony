@@ -31,6 +31,7 @@ from symphony_linear.local_tracker import (
     STATE_DRAFT,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
+    STATE_PARKED,
     STATE_QA,
     REPLY_STATES,
     LocalComment,
@@ -63,6 +64,7 @@ _STATE_TAGS: dict[str, tuple[str, str]] = {
     STATE_IN_PROGRESS: ("state--progress", "In progress"),
     STATE_NEEDS_INPUT: ("state--input", "Needs input"),
     STATE_QA: ("state--qa", "QA"),
+    STATE_PARKED: ("state--parked", "Parked"),
     STATE_DONE: ("state--done", "Done"),
 }
 
@@ -73,19 +75,29 @@ _STATE_TAGS: dict[str, tuple[str, str]] = {
 #: comment up).  "qa" is likewise a pure transition and does not post the
 #: composer text: a fresh human comment on a ticket that just entered QA is a
 #: pending comment for the orchestrator, which would resume the agent and pull
-#: the ticket straight back out of QA instead of starting the serve.
+#: the ticket straight back out of QA instead of starting the serve.  "park"
+#: is Done's sibling: it un-triggers the ticket, so it is offered exactly where
+#: Done is.
 STATE_ACTIONS: dict[str, dict[str, str]] = {
     STATE_IN_PROGRESS: {"stop": STATE_NEEDS_INPUT},
-    STATE_NEEDS_INPUT: {"qa": STATE_QA, "done": STATE_DONE},
-    STATE_QA: {"needs_input": STATE_NEEDS_INPUT, "done": STATE_DONE},
+    STATE_NEEDS_INPUT: {
+        "qa": STATE_QA,
+        "done": STATE_DONE,
+        "park": STATE_PARKED,
+    },
+    STATE_QA: {
+        "needs_input": STATE_NEEDS_INPUT,
+        "done": STATE_DONE,
+        "park": STATE_PARKED,
+    },
 }
 
-#: Done has no entry in the map: Reopen's target depends on whether the
-#: orchestrator still tracks the ticket.  See :func:`state_action_target`.
+#: Done and Parked have no entry in the map: Reopen's target depends on whether
+#: the orchestrator still tracks the ticket.  See :func:`state_action_target`.
 #: States that may post a reply.  Every other state's Send action is a 409,
-#: including In Progress (the page disables the button) and Done (no composer).
-#: The store enforces the same set in the append transaction; this alias keeps
-#: one definition.
+#: including In Progress (the page disables the button) and Done or Parked (no
+#: composer).  The store enforces the same set in the append transaction; this
+#: alias keeps one definition.
 COMPOSER_STATES = REPLY_STATES
 _COMPOSER_STATES = COMPOSER_STATES
 
@@ -93,6 +105,20 @@ _COMPOSER_STATES = COMPOSER_STATES
 #: autosaved in all of them, including while the agent works; only Send is
 #: disabled outside ``COMPOSER_STATES``.
 DRAFT_TEXT_STATES = frozenset({STATE_IN_PROGRESS, STATE_NEEDS_INPUT, STATE_QA})
+
+#: States with no composer: the page shows the read-only bar with Reopen
+#: instead.  Done and Parked are both finished for now, from the page's point
+#: of view, even though only one of them is finished for good.
+READ_ONLY_STATES = frozenset({STATE_PARKED, STATE_DONE})
+
+#: The read-only bar's sentence, keyed by state.  The bar's shape is the same
+#: for both, so the poll sends this text rather than a reload: another tab can
+#: move the ticket between Done and Parked, and ``has_composer`` alone would not
+#: notice.
+_READ_ONLY_TEXTS: dict[str, str] = {
+    STATE_DONE: "This ticket is done. Reopen it to work on it again.",
+    STATE_PARKED: "This ticket is parked. Reopen it to work on it again.",
+}
 
 #: The bot footer appended by the tracker adapter: "\n\n*Symphony · kind*".
 _FOOTER_MARKER = "\n\n*Symphony · "
@@ -263,6 +289,11 @@ class TicketPage:
     #: (or the other way round), which would clear a reply that never posted.
     retry_token: str = ""
     has_composer: bool = False
+    #: The read-only bar's sentence, empty while the page has a composer.  It
+    #: travels in the poll because another tab can move the ticket between Done
+    #: and Parked, which changes this sentence without changing
+    #: ``has_composer``.
+    read_only_text: str = ""
     state_actions: tuple[str, ...] = ()
     reply_draft: str = ""
     reply_draft_saved_at: str | None = None
@@ -741,8 +772,12 @@ def state_action_target(
       picks it up and itself ends in Needs Input, with or without a session
       snapshot.  Send stays unavailable until then, which is what protects a
       reply written on the path that has no snapshot.
+
+    Parked follows the same rule as Done: the daemon cleans up a parked
+    ticket's workspace like a finished one, so whether it still tracks the
+    ticket decides where Reopen can safely land.
     """
-    if ticket.state == STATE_DONE and action == "reopen":
+    if ticket.state in READ_ONLY_STATES and action == "reopen":
         return (
             STATE_NEEDS_INPUT
             if _state_entry(request, ticket.id) is not None
@@ -851,7 +886,8 @@ def page_for(
         # are independent requests, so a lost Retry response must not make the
         # next Send look like a duplicate (and clear the reply text).
         retry_token=secrets.token_urlsafe(24),
-        has_composer=ticket.state != STATE_DONE,
+        has_composer=ticket.state not in READ_ONLY_STATES,
+        read_only_text=_READ_ONLY_TEXTS.get(ticket.state, ""),
         state_actions=tuple(STATE_ACTIONS.get(ticket.state, {})),
         reply_draft=ticket.reply_draft,
         reply_draft_saved_at=ticket.reply_draft_saved_at,
@@ -982,6 +1018,7 @@ def snapshot(
         "state_forms_html": render_macro("state_forms", page),
         "working_html": render_macro("working", page) if page.working_for else "",
         "has_composer": page.has_composer,
+        "read_only_text": page.read_only_text,
         "retry": page.retry,
         "needs_input_count": page.needs_input_count,
         # The running turn's steps, as list items only: the block itself is

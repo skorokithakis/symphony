@@ -19,6 +19,7 @@ from symphony_linear.local_tracker import (
     STATE_DRAFT,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
+    STATE_PARKED,
     STATE_QA,
     LocalFile,
     LocalTicket,
@@ -2011,10 +2012,12 @@ class TestDeleteDraftIfUntouched:
 
 
 class TestOrchestratorTransitions:
-    """The tracker leaves Draft only by a user action, and Done by needs_input.
+    """The tracker leaves Draft only by a user action, and Done or Parked by
+    needs_input.
 
     The needs_input exception is the dirty-workspace refusal: it must be able
-    to move a Done ticket back, or the next tick deletes uncommitted work.
+    to move a Done or Parked ticket back, or the next tick deletes uncommitted
+    work.
     """
 
     @pytest.mark.parametrize(
@@ -2029,6 +2032,11 @@ class TestOrchestratorTransitions:
             (STATE_DONE, TransitionTarget.in_progress, STATE_DONE),
             (STATE_DONE, TransitionTarget.qa, STATE_DONE),
             (STATE_DONE, TransitionTarget.needs_input, STATE_NEEDS_INPUT),
+            # Parked behaves exactly like Done: it is untriggered, so a worker
+            # must not resume it, but the refusal may move it back.
+            (STATE_PARKED, TransitionTarget.in_progress, STATE_PARKED),
+            (STATE_PARKED, TransitionTarget.qa, STATE_PARKED),
+            (STATE_PARKED, TransitionTarget.needs_input, STATE_NEEDS_INPUT),
             # Triggered states keep their ordinary transitions.
             (STATE_IN_PROGRESS, TransitionTarget.in_progress, STATE_IN_PROGRESS),
             (STATE_IN_PROGRESS, TransitionTarget.qa, STATE_QA),

@@ -20,6 +20,7 @@ from symphony_linear.local_tracker import (
     STATE_DONE,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
+    STATE_PARKED,
     STATE_QA,
     LocalTracker,
     ReplyAnswers,
@@ -178,6 +179,27 @@ class TestHomePoll:
         assert data["version"]
         assert data["needs_input_count"] == 0
 
+    def test_parked_tickets_appear_only_on_the_parked_page(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            _ticket(tracker.store, state=STATE_PARKED, title="Set aside")
+            _ticket(tracker.store, state=STATE_DONE, title="Finished")
+
+            home = _get_json(port, "/api/home")
+            parked = _get_json(port, "/api/parked")
+            archive = _get_json(port, "/api/archive")
+            page = _request(port, "GET", "/parked")[2].decode()
+
+        assert "Set aside" in parked["html"]
+        assert "Finished" not in parked["html"]
+        assert "state--parked" in parked["html"]
+        assert "Set aside" not in home["html"]
+        assert "Set aside" not in archive["html"]
+        # The page renders the same fragment and names its own poll endpoint.
+        assert 'data-api="/api/parked"' in page
+        assert "Set aside" in page
+
     def test_reading_is_read_only(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store, title="Waiting")
@@ -187,6 +209,7 @@ class TestHomePoll:
 
             _request(port, "GET", "/api/home")
             _request(port, "GET", "/api/archive")
+            _request(port, "GET", "/api/parked")
             _request(port, "GET", f"/api/tickets/{ticket.id}")
 
             after = path.read_bytes()
@@ -305,6 +328,11 @@ class TestTicketPoll:
             )
             done_data = _get_json(port, f"/api/tickets/{ticket.id}")
 
+            # Another tab moved it from Done to Parked: the footer keeps its
+            # shape, so only the sentence the poll carries has to change.
+            tracker.store.set_state(ticket.id, STATE_PARKED)
+            parked_data = _get_json(port, f"/api/tickets/{ticket.id}")
+
         assert status == 200
         assert stored is not None
         assert stored.state == STATE_NEEDS_INPUT
@@ -321,8 +349,11 @@ class TestTicketPoll:
         assert data["working_html"] == ""
         assert done_status == 200
         assert done_data["has_composer"] is False
+        assert done_data["read_only_text"].startswith("This ticket is done.")
         assert 'id="state-menu-button"' not in done_data["state_menu_html"]
         assert wake.call_count == 2
+        assert parked_data["has_composer"] is False
+        assert parked_data["read_only_text"].startswith("This ticket is parked.")
 
     def test_an_unread_marker_badges_only_older_entries(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):

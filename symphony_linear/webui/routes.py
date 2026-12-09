@@ -62,6 +62,7 @@ from symphony_linear.webui.api import (
     api_discard_new,
     api_draft_text,
     api_home,
+    api_parked,
     api_reply,
     api_save_draft,
     api_seen,
@@ -108,7 +109,14 @@ from symphony_linear.webui.ticket import (
     post_state,
     ticket_page,
 )
-from symphony_linear.webui.views import archive, home, metrics_page, next_ticket, search
+from symphony_linear.webui.views import (
+    archive,
+    home,
+    metrics_page,
+    next_ticket,
+    parked,
+    search,
+)
 from symphony_linear.webui.viewer import serve_raw, serve_viewer
 from symphony_linear.webui.voice import (
     api_speech_text,
@@ -170,6 +178,7 @@ _API_V1_MODELS = re.compile(r"^/api/v1/models$")
 ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"^/$"), home),
     Route("GET", re.compile(r"^/archive$"), archive),
+    Route("GET", re.compile(r"^/parked$"), parked),
     # Searching is a GET: the query is in the URL, and the view only reads the
     # store.  The page is not polled, so it needs no fragment endpoint.
     Route("GET", re.compile(r"^/search$"), search),
@@ -265,6 +274,7 @@ ROUTES: tuple[Route, ...] = (
     # and security headers apply without a second implementation.
     Route("GET", re.compile(r"^/api/home$"), api_home),
     Route("GET", re.compile(r"^/api/archive$"), api_archive),
+    Route("GET", re.compile(r"^/api/parked$"), api_parked),
     Route("GET", _API_TICKET, api_ticket),
     Route("POST", re.compile(r"^/api/new$"), api_create_draft),
     Route("POST", re.compile(r"^/api/new/start$"), api_start_new),

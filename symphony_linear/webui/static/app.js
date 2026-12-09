@@ -847,8 +847,8 @@
   }
 
   /* The reply box is the only text target a prefix sequence can replay
-     into.  A list, the editor and a Done ticket have none, so a prefix key
-     there has no pending text to protect. */
+     into.  A list, the editor and a Done or Parked ticket have none, so a
+     prefix key there has no pending text to protect. */
   function replyBox() {
     var reply = document.getElementById("reply");
     if (!reply || reply.disabled || reply.readOnly) {
@@ -890,8 +890,8 @@
      "So" or "SQL" types normally.  The second key is still matched
      case-insensitively, as it always was. */
   var PREFIX_SHORTCUTS = {
-    s: { n: "sn", q: "sq", d: "sd" },
-    g: { t: "gt", a: "ga", f: "gf", p: "gp", s: "gs", n: "gn", v: "gv" },
+    s: { n: "sn", q: "sq", d: "sd", p: "sp" },
+    g: { t: "gt", a: "ga", f: "gf", p: "gp", s: "gs", n: "gn", v: "gv", k: "gk" },
   };
   var PREFIX_SEQUENCE_MS = 1500;
   var pendingReplyText = "";

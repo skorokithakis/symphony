@@ -1,4 +1,4 @@
-/* Home and archive: replace the list when it changed.
+/* Home, archive and parked: replace the list when it changed.
  *
  * Polling pauses while the tab is hidden and resumes immediately when it is
  * shown or the browser comes back online.  A failed poll shows the .conn

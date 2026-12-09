@@ -526,7 +526,15 @@ body.sym { min-height: 100svh; }
   transform: translateY(-2px) rotate(-45deg);
 }
 
-/* ---------- 6. Home, archive and search: ticket list ---------- */
+/* Parked is Done's sibling: muted like it, but with a pause glyph rather than
+   a tick, because the ticket is set aside rather than finished. */
+.state--parked { background: transparent; padding-left: 0; color: var(--ink-2); }
+.state--parked::before {
+  width: 3px; height: 9px; border-radius: 0;
+  border-left: 2px solid currentColor; border-right: 2px solid currentColor;
+}
+
+/* ---------- 6. Home, archive, parked and search: ticket list ---------- */
 
 .home { gap: var(--s5); padding: var(--s2) var(--s4) var(--s6); }
 .page-t { font-size: var(--t-xl); font-weight: 700; letter-spacing: -0.01em; }

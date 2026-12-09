@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% from "_macros.html" import archive_body, dock, push_bell, search_icon, settings_gear, site_footer %}
+{% from "_macros.html" import dock, finished_body, push_bell, search_icon, settings_gear, site_footer %}
 
-{% block title %}Archive · Symphony{% endblock %}
+{% block title %}{{ page.heading }} · Symphony{% endblock %}
 
 {% block scripts %}<script src="{{ static_url('home.js') }}" defer></script>{% endblock %}
 
@@ -15,9 +15,9 @@
     {{ push_bell(push_public_key) }}
   </div>
 </header>
-<main class="home" id="home-body" data-api="/api/archive" data-version="{{ page.version }}">
-  {{ archive_body(page) }}
+<main class="home" id="home-body" data-api="/api/{{ page.key }}" data-version="{{ page.version }}">
+  {{ finished_body(page) }}
 </main>
 {{ site_footer("main") }}
-{{ dock("archive", needs_input_count, speech_enabled) }}
+{{ dock(page.key, needs_input_count, speech_enabled) }}
 {% endblock %}

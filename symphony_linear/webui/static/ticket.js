@@ -195,8 +195,8 @@
     );
   }
 
-  /* The reply composer, or the Done bar, whichever covers the bottom of the
-     reading area on this ticket. */
+  /* The reply composer, or the Done or Parked bar, whichever covers the
+     bottom of the reading area on this ticket. */
   function navAnchor() {
     return composer || main.querySelector(".readonly");
   }
@@ -363,9 +363,9 @@
   }
 
   /* Shown only while the thread is taller than the area a reader can read: the
-     composer card or the Done bar covers the bottom of the scroll area, and
-     that covered part is not somewhere a jump could take anybody.  Both ends
-     are checked, so the arrows say where the thread ends instead of
+     composer card or the Done or Parked bar covers the bottom of the scroll
+     area, and that covered part is not somewhere a jump could take anybody.
+     Both ends are checked, so the arrows say where the thread ends instead of
      disappearing. */
   function updateNav() {
     if (!nav || !navPrev || !navNext) {
@@ -1210,7 +1210,7 @@
     Sym.setTitle(baseTitle, data.needs_input_count || 0);
 
     if (Boolean(data.has_composer) !== hasComposer) {
-      // Done gained or lost its composer: the footer changes shape, and
+      // The ticket gained or lost its composer: the footer changes shape, and
       // patching it would mean re-rendering the textarea.
       window.location.reload();
       return;
@@ -1259,6 +1259,17 @@
       }
       stateHtml = data.state_html;
       syncCompactState();
+    }
+
+    // Done and Parked share the read-only bar, so a ticket another tab moved
+    // from one to the other keeps the same footer: only the sentence changes.
+    var readOnlyText = document.getElementById("readonly-text");
+    if (
+      readOnlyText &&
+      typeof data.read_only_text === "string" &&
+      readOnlyText.textContent !== data.read_only_text
+    ) {
+      readOnlyText.textContent = data.read_only_text;
     }
 
     if (actionsEl && data.actions_html !== actionsHtml) {

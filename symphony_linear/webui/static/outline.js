@@ -358,10 +358,11 @@
     }
   }
 
-  /* End the column where the composer (or the Done bar) begins.  The sticky
-   * composer covers the bottom of the window and its height is content, so
-   * the stylesheet can only cap the column at the window; this tightens the
-   * cap to what is actually visible, and the outline's box shrinks with it.
+  /* End the column where the composer (or the Done or Parked bar) begins.
+   * The sticky composer covers the bottom of the window and its height is
+   * content, so the stylesheet can only cap the column at the window; this
+   * tightens the cap to what is actually visible, and the outline's box
+   * shrinks with it.
    * A reply that grows the text box, or a window that changes height, lowers
    * the cap: the outline's box then shrinks under the current item, which is
    * revealed again.  The reveal runs only when the cap moved, so it does not

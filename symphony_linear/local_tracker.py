@@ -57,17 +57,23 @@ STATE_IN_PROGRESS = "In Progress"
 STATE_NEEDS_INPUT = "Needs Input"
 STATE_QA = "QA"
 STATE_DONE = "Done"
+STATE_PARKED = "Parked"
 
-#: Every state a ticket may be in, in workflow order.
+#: Every state a ticket may be in, in workflow order.  Parked sits beside Done
+#: because it is the other way out of the workflow: a ticket the user is not
+#: working on now, but has not finished.
 TICKET_STATES: tuple[str, ...] = (
     STATE_DRAFT,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
     STATE_QA,
+    STATE_PARKED,
     STATE_DONE,
 )
 
-#: States the daemon polls for.  Draft and Done tickets are never triggered.
+#: States the daemon polls for.  Draft, Parked and Done tickets are never
+#: triggered, so parking a ticket stops its turn and the next tick cleans the
+#: workspace up exactly as it does for Done.
 TRIGGERED_STATES: frozenset[str] = frozenset(
     {STATE_IN_PROGRESS, STATE_NEEDS_INPUT, STATE_QA}
 )
@@ -75,7 +81,7 @@ TRIGGERED_STATES: frozenset[str] = frozenset(
 #: States a human reply may be appended in.  Send is refused everywhere else,
 #: including while a turn runs.  ``add_human_comment_once`` enforces this in
 #: the same locked transaction as the append, so a racing state change cannot
-#: leave a reply on a ticket that moved to In Progress or Done.
+#: leave a reply on a ticket that moved to In Progress, Done or Parked.
 REPLY_STATES: frozenset[str] = frozenset({STATE_NEEDS_INPUT, STATE_QA})
 
 
@@ -125,6 +131,7 @@ WEB_UI_ROUTE_SEGMENTS: frozenset[str] = frozenset(
         "metrics",
         "new",
         "next",
+        "parked",
         "projects",
         "raw",
         "repos",
@@ -1235,7 +1242,8 @@ class LocalTicketStore:
         title, description, human comments or agent replies, case-insensitively;
         the words may be spread across different fields.  There is no ranking,
         stemming or query syntax: the first hit is simply the most recently
-        updated one, including Done tickets, and an empty query has no hits.
+        updated one, including Done and Parked tickets, and an empty query has
+        no hits.
 
         The scan runs under the store lock and deep-copies only the tickets it
         returns, because search runs while web threads and turns are writing.
@@ -2222,7 +2230,8 @@ class LocalTicketStore:
 
         This deliberately does not touch ``updated_at``: the Home list orders
         by activity, and typing a note or tapping a card is not activity.
-        Callers must have refused a Done or Draft ticket before calling.
+        Callers must have refused a Done, Parked or Draft ticket before
+        calling.
         """
         with self._lock:
             ticket = self._require(ticket_id)
@@ -2532,19 +2541,19 @@ _STATE_FOR_TARGET: dict[TransitionTarget, str] = {
 
 #: States each orchestrator transition may start from.
 #:
-#: Done and Draft are only ever left by a user action (Start, Reopen), which
-#: uses the store directly, so a worker that already read its input must not
-#: pull a Done ticket back to In Progress or QA.  ``needs_input`` is the
-#: exception and must accept Done: when the user moves a ticket with a dirty
-#: workspace to Done, the cleanup refusal calls ``transition_to(needs_input)``
-#: to move it back and records that state in ``cleanup_refused_state``.  If
-#: that transition is a no-op the recorded state differs from the real one and
-#: the next tick deletes uncommitted work.  Do not widen this back to all
-#: targets.
+#: Done, Parked and Draft are only ever left by a user action (Start, Reopen),
+#: which uses the store directly, so a worker that already read its input must
+#: not pull a parked or finished ticket back to In Progress or QA.
+#: ``needs_input`` is the exception and must accept Done and Parked: when the
+#: user moves a ticket with a dirty workspace to either, the cleanup refusal
+#: calls ``transition_to(needs_input)`` to move it back and records that state
+#: in ``cleanup_refused_state``.  If that transition is a no-op the recorded
+#: state differs from the real one and the next tick deletes uncommitted work.
+#: Do not widen this back to all targets.
 _TRANSITION_EXPECTED: dict[TransitionTarget, frozenset[str]] = {
     TransitionTarget.in_progress: TRIGGERED_STATES,
     TransitionTarget.qa: TRIGGERED_STATES,
-    TransitionTarget.needs_input: TRIGGERED_STATES | {STATE_DONE},
+    TransitionTarget.needs_input: TRIGGERED_STATES | {STATE_DONE, STATE_PARKED},
 }
 
 
@@ -2561,7 +2570,8 @@ class LocalTracker:
 
     Tickets live under ``<workspace>/tickets/``.  There is no external
     service, no trigger label and no project: every ticket in a triggered
-    state is polled, and moving a ticket to ``Done`` un-triggers it.
+    state is polled, and moving a ticket to ``Done`` or ``Parked`` un-triggers
+    it.
     """
 
     def __init__(
@@ -2671,13 +2681,14 @@ class LocalTracker:
         """Move *id* to the state for *target*, unless the target may not.
 
         A turn can take minutes, during which the user may move the ticket to
-        Done; pulling it back to In Progress would silently undo that.  The
-        allowed source states are per target (see
-        ``_TRANSITION_EXPECTED``): ``in_progress`` and ``qa`` refuse Done and
-        Draft, while ``needs_input`` deliberately accepts Done because the
-        dirty-workspace refusal depends on it.  A refused transition is a
-        logged no-op, never an exception: the next tick sees an untriggered
-        ticket and runs its normal cleanup, which cancels the turn.
+        Done or Parked; pulling it back to In Progress would silently undo
+        that.  The allowed source states are per target (see
+        ``_TRANSITION_EXPECTED``): ``in_progress`` and ``qa`` refuse Done,
+        Parked and Draft, while ``needs_input`` deliberately accepts Done and
+        Parked because the dirty-workspace refusal depends on it.  A refused
+        transition is a logged no-op, never an exception: the next tick sees
+        an untriggered ticket and runs its normal cleanup, which cancels the
+        turn.
 
         A successful ``needs_input`` transition sends one Web Push per stored
         subscription, unless the web UI recorded a recent active signal from
@@ -2780,7 +2791,7 @@ class LocalTracker:
         return None
 
     def human_trigger_description(self) -> str:
-        return f"move the ticket to `{STATE_DONE}`"
+        return f"move the ticket to `{STATE_DONE}` or `{STATE_PARKED}`"
 
     # ------------------------------------------------------------------
     # Conversions to the tracker-neutral models

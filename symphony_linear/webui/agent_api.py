@@ -50,6 +50,7 @@ from symphony_linear.local_tracker import (
     REPLY_STATES,
     STATE_DONE,
     STATE_DRAFT,
+    STATE_PARKED,
     TARGET_DESCRIPTION,
     TICKET_STATES,
     DraftValidationError,
@@ -93,7 +94,7 @@ _GUIDE_HINT = "GET /api/v1 returns the guide, which documents every endpoint."
 #: Whether one is legal is answered by ``state_action_target`` against the
 #: ticket page's own transition table; this tuple deliberately holds no
 #: state/action pairs for that reason.
-_STATE_ACTION_NAMES = ("stop", "needs_input", "qa", "done", "reopen")
+_STATE_ACTION_NAMES = ("stop", "needs_input", "qa", "done", "park", "reopen")
 
 _JSON_CONTENT_TYPE = "application/json; charset=utf-8"
 
@@ -194,9 +195,9 @@ def _comment_refusal(ticket: LocalTicket) -> Response:
             "Comments are accepted in Needs Input and QA.",
             status=409,
         )
-    if ticket.state == STATE_DONE:
+    if ticket.state in (STATE_DONE, STATE_PARKED):
         return error_response(
-            f"Ticket {ticket.id} is Done.",
+            f"Ticket {ticket.id} is {ticket.state}.",
             f"Reopen it first: POST /api/v1/tickets/{ticket.id}/actions with "
             '{"action": "reopen"}. Comments are accepted in Needs Input and QA.',
             status=409,
