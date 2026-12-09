@@ -30,13 +30,22 @@ import logging
 import secrets
 from typing import Any
 
-from symphony_linear.local_tracker import STATE_NEEDS_INPUT, display_title
+from symphony_linear.local_tracker import (
+    REPLY_STATES,
+    STATE_NEEDS_INPUT,
+    LocalComment,
+    LocalTicket,
+    display_title,
+)
 from symphony_linear.soniox import SonioxError, stream_speech
-from symphony_linear.tracker import is_agent_kind
 from symphony_linear.webui import views
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.templates import render
-from symphony_linear.webui.ticket import MAX_TOKEN_LENGTH, ticket_for
+from symphony_linear.webui.ticket import (
+    MAX_TOKEN_LENGTH,
+    newest_agent_reply,
+    ticket_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +179,30 @@ def voice_page(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
+def _queue_item(ticket: LocalTicket, reply: LocalComment) -> dict[str, Any]:
+    """Return one queue item: the ticket, its newest reply and its addresses.
+
+    The page builds every request from these URLs so the route table stays the
+    only place they are defined.  ``state`` is the tracker state, which the
+    page shows beside the identifier: the queue normally offers only Needs
+    Input tickets, but a pinned one may be in QA.
+    """
+    base = f"/api/tickets/{ticket.id}"
+    return {
+        "id": ticket.id,
+        "identifier": ticket.identifier,
+        "state": ticket.state,
+        "title": display_title(ticket),
+        "url": f"/tickets/{ticket.id}",
+        "comment_id": reply.id,
+        "reply_speech_url": f"{base}/comments/{reply.id}/speech",
+        "title_speech_url": f"{base}/title-speech",
+        "seen_url": f"{base}/seen",
+        "reply_url": f"{base}/voice-reply",
+        "state_url": f"{base}/state",
+    }
+
+
 def api_voice_queue(request: Request) -> Response:
     """List the tickets to read, in the home page's Needs Input order.
 
@@ -183,43 +216,49 @@ def api_voice_queue(request: Request) -> Response:
     replies are new; the list can also be unread because of an error, which the
     queue has nothing to say about.
 
+    ``?ticket=<id>`` is the ticket page's Voice mode link: it pins that ticket
+    to the front of the queue so it is read first, and deliberately without the
+    unread check, because the human asked for that ticket by name and may want
+    a reply they have already heard played in full.  The state must still be
+    one the voice-reply endpoint accepts (Needs Input or QA), which QA tickets
+    also satisfy even though the home list never offers them.  Anything else
+    (an unknown id, another state, no agent reply) leaves the parameter ignored
+    rather than failing the queue, and the pinned ticket is removed from the
+    rest of the list so it is never offered twice.
+
     Read-only: the list, the state snapshot and the marker are all read.
     """
     refusal = _refusal(request)
     if refusal is not None:
         return refusal
 
+    pinned_id = (request.query.get("ticket") or [""])[0]
+    pinned: str | None = None
+    items: list[dict[str, Any]] = []
+    if pinned_id:
+        pinned_ticket = request.app.store.get(pinned_id)
+        if pinned_ticket is not None and pinned_ticket.state in REPLY_STATES:
+            pinned_reply = newest_agent_reply(pinned_ticket)
+            if pinned_reply is not None:
+                pinned = pinned_ticket.id
+                items.append(_queue_item(pinned_ticket, pinned_reply))
+
     page = views.home_list(request)
     group = next(group for group in page.groups if group.title == STATE_NEEDS_INPUT)
     tickets = {ticket.id: ticket for ticket in request.app.store.list_tickets()}
-    items: list[dict[str, Any]] = []
     for row in group.rows:
+        if row.id == pinned:
+            continue
         ticket = tickets.get(row.id)
         if ticket is None:
             continue
-        newest_reply = next(
-            (c for c in reversed(ticket.comments) if is_agent_kind(c.kind)), None
-        )
+        newest_reply = newest_agent_reply(ticket)
         if newest_reply is None:
             continue
         unread_ids = {comment.id for comment in views.unread_comments(ticket)}
         if newest_reply.id not in unread_ids:
             continue
-        base = f"/api/tickets/{ticket.id}"
-        items.append(
-            {
-                "id": ticket.id,
-                "identifier": ticket.identifier,
-                "title": display_title(ticket),
-                "url": f"/tickets/{ticket.id}",
-                "comment_id": newest_reply.id,
-                "reply_speech_url": f"{base}/comments/{newest_reply.id}/speech",
-                "title_speech_url": f"{base}/title-speech",
-                "seen_url": f"{base}/seen",
-                "reply_url": f"{base}/voice-reply",
-                "state_url": f"{base}/state",
-            }
-        )
+        items.append(_queue_item(ticket, newest_reply))
     return _json(items)
 
 

@@ -1113,7 +1113,14 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   read — the home page's Needs Input group, in its order, without failed
   tickets and keeping only a ticket whose newest agent reply is unread by the
   seen marker — each item naming that comment and the POST URLs the page needs.
-  Both are read-only GETs. `POST /api/tickets/<ticket>/title-speech` speaks
+  Both are read-only GETs. `?ticket=<id>` pins one ticket to the front of that
+  list without the unread check and without a duplicate, for the ticket page's
+  Voice mode link: the ticket must be in Needs Input or QA and have an agent
+  reply, and anything else leaves the parameter ignored. It is the one way a QA
+  ticket reaches the queue, which is why each item carries the ticket's state;
+  `voice.js` drops the parameter from later queue requests and from the address
+  (`history.replaceState`) as soon as a ticket starts reading, so a reload does
+  not replay the pinned reply. `POST /api/tickets/<ticket>/title-speech` speaks
   `Project: <name>. Ticket: <display title>` with no Anthropic call and takes
   only the ticket id; `<name>` is the project label after its last `/`, and a
   ticket with no project drops that prefix. The read-back endpoint is the one

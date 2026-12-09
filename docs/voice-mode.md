@@ -43,6 +43,11 @@ the next time you open the page. Once the reply has played (to the end, or up
 to **Answer now**) it is marked seen before listening, so skipping later in
 Listening or Review does not make it unread again.
 
+A ticket page carries a **Voice mode** link beside its state tag while the
+ticket is in Needs Input or QA and has a reply to read. It opens this page
+pinned to that ticket: the newest reply is read first even if you have already
+heard it, and the normal unread queue follows.
+
 ## Reading, listening and review
 
 - **Reading.** The page shows the ticket's identifier and title, plays a short

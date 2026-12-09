@@ -86,6 +86,7 @@
 
   // Fragments last written to the DOM, so an unchanged poll is a no-op.
   var stateHtml = null;
+  var voiceHtml = null;
   var actionsHtml = null;
   var stateMenuHtml = stateMenuWrap
     ? normalizedFragment(stateMenuWrap.innerHTML)
@@ -1259,6 +1260,28 @@
       }
       stateHtml = data.state_html;
       syncCompactState();
+    }
+
+    // The Voice mode link appears once the ticket has an agent reply to read
+    // and leaves with the state, so a turn that finishes while the page is
+    // open offers it without a reload.  It is deliberately not inside the
+    // state tag (the compact bar copies that tag's text), so it is inserted
+    // beside the tag, or removed when the server says there is none.
+    if (data.voice_html !== voiceHtml) {
+      var voiceLink = document.getElementById("voice-link");
+      if (data.voice_html) {
+        if (voiceLink) {
+          voiceLink.outerHTML = data.voice_html;
+        } else {
+          var stateTag = document.getElementById("state-tag");
+          if (stateTag) {
+            stateTag.insertAdjacentHTML("afterend", data.voice_html);
+          }
+        }
+      } else if (voiceLink) {
+        voiceLink.remove();
+      }
+      voiceHtml = data.voice_html;
     }
 
     // Done and Parked share the read-only bar, so a ticket another tab moved

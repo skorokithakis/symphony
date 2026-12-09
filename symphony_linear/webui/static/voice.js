@@ -44,10 +44,20 @@
   var skipButton = document.getElementById("voice-skip");
   var stateButton = document.getElementById("voice-state-button");
   var stateMenu = document.getElementById("voice-state-menu");
+  var qaButton = stateMenu.querySelector('[data-action="qa"]');
   var hint = document.getElementById("voice-hint");
 
   var QUEUE_URL = root.getAttribute("data-api-queue");
   var TEXT_URL = root.getAttribute("data-api-text");
+
+  /* A ticket page's Voice mode link opens this page with ?ticket=<id>, and the
+     queue then offers that ticket first even though its newest reply may have
+     been heard already.  The pin is one-shot: the address is rewritten without
+     it as soon as a ticket starts reading, so a reload or a second Start reads
+     the ordinary unread queue rather than replaying the same reply.  An id the
+     queue does not know or cannot read is simply ignored there. */
+  var pinnedTicket =
+    new window.URLSearchParams(window.location.search).get("ticket") || "";
 
   /* The mockup's "checks every 3 s" cadence.  A poll that errors keeps the same
      interval: the orchestrator's own loop is the retry mechanism, and a
@@ -544,7 +554,7 @@
     state = "reading";
     root.setAttribute("data-state", "reading");
     ticketBox.hidden = false;
-    idText.textContent = current.identifier + " · Needs Input";
+    idText.textContent = current.identifier + " · " + current.state;
     titleText.textContent = current.title;
     titleText.href = current.url;
     transcriptBox.hidden = true;
@@ -601,6 +611,25 @@
   /* ------------------------------------------------------------------ */
   /* Queue                                                               */
   /* ------------------------------------------------------------------ */
+
+  function queueUrl() {
+    return pinnedTicket
+      ? QUEUE_URL + "?ticket=" + encodeURIComponent(pinnedTicket)
+      : QUEUE_URL;
+  }
+
+  /* Drop the pin once a ticket has started reading.  replaceState rewrites the
+     current history entry instead of pushing one, so Back still leaves the
+     page; without it a reload or a bookmark would replay the pinned reply. */
+  function releasePinnedTicket() {
+    if (!pinnedTicket) {
+      return;
+    }
+    pinnedTicket = "";
+    var address = new window.URL(window.location.href);
+    address.searchParams.delete("ticket");
+    window.history.replaceState(null, "", address);
+  }
 
   function firstEligible() {
     for (var index = 0; index < queue.length; index += 1) {
@@ -664,7 +693,7 @@
       controller.abort();
     }, POLL_DEADLINE_MS);
     window
-      .fetch(QUEUE_URL, {
+      .fetch(queueUrl(), {
         headers: { Accept: "application/json" },
         cache: "no-store",
         credentials: "same-origin",
@@ -739,7 +768,16 @@
 
   function startReading(item) {
     var run = ++generation;
+    /* The pinned ticket is the one this page was asked to read, so the pin is
+       finished with the moment it is chosen; the failure path below also
+       leaves it released, because a clip that never plays is still this
+       ticket's turn and must not be offered again by the link's parameter. */
+    releasePinnedTicket();
     current = item;
+    /* A ticket already in QA cannot be sent to QA again: the request would
+       always be refused.  The item is hidden for this ticket and brought back
+       by the next ticket's own state, since the menu is one shared list. */
+    qaButton.hidden = item.state === "QA";
     transcript = "";
     sendToken = "";
     showReading();

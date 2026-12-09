@@ -17,7 +17,12 @@ from typing import Any
 
 import pytest
 
-from symphony_linear.local_tracker import STATE_IN_PROGRESS, STATE_NEEDS_INPUT
+from symphony_linear.local_tracker import (
+    STATE_DONE,
+    STATE_IN_PROGRESS,
+    STATE_NEEDS_INPUT,
+    STATE_QA,
+)
 from symphony_linear.state import TicketState, TicketStatus
 from symphony_linear.webui.routes import (
     SPEECH_TEXT_AUDIO_ROUTE,
@@ -251,6 +256,129 @@ class TestPage:
 # ---------------------------------------------------------------------------
 
 
+class TestTicketLink:
+    """The ticket page's Voice mode link, which pins that ticket in the queue."""
+
+    def _ticket(
+        self,
+        workspace: Path,
+        *,
+        state: str = STATE_NEEDS_INPUT,
+        comments: list[dict[str, Any]] | None = None,
+    ) -> None:
+        _write_ticket(
+            workspace,
+            "SYM-1",
+            state=state,
+            updated_at="2026-11-20T10:00:00+00:00",
+            title="Fix the widget",
+            comments=(
+                comments
+                if comments is not None
+                else [_comment("c-1", "I fixed it.", "final")]
+            ),
+        )
+
+    def test_the_page_links_to_voice_mode_pinned_to_itself(
+        self, tmp_path: Path
+    ) -> None:
+        # The reply is already heard, which is the whole point of the link: it
+        # plays that reply anyway, so its presence must not depend on unreadness.
+        _write_ticket(
+            tmp_path,
+            "SYM-1",
+            state=STATE_NEEDS_INPUT,
+            updated_at="2026-11-20T10:00:00+00:00",
+            title="Fix the widget",
+            comments=[_comment("c-1", "I fixed it.", "final")],
+            seen="c-1",
+        )
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            status, _headers, body = _request(port, "GET", "/tickets/SYM-1")
+
+        text = body.decode()
+        assert status == 200
+        assert (
+            'class="btn voice-link" id="voice-link" href="/voice?ticket=SYM-1"' in text
+        )
+        assert 'aria-label="Voice mode"' in text
+        assert 'title="Voice mode"' in text
+        assert '<span class="voice-link-label">Voice mode</span>' in text
+
+    def test_a_qa_ticket_gets_the_link(self, tmp_path: Path) -> None:
+        self._ticket(tmp_path, state=STATE_QA)
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            _status, _headers, body = _request(port, "GET", "/tickets/SYM-1")
+
+        assert 'href="/voice?ticket=SYM-1"' in body.decode()
+
+    @pytest.mark.parametrize("state", [STATE_IN_PROGRESS, STATE_DONE])
+    def test_the_link_is_absent_outside_the_reply_states(
+        self, tmp_path: Path, state: str
+    ) -> None:
+        # The voice-reply endpoint refuses these states, so a link would open a
+        # page that cannot send the answer.
+        self._ticket(tmp_path, state=state)
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            _status, _headers, body = _request(port, "GET", "/tickets/SYM-1")
+
+        assert 'id="voice-link"' not in body.decode()
+
+    def test_a_ticket_with_no_reply_gets_no_link(self, tmp_path: Path) -> None:
+        self._ticket(tmp_path, comments=[_comment("h-1", "Please look at this.", None)])
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            _status, _headers, body = _request(port, "GET", "/tickets/SYM-1")
+
+        assert 'id="voice-link"' not in body.decode()
+
+    def test_the_link_is_absent_without_speech(self, tmp_path: Path) -> None:
+        # /voice is not served without both keys, so the page must not link it.
+        workspace = tmp_path / "bare"
+        self._ticket(workspace)
+        with _running_server(workspace, soniox_api_key=_SONIOX_KEY) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            _status, _headers, body = _request(port, "GET", "/tickets/SYM-1")
+
+        assert 'href="/voice' not in body.decode()
+
+    def test_the_poll_carries_the_link_once_a_reply_lands(self, tmp_path: Path) -> None:
+        # A turn that finishes while the page is open must offer the link
+        # without a reload, which is why the fragment rides in the poll.
+        self._ticket(tmp_path, comments=[_comment("h-1", "Please look at this.", None)])
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            tracker,
+            _state,
+        ):
+            _status, _headers, body = _request(port, "GET", "/api/tickets/SYM-1")
+            assert json.loads(body)["voice_html"] == ""
+
+            tracker.post_comment("SYM-1", "I fixed it.", "final")
+            status, _headers, body = _request(port, "GET", "/api/tickets/SYM-1")
+
+        assert status == 200
+        assert 'href="/voice?ticket=SYM-1"' in json.loads(body)["voice_html"]
+
+
 class TestQueue:
     def _seed(self, workspace: Path) -> None:
         # Ordered by updated_at: SYM-2 is read, SYM-4 is not Needs Input, SYM-5
@@ -327,6 +455,17 @@ class TestQueue:
             comments=[_comment("c-8", "I fixed it.", "final")],
             seen="c-8",
         )
+        # In QA, so the home page never offers it; a ticket page can still pin
+        # it, which is why the pinned list accepts QA tickets.
+        _write_ticket(
+            workspace,
+            "SYM-9",
+            state=STATE_QA,
+            updated_at="2026-11-20T06:00:00+00:00",
+            title="Waiting in QA",
+            comments=[_comment("c-9", "I fixed it.", "final")],
+            seen="c-9",
+        )
 
     def _failed_entry(self, ticket_id: str) -> TicketState:
         return TicketState(
@@ -365,6 +504,7 @@ class TestQueue:
             {
                 "id": "SYM-3",
                 "identifier": "SYM-3",
+                "state": STATE_NEEDS_INPUT,
                 "title": "Second unread",
                 "url": "/tickets/SYM-3",
                 "comment_id": "c-3",
@@ -377,6 +517,7 @@ class TestQueue:
             {
                 "id": "SYM-1",
                 "identifier": "SYM-1",
+                "state": STATE_NEEDS_INPUT,
                 "title": "First unread",
                 "url": "/tickets/SYM-1",
                 "comment_id": "c-1",
@@ -389,6 +530,7 @@ class TestQueue:
             {
                 "id": "SYM-7",
                 "identifier": "SYM-7",
+                "state": STATE_NEEDS_INPUT,
                 "title": "Failed turn with an unread reply",
                 "url": "/tickets/SYM-7",
                 "comment_id": "c-7",
@@ -421,6 +563,100 @@ class TestQueue:
 
         assert status == 200
         assert json.loads(body) == []
+
+    def test_a_pinned_ticket_comes_first_even_when_already_heard(
+        self, tmp_path: Path
+    ) -> None:
+        # The ticket page's Voice mode link asks for one ticket by name, so the
+        # unread rule does not apply to it; the rest of the queue is unchanged.
+        self._seed(tmp_path)
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            status, _headers, body = _request(
+                port, "GET", "/api/voice/queue?ticket=SYM-2"
+            )
+
+        assert status == 200
+        items = json.loads(body)
+        assert [item["id"] for item in items] == ["SYM-2", "SYM-3", "SYM-1", "SYM-7"]
+        assert items[0] == {
+            "id": "SYM-2",
+            "identifier": "SYM-2",
+            "state": STATE_NEEDS_INPUT,
+            "title": "Already heard",
+            "url": "/tickets/SYM-2",
+            "comment_id": "c-2",
+            "reply_speech_url": "/api/tickets/SYM-2/comments/c-2/speech",
+            "title_speech_url": "/api/tickets/SYM-2/title-speech",
+            "seen_url": "/api/tickets/SYM-2/seen",
+            "reply_url": "/api/tickets/SYM-2/voice-reply",
+            "state_url": "/api/tickets/SYM-2/state",
+        }
+
+    def test_a_pinned_ticket_is_offered_once(self, tmp_path: Path) -> None:
+        # A pinned ticket the normal queue would also offer must not appear
+        # twice: the pin takes it out of the rest of the list.
+        self._seed(tmp_path)
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            status, _headers, body = _request(
+                port, "GET", "/api/voice/queue?ticket=SYM-3"
+            )
+
+        assert status == 200
+        assert [item["id"] for item in json.loads(body)] == [
+            "SYM-3",
+            "SYM-1",
+            "SYM-7",
+        ]
+
+    def test_a_pinned_qa_ticket_is_readable(self, tmp_path: Path) -> None:
+        # QA is one of the states the voice-reply endpoint accepts, and the
+        # home list never offers a QA ticket, so the pin is the only way one
+        # reaches voice mode.
+        self._seed(tmp_path)
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            status, _headers, body = _request(
+                port, "GET", "/api/voice/queue?ticket=SYM-9"
+            )
+
+        assert status == 200
+        items = json.loads(body)
+        assert [item["id"] for item in items] == ["SYM-9", "SYM-3", "SYM-1", "SYM-7"]
+        assert items[0]["state"] == STATE_QA
+
+    @pytest.mark.parametrize("ticket_id", ["SYM-4", "SYM-6", "SYM-404", ""])
+    def test_an_ineligible_or_unknown_pin_is_ignored(
+        self, tmp_path: Path, ticket_id: str
+    ) -> None:
+        # In Progress, no agent reply yet, unknown id, and an empty value: the
+        # queue must answer as it does without the parameter rather than fail.
+        self._seed(tmp_path)
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+        ):
+            status, _headers, body = _request(
+                port, "GET", f"/api/voice/queue?ticket={ticket_id}"
+            )
+
+        assert status == 200
+        assert [item["id"] for item in json.loads(body)] == [
+            "SYM-3",
+            "SYM-1",
+            "SYM-7",
+        ]
 
 
 # ---------------------------------------------------------------------------

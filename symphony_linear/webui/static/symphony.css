@@ -713,6 +713,17 @@ body.sym { min-height: 100svh; }
 .back-t { display: none; }
 .tid { font: 600 var(--t-sm)/1 var(--font-mono); }
 .thead-top > .state, .thead-top > .saved { margin-left: auto; }
+/* The ticket page's Voice mode link (macro voice_link): the dock's speaker,
+   opening /voice pinned to this ticket.  The phone's top row has room for one
+   icon beside the state tag, so the label is hidden and the button square,
+   exactly like the dock's own; from 800 px up there is room for the name.
+   flex: none keeps the width rule from being ignored as a shrinking item. */
+.thead-top > .voice-link { flex: none; width: var(--tap); padding: 0; }
+.voice-link-label { display: none; }
+@container sym (min-width: 800px) {
+  .thead-top > .voice-link { width: auto; padding: 0 var(--s4); }
+  .voice-link-label { display: inline; }
+}
 
 /* The compact header bar: below 800px the window scrolls and the real header
    leaves the screen, so a small upward scroll slides this copy of its top row
@@ -2079,8 +2090,10 @@ dialog.confirm:not([open]) { display: none; }
   padding: var(--s3) var(--s4) calc(var(--s4) + env(safe-area-inset-bottom));
 }
 /* The script shows and hides controls with the hidden attribute, which the
-   display rules below would otherwise beat. */
-.voice > [hidden], .voice-small > [hidden] { display: none; }
+   display rules below would otherwise beat.  The state menu's items are
+   .btn as well, and voice.js hides Send to QA on a ticket already in QA. */
+.voice > [hidden], .voice-small > [hidden],
+.voice .state-menu .menu-item[hidden] { display: none; }
 
 .voice-queue { font-size: var(--t-sm); color: var(--ink-3); text-align: center; }
 

@@ -294,6 +294,11 @@ class TicketPage:
     #: and Parked, which changes this sentence without changing
     #: ``has_composer``.
     read_only_text: str = ""
+    #: The header's Voice mode link, ``/voice?ticket=<id>``, or empty when the
+    #: page shows none.  It is built here rather than by the template so the
+    #: poll can offer it the moment a reply arrives, and so the three
+    #: conditions that decide it live in one place.
+    voice_url: str = ""
     state_actions: tuple[str, ...] = ()
     reply_draft: str = ""
     reply_draft_saved_at: str | None = None
@@ -468,6 +473,24 @@ def _kind_model_id(kind: str) -> str | None:
         if segment.startswith("model: "):
             return segment[len("model: ") :] or None
     return None
+
+
+def newest_agent_reply(ticket: LocalTicket) -> LocalComment | None:
+    """Return the ticket's newest agent reply, or None when it has none.
+
+    The voice queue and the ticket page's Voice mode link both need this one:
+    the queue reads the reply it returns, and the link's condition is that
+    there is something to read.  One helper keeps them from disagreeing about
+    which reply counts, and about whether a reply exists at all.
+    """
+    return next(
+        (
+            comment
+            for comment in reversed(ticket.comments)
+            if is_agent_kind(comment.kind)
+        ),
+        None,
+    )
 
 
 def context_label(comments: list[LocalComment]) -> str:
@@ -853,6 +876,15 @@ def page_for(
     # computed before the entries so the initial page can show the button
     # without waiting for the script.
     retry = ticket.state == STATE_NEEDS_INPUT and turn_failed(state_entry)
+    # The Voice mode link reads this ticket's newest reply first, even one
+    # already heard, so it needs the speech gate (both keys, or /voice is a
+    # 404), the states the voice-reply endpoint accepts, and a reply to read.
+    voicable = newest_agent_reply(ticket) is not None
+    voice_url = (
+        f"/voice?ticket={ticket.id}"
+        if request.app.speech_enabled and ticket.state in REPLY_STATES and voicable
+        else ""
+    )
     entries: tuple[Entry, ...] = ()
     if include_entries:
         entries = build_entries(
@@ -888,6 +920,7 @@ def page_for(
         retry_token=secrets.token_urlsafe(24),
         has_composer=ticket.state not in READ_ONLY_STATES,
         read_only_text=_READ_ONLY_TEXTS.get(ticket.state, ""),
+        voice_url=voice_url,
         state_actions=tuple(STATE_ACTIONS.get(ticket.state, {})),
         reply_draft=ticket.reply_draft,
         reply_draft_saved_at=ticket.reply_draft_saved_at,
@@ -1013,6 +1046,10 @@ def snapshot(
         # updates it only while the user has not made a choice of their own.
         "composer_model": page.composer_model,
         "state_html": render_macro("state_tag", page),
+        # The Voice mode link is off the state tag on purpose (the compact bar
+        # copies that tag), so it travels as its own fragment; empty string
+        # means the page has no link and the page script removes any it has.
+        "voice_html": render_macro("voice_link", page),
         "actions_html": render_macro("composer_actions", page),
         "state_menu_html": render_macro("state_menu", page),
         "state_forms_html": render_macro("state_forms", page),

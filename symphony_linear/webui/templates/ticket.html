@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import composer_actions, dock, entry, needs_input_dot, pending_files, push_bell, saved_indicator, state_forms, state_menu, state_tag, steps_block, working %}
+{% from "_macros.html" import composer_actions, dock, entry, needs_input_dot, pending_files, push_bell, saved_indicator, state_forms, state_menu, state_tag, steps_block, voice_link, working %}
 
 {% block title %}{{ page.ticket.id }} · {{ page.title }} · Symphony{% endblock %}
 
@@ -25,6 +25,7 @@
     <div class="thead-top">
       <a class="back" href="/" aria-label="Back to tickets"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4l-6 6 6 6"></path></svg><span class="back-t">Tickets</span>{{ needs_input_dot(needs_input_count) }}</a>
       {{ state_tag(page) }}
+      {{ voice_link(page) }}
       <p class="conn" id="conn" role="status" hidden>Connection lost. Retrying…</p>
     </div>
     <h1 class="ttitle" id="ticket-title">{{ page.title }}</h1>

@@ -82,6 +82,20 @@
 <span class="state {{ page.state_class }}" id="state-tag">{{ page.state_label }}</span>
 {%- endmacro %}
 
+{# The ticket header's Voice mode link.  It opens /voice with this ticket
+   pinned, so voice mode reads this ticket's newest reply (heard or not) before
+   it works through the unread queue.  ``page.voice_url`` is empty unless the
+   daemon has both speech keys, the ticket is in Needs Input or QA and it has an
+   agent reply, so the template needs no second copy of that rule.
+
+   It is a sibling of #state-tag, never inside it: the compact header bar copies
+   the state tag's class and text, and a link inside the tag would be copied
+   into that inert duplicate.  The stylesheet drops the label on a phone, where
+   the row only has room for the icon. #}
+{% macro voice_link(page) -%}
+{% if page.voice_url %}<a class="btn voice-link" id="voice-link" href="{{ page.voice_url }}" aria-label="Voice mode" title="Voice mode"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8h3l4-3v10l-4-3H4zM14 7.5a4 4 0 010 5M16.5 5a7 7 0 010 10"></path></svg><span class="voice-link-label">Voice mode</span></a>{% endif %}
+{%- endmacro %}
+
 {% macro new_badge(entry) -%}
 {% if entry.new %}<span class="new">New</span>{% endif %}
 {%- endmacro %}
