@@ -72,7 +72,12 @@
 
     <div class="editor-side">
       <div class="field">
-        <label for="repo">Project</label>
+        <div class="field-head">
+          <label for="repo" id="repo-label">Project</label>
+          {# A phone has no Ctrl key, so the hint is desktop-only; the script
+             fills in ⌘K on a Mac. #}
+          <kbd class="field-key" id="repo-key-hint" hidden>Ctrl+K</kbd>
+        </div>
         <select class="input mono" id="repo" name="repo"{% if page.errors.get("repo") %} aria-invalid="true" aria-describedby="repo-err"{% endif %}>
           {% if page.recent_repos %}<optgroup label="Recent">
           {% for option in page.recent_repos %}<option value="{{ option.url }}"{% if option.url == page.repo and not page.repo_new_url %} selected{% endif %}>{{ option.name }}</option>
@@ -83,6 +88,14 @@
           {% if page.repo_extra %}<option value="{{ page.repo_extra.url }}" selected>{{ page.repo_extra.name }}</option>{% endif %}
           <option value=""{% if not page.repo or page.repo_new_url %} selected{% endif %}>Add a project…</option>
         </select>
+        {# With script this takes the select's place and opens the repository
+           picker, because a system picker over tens of projects is unusable on
+           a phone.  It is hidden without script, where the select is the whole
+           control; the script unhides it and hides the select.  The text is the
+           selected option's own text, so a managed repository's custom name and
+           an "extra" option for a removed one read exactly as in the select. #}
+        <button class="input repo-select" type="button" id="repo-button"
+                aria-haspopup="dialog" aria-controls="repo-picker" aria-labelledby="repo-label repo-button-label" hidden><span class="repo-select-label" id="repo-button-label">{{ page.repo_name or "Add a project…" }}</span></button>
         {% if page.errors.get("repo") %}
         <p class="field-err" id="repo-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["repo"] }}</p>
         {% endif %}
@@ -129,7 +142,11 @@
   </form>
 </dialog>
 <dialog class="confirm repo-picker" id="repo-picker" aria-labelledby="repo-picker-t">
-  <p class="confirm-t" id="repo-picker-t">Pick a project</p>
+  <div class="repo-picker-head">
+    <p class="confirm-t" id="repo-picker-t">Pick a project</p>
+    {# Only the phone sheet shows this: the desktop dialog closes with Escape. #}
+    <button class="btn btn--quiet repo-picker-cancel" type="button" id="repo-picker-cancel">Cancel</button>
+  </div>
   <input class="input" id="repo-picker-input" type="text" role="combobox"
          aria-expanded="true" aria-controls="repo-picker-list" aria-autocomplete="list"
          aria-labelledby="repo-picker-t" autocomplete="off" spellcheck="false"

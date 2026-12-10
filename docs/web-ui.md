@@ -351,12 +351,20 @@ before.
 
 ## Projects
 
-The editor's Project field is a dropdown of the projects you have stored,
-managed from the **Projects** page (`/projects`, also linked from the editor).
+The editor's Project field shows the current project on a button. Clicking or
+tapping it opens a picker over the projects you have stored, managed from the
+**Projects** page (`/projects`, also linked from the editor). The picker starts
+in its filter field: type to narrow the list by name or URL, move with the
+arrow keys and press Enter, or tap a row. With a keyboard, `Ctrl+K` (or `Cmd+K`
+on a Mac) opens the same picker from anywhere in the editor, and choosing a
+project puts the caret back where you were writing. On a phone the picker
+fills the screen, with the filter at the top and a Cancel button, because the
+keyboard would otherwise sit over a bottom sheet and cover the first matches.
 Each entry has a name and a repo URL; the ticket stores the repo URL exactly as
-before, and the name is only what the dropdown shows. On a new ticket the
-dropdown starts at the project of the most recent ticket that is still in the
-list, or at the first entry.
+before, and the name is only what the field shows. On a new ticket the field
+starts at the project of the most recent ticket that is still in the list, or
+at the first entry. Without JavaScript the field is a plain dropdown of the
+same list.
 
 To add one while writing a ticket, choose **Add a project…** and type the repo
 URL (and optionally a name); Start adds it to the list. Saving or autosaving the
@@ -365,6 +373,11 @@ the partial repo URLs typed along the way; on reload the Draft shows its project
 as an extra option. Removing an entry from `/projects` never changes tickets
 that already use it. The list is stored in `<workspace>/tickets/repos.json`, so
 the sandbox's workspace masking keeps it out of the agent's reach.
+
+With several projects, a filter box above the saved list narrows it as you
+type: each project's name and URL are matched case-insensitively, the count
+reads how many of the projects are shown, and Escape clears the field. Filtering
+is done in the browser and is not remembered.
 
 ### Project secrets
 

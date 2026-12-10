@@ -18,6 +18,8 @@
   var title = document.getElementById("title");
   var description = document.getElementById("description");
   var repo = document.getElementById("repo");
+  var repoButton = document.getElementById("repo-button");
+  var repoButtonLabel = document.getElementById("repo-button-label");
   var repoNewUrl = document.getElementById("repo_new_url");
   var repoNewName = document.getElementById("repo_new_name");
   var repoHeadingName = document.getElementById("editor-repo-name");
@@ -88,6 +90,19 @@
     var name = repo.value && option ? option.textContent.trim() : "";
     repoHeadingName.querySelector("a").textContent = name;
     repoHeadingName.hidden = !name;
+  }
+
+  /* The button that replaces the select shows the selected option's own text,
+   * for the same reason the heading does: a managed repository's custom name
+   * and an "extra" option for a removed one must read exactly as the native
+   * control shows them.  "Add a project…" is a real label here, unlike in the
+   * heading, because it is the control's current value. */
+  function updateRepoButton() {
+    if (!repoButtonLabel || !repo) {
+      return;
+    }
+    var option = repo.options[repo.selectedIndex];
+    repoButtonLabel.textContent = option ? option.textContent.trim() : "";
   }
 
   function applyActions(actions) {
@@ -409,6 +424,7 @@
    * this one listener covers both ways of choosing a repository. */
   if (repo) {
     repo.addEventListener("change", updateRepoName);
+    repo.addEventListener("change", updateRepoButton);
   }
 
   form.addEventListener("submit", function (event) {
@@ -452,16 +468,20 @@
     }
   }
 
-  /* ---------- Ctrl+K: the repository picker ----------
+  /* ---------- The repository picker ----------
    *
    * A filtered view over the existing #repo <select>; the select stays the
-   * source of truth, so the no-JavaScript form and the phone's native picker
-   * are untouched.  Picking sets the option and dispatches a real change
-   * event, which is what makes the autosave and the "new repository" field
-   * toggle run exactly as they do for a pick in the select itself. */
+   * source of truth and keeps its name, so the form post, the autosave and the
+   * "new repository" field toggle are untouched.  Ctrl+K opens it, and so does
+   * the button that takes the select's place (see below), because a native
+   * select over tens of projects is unusable on a phone.  Picking sets the
+   * option and dispatches a real change event, which is what makes the
+   * autosave and the "new repository" toggle run exactly as they do for a pick
+   * in the select itself. */
   var picker = document.getElementById("repo-picker");
   var pickerInput = document.getElementById("repo-picker-input");
   var pickerList = document.getElementById("repo-picker-list");
+  var pickerCancel = document.getElementById("repo-picker-cancel");
 
   if (picker && pickerInput && pickerList && repo && repo.tagName === "SELECT") {
     var pickerEntries = [];
@@ -638,8 +658,12 @@
       }
     }
 
-    function openPicker() {
-      pickerReturnTo = document.activeElement;
+    /* The opener decides where focus goes after a pick (see
+       choosePickerEntry), so it is passed in rather than read here: a mouse
+       click does not focus the button in every browser, and activeElement
+       would then be a field the user left long ago. */
+    function openPicker(opener) {
+      pickerReturnTo = opener;
       pickerCaret =
         pickerReturnTo === title || pickerReturnTo === description
           ? {
@@ -692,7 +716,9 @@
       if (document.querySelector("dialog[open]")) {
         return;
       }
-      openPicker();
+      /* The keyboard has no opener to name, so the focused field is it; that
+         is what makes Ctrl+K mid-title keep typing in the title. */
+      openPicker(document.activeElement);
     });
 
     pickerInput.addEventListener("input", renderPicker);
@@ -750,6 +776,60 @@
       }
       closePicker();
     });
+
+    if (pickerCancel) {
+      pickerCancel.addEventListener("click", closePicker);
+    }
+
+    /* The Project field's button.  With script the native select is hidden and
+     * this is the visible control, on every device and pointer type: a phone
+     * gets a system picker over tens of projects that truncates names and
+     * covers the list with the keyboard, so the dialog is the only usable way
+     * in.  The select is hidden rather than suppressed at the event level,
+     * because iOS Safari does not honour preventDefault on touchstart or
+     * mousedown and still opens its picker. */
+    if (repoButton && repoButtonLabel) {
+      var repoLabel = document.querySelector('label[for="repo"]');
+      var repoKeyHint = document.getElementById("repo-key-hint");
+      repo.hidden = true;
+      repoButton.hidden = false;
+      updateRepoButton();
+      /* The label names the visible control; the select is out of the tree,
+         so it needs no name of its own. */
+      if (repoLabel) {
+        repoLabel.htmlFor = "repo-button";
+      }
+      /* The heading's project is a link to this control, and on a phone it is
+         the only place that shows the project, so it must not point at the
+         hidden select. */
+      var repoHeadingLink = repoHeadingName && repoHeadingName.querySelector("a");
+      if (repoHeadingLink) {
+        repoHeadingLink.setAttribute("href", "#repo-button");
+      }
+      /* The server marks the select invalid and names its error message.  The
+         button is the control people see and reach, so it carries the same
+         state; the select itself is out of the tree once it is hidden. */
+      if (repo.getAttribute("aria-invalid")) {
+        repoButton.setAttribute("aria-invalid", "true");
+      }
+      var repoError = repo.getAttribute("aria-describedby");
+      if (repoError) {
+        repoButton.setAttribute("aria-describedby", repoError);
+      }
+      if (repoKeyHint) {
+        var platform =
+          (navigator.userAgentData && navigator.userAgentData.platform) ||
+          navigator.platform ||
+          "";
+        repoKeyHint.textContent = /mac/i.test(platform) ? "\u2318K" : "Ctrl+K";
+        repoKeyHint.hidden = false;
+      }
+      /* The button is the opener whatever the browser did with focus, so a
+         pick cannot send the caret back to a field the user left earlier. */
+      repoButton.addEventListener("click", function () {
+        openPicker(repoButton);
+      });
+    }
   }
 
   /* Resolve once no autosave is running.  A queued save starts when the

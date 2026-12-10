@@ -1789,7 +1789,10 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
 .editor-body, .editor-side { display: flex; flex-direction: column; gap: var(--s5); padding: var(--s2) var(--s4) var(--s5); }
 .editor-body { flex: 1 0 auto; }
 .field { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.field > label, .label { font-size: var(--t-sm); font-weight: 600; }
+.field > label, .field-head > label, .label { font-size: var(--t-sm); font-weight: 600; }
+/* The label's row: the Project field puts the picker's shortcut at the far end
+   of it, so the two sit on one line and the key reads as a hint. */
+.field-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .input {
   width: 100%; min-height: var(--tap); padding: 9px var(--s3);
   border: 1px solid var(--rule-2); border-radius: var(--r2);
@@ -1807,6 +1810,27 @@ textarea.input--big { flex: 1 0 auto; min-height: 13rem; padding: var(--s3) var(
 .input[aria-invalid="true"] { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
 .field-note { font-size: var(--t-sm); color: var(--ink-2); }
 .field-err { display: flex; align-items: center; gap: 6px; font-size: var(--t-sm); font-weight: 600; color: var(--danger); }
+/* The editor's Project control with script: a button in place of the native
+   select, opening the same picker Ctrl+K does.  It copies .input's look and
+   takes the composer select's chevron, so the two read as one control.  The
+   label span, not the button, carries the ellipsis, so a long project name
+   cannot push the chevron off the control. */
+.repo-select {
+  text-align: left; padding-right: 34px; cursor: pointer;
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right var(--s3) center;
+  background-size: 12px 12px;
+}
+.repo-select:not([hidden]) { display: flex; align-items: center; }
+.repo-select-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The shortcut hint beside the Project label.  It is hidden in the markup and
+   revealed by the script, which also sets ⌘K on a Mac; the desktop-only rule
+   keeps a phone from advertising a key it does not have. */
+.field-key { display: none; }
+@container sym (min-width: 800px) {
+  .field-key:not([hidden]) { display: inline-block; }
+}
 .field-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--s2); }
 .field-tools .btn { margin-left: -8px; }
 /* The mic and Attach buttons stay together on the left, with the note on the
@@ -1826,6 +1850,12 @@ textarea.input--big { flex: 1 0 auto; min-height: 13rem; padding: var(--s3) var(
 .repo-url { grid-area: url; font-size: var(--t-xs); color: var(--ink-2); overflow-wrap: anywhere; }
 .repo-row form { grid-area: remove; }
 .repo-secrets { grid-area: secrets; }
+/* The Projects page's filter, between the heading and the saved list.  The
+   [hidden] rules are needed because .repo-row sets a grid display and .input
+   is styled, so both would otherwise beat the browser's [hidden] rule.  Local,
+   not in the design file. */
+.repo-filter { margin-bottom: var(--s2); }
+.repo-filter[hidden], .repo-row[hidden] { display: none; }
 /* The per-project secrets page.  Local, not in the design file. */
 .secret-list { display: flex; flex-direction: column; }
 .secret-row {
@@ -1927,7 +1957,7 @@ dialog.confirm::backdrop { background: var(--scrim); }
 .help-list { display: flex; flex-direction: column; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
 .help-list li { display: flex; align-items: baseline; gap: var(--s3); font-size: var(--t-sm); line-height: var(--lh-tight); }
 .help-keys { flex: none; width: 7rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1); font-size: var(--t-xs); color: var(--ink-2); }
-.help-keys kbd {
+.help-keys kbd, .field-key {
   padding: 2px 5px; border: 1px solid var(--rule-2); border-bottom-width: 2px;
   border-radius: var(--r1); background: var(--sunken); color: var(--ink);
   font: 600 var(--t-xs)/1.4 var(--font-mono);
@@ -1937,19 +1967,54 @@ dialog.confirm::backdrop { background: var(--scrim); }
    list scrolls inside the dialog so a long repository list cannot push the
    filter input off screen. */
 .repo-picker { max-height: min(78dvh, 34rem); }
+.repo-picker-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+/* Cancel belongs to the phone sheet alone: Escape closes the desktop dialog. */
+.repo-picker-cancel { display: none; }
 .repo-picker-list {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column;
   margin: 0; padding: 0; list-style: none;
   border: 1px solid var(--rule); border-radius: var(--r2);
 }
-.repo-picker-option { display: flex; flex-direction: column; gap: 2px; padding: var(--s2) var(--s3); cursor: pointer; }
+/* Rows keep their own height and the list scrolls instead: a flex item may
+   shrink, and a shrunken row does not clip its text, so the name and the URL
+   would spill over the row below and across its separator. */
+.repo-picker-option { flex: none; display: flex; flex-direction: column; gap: 2px; padding: var(--s2) var(--s3); cursor: pointer; }
 /* Hover is a weaker fill than the keyboard highlight, so the two cannot be
    mistaken for two selected rows when the mouse rests on another row. */
 .repo-picker-option:hover { background: color-mix(in srgb, var(--sunken) 45%, transparent); }
 .repo-picker-option[aria-selected="true"] { background: var(--sunken); }
 .repo-picker-name { font-weight: 600; overflow-wrap: anywhere; }
 .repo-picker-url { font: var(--t-xs)/1.4 var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* On a phone the picker fills the screen instead of rising as a sheet.  iPhone
+   Safari ignores interactive-widget=resizes-content, so the keyboard covers
+   the bottom of the screen and a bottom sheet put the filter input and the
+   first matches behind it; a full-height sheet with the input at the top
+   keeps both above the keyboard.  A phone has no Escape key, so the title row
+   carries a Cancel button, and the rows get a rule between them and room for
+   a finger. */
+@container sym (max-width: 799px) {
+  .repo-picker {
+    width: 100%; max-width: none; height: 100dvh; max-height: 100dvh;
+    margin: 0; padding: 0; border: 0; border-radius: 0; gap: 0;
+  }
+  .repo-picker-head {
+    padding: calc(var(--s4) + env(safe-area-inset-top)) var(--s4) var(--s3);
+    border-bottom: 1px solid var(--rule);
+  }
+  .repo-picker-cancel { display: inline-flex; }
+  .repo-picker .input { width: auto; margin: var(--s3) var(--s4) var(--s2); }
+  .repo-picker-list {
+    margin: 0 var(--s4) calc(var(--s4) + env(safe-area-inset-bottom));
+    border: 0; border-radius: 0;
+  }
+  .repo-picker-option {
+    min-height: var(--tap); justify-content: center;
+    padding: var(--s3) var(--s2); border-bottom: 1px solid var(--rule);
+  }
+  .repo-picker-option:last-child { border-bottom: 0; }
+}
 
 /* image viewer: a native <dialog class="lightbox"> that fills the screen */
 .lightbox { max-width: 100vw; max-height: 100dvh; padding: 0; border: 0; background: transparent; }
