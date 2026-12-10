@@ -543,9 +543,20 @@
       });
       if (query) {
         ranked.sort(function (left, right) {
-          /* Select order within a rank, so recently used repositories keep
-             their place ahead of the A-to-Z list. */
-          return left.rank - right.rank || left.index - right.index;
+          /* Within a rank the shorter label comes first, because the same
+             query covers more of it: with "stavrobot" and twenty
+             "stavrobot-*-plugin" projects, typing "stavrobot" means the
+             former, and the user would type "stavxyz" for a plugin.  This
+             was chosen over an exact-name rank because that only helps once
+             the whole name is typed.  The whole visible label is measured,
+             owner included, so the order matches what the row shows.  Select
+             order breaks ties, so recently used repositories still come
+             ahead of the A-to-Z list among equal lengths. */
+          return (
+            left.rank - right.rank ||
+            left.entry.name.length - right.entry.name.length ||
+            left.index - right.index
+          );
         });
       }
       var matches = ranked.map(function (item) {
