@@ -86,7 +86,7 @@ def _fake_speech(
         spoken.append(text)
         return _FakeStream(audio)
 
-    monkeypatch.setattr("symphony_linear.webui.voice.stream_speech", fake_stream)
+    monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
     return spoken
 
 

@@ -17,6 +17,7 @@ from typing import Any, Iterator
 from unittest.mock import Mock
 from urllib.parse import urlencode
 
+import httpx
 import pytest
 
 from symphony_linear.config import AppConfig
@@ -34,10 +35,12 @@ from symphony_linear.state import StateManager, TicketStatus, load_state
 from symphony_linear.webui import agent_api
 from symphony_linear.webui.routes import ROUTES
 from symphony_linear.webui.server import WebUIServer
-from tests.test_webui_server import _request, _state_entry, _write_ticket
+from tests.test_webui_server import _origin, _request, _state_entry, _write_ticket
+from tests.test_webui_speech import _FakeStream
 
 _TOKEN = "agent-token-123"
 _PASSWORD = "secret"
+_BOTH_KEYS = {"anthropic_api_key": "sk-ant-test", "soniox_api_key": "soniox-test"}
 
 _GUIDE_PATH = Path(agent_api.__file__).resolve().parent / "agent_api.md"
 
@@ -56,6 +59,7 @@ def _config(
     api_token: str | None = _TOKEN,
     models: dict[str, str] | None = None,
     anthropic_api_key: str | None = None,
+    soniox_api_key: str | None = None,
 ) -> AppConfig:
     block: dict[str, object] = {
         "port": 8080,
@@ -65,6 +69,8 @@ def _config(
         block["api_token"] = api_token
     if anthropic_api_key is not None:
         block["anthropic_api_key"] = anthropic_api_key
+    if soniox_api_key is not None:
+        block["soniox_api_key"] = soniox_api_key
     return AppConfig.model_validate({"webui": block, "models": models or {}})
 
 
@@ -75,6 +81,7 @@ def _server(
     api_token: str | None = _TOKEN,
     models: dict[str, str] | None = None,
     anthropic_api_key: str | None = None,
+    soniox_api_key: str | None = None,
 ) -> Iterator[tuple[int, LocalTracker, StateManager, Mock]]:
     tracker = LocalTracker(tmp_path)
     state = load_state(tmp_path)
@@ -86,6 +93,7 @@ def _server(
             api_token=api_token,
             models=models,
             anthropic_api_key=anthropic_api_key,
+            soniox_api_key=soniox_api_key,
         ),
         on_wake=wake,
         port=0,
@@ -165,6 +173,35 @@ def _download(port: int, url: str) -> tuple[int, dict[str, str], bytes]:
         auth=False,
         headers={"Authorization": f"Bearer {_TOKEN}"},
     )
+
+
+def _reply_ticket(tracker: LocalTracker) -> tuple[str, str]:
+    """Create a Needs Input ticket with one agent reply, and return both ids."""
+    ticket = tracker.store.create_started_draft(title="A ticket", description="Body")
+    tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+    comment = tracker.post_comment(ticket.id, "I fixed the widget.", "final")
+    return ticket.id, comment.id
+
+
+def _fake_clips(
+    monkeypatch: pytest.MonkeyPatch, chunks: bytes = b"mp3-bytes"
+) -> list[str]:
+    """Replace the clip core's two upstream calls and record what it asked for."""
+    calls: list[str] = []
+
+    def fake_script(reply: str, *, api_key: str, base_url: str | None = None) -> str:
+        calls.append("script")
+        return "A spoken script."
+
+    def fake_stream(
+        text: str, *, api_key: str, voice: str, speed: float, region: str = "us"
+    ) -> _FakeStream:
+        calls.append("stream")
+        return _FakeStream([chunks])
+
+    monkeypatch.setattr("symphony_linear.webui.clips.script_for_reply", fake_script)
+    monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
+    return calls
 
 
 # ---------------------------------------------------------------------------
@@ -1323,6 +1360,406 @@ class TestReposAndModels:
 
 
 # ---------------------------------------------------------------------------
+# Unread, the seen marker and idempotent replies
+# ---------------------------------------------------------------------------
+
+
+class TestUnreadAndSeen:
+    def test_unread_matches_the_badge_rule_and_is_filterable(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            replied = _ticket(tracker.store)
+            reply = tracker.post_comment(replied, "All done.\n", "final")
+            quiet = _ticket(tracker.store)
+
+            before_list = _call(port, "GET", "/api/v1/tickets?unread=true")
+            before_detail = _call(port, "GET", f"/api/v1/tickets/{replied}")
+            quiet_detail = _call(port, "GET", f"/api/v1/tickets/{quiet}")
+            after = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{replied}/seen",
+                {"comment_id": reply.id},
+            )
+            after_list = _call(port, "GET", "/api/v1/tickets?unread=true")
+            read_list = _call(port, "GET", "/api/v1/tickets?unread=false")
+            bad = _call(port, "GET", "/api/v1/tickets?unread=maybe")
+            empty = _call(port, "GET", "/api/v1/tickets?unread=")
+
+        assert [ticket["id"] for ticket in before_list[1]["tickets"]] == [replied]
+        assert before_detail[1]["unread"] is True
+        assert before_detail[1]["comments"][0]["unread"] is True
+        # A ticket with no reply is never unread, whatever its state.
+        assert quiet_detail[1]["unread"] is False
+        assert after[0] == 200
+        assert after[1]["unread"] is False
+        assert after[1]["comments"][0]["unread"] is False
+        assert after_list[1]["tickets"] == []
+        assert read_list[1]["tickets"][0]["id"] == quiet
+        assert bad[0] == 400
+        assert "unread" in bad[1]["hint"]
+        # Only an absent parameter means "no filter"; an explicit empty value
+        # is a caller mistake and must not silently list everything.
+        assert empty[0] == 400
+        assert "unread" in empty[1]["hint"]
+
+    def test_seen_only_moves_forward_and_does_not_wake_or_reorder(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, wake):
+            ticket_id = _ticket(tracker.store)
+            first = tracker.post_comment(ticket_id, "First.\n", "final")
+            second = tracker.post_comment(ticket_id, "Second.\n", "final")
+            before = tracker.store.get(ticket_id)
+
+            newer = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/seen",
+                {"comment_id": second.id},
+            )
+            older = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/seen",
+                {"comment_id": first.id},
+            )
+            after = tracker.store.get(ticket_id)
+
+        assert newer[0] == 200
+        assert older[0] == 200
+        # A stale tab cannot unsee the newer reply.
+        assert [comment["unread"] for comment in older[1]["comments"]] == [
+            False,
+            False,
+        ]
+        assert before is not None and after is not None
+        assert after.seen_comment_id == second.id
+        assert after.updated_at == before.updated_at
+        wake.assert_not_called()
+
+    def test_seen_refuses_a_missing_or_unknown_comment_and_an_unknown_ticket(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store)
+            missing = _call(
+                port, "POST", f"/api/v1/tickets/{ticket_id}/seen", {"comment_id": ""}
+            )
+            unknown = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/seen",
+                {"comment_id": "c-nope"},
+            )
+            no_ticket = _call(
+                port, "POST", "/api/v1/tickets/SYM-99/seen", {"comment_id": "c-nope"}
+            )
+
+        assert missing[0] == 400
+        assert "comment_id" in missing[1]["hint"]
+        assert unknown[0] == 400
+        assert unknown[1]["error"]
+        assert no_ticket[0] == 404
+
+
+class TestIdempotentComments:
+    def test_a_repeat_key_returns_the_first_comment_without_appending(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, wake):
+            ticket_id = _ticket(tracker.store)
+            first = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/comments",
+                {"body": "First body.", "idempotency_key": "reply-1"},
+            )
+            repeat = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/comments",
+                {"body": "Edited body.", "idempotency_key": "reply-1"},
+            )
+            stored = tracker.store.get(ticket_id)
+
+        assert first[0] == 201
+        assert repeat[0] == 200
+        assert repeat[1]["id"] == first[1]["id"]
+        # The first attempt's body is the one on the ticket; an edit between
+        # attempts does not rewrite a comment that was already stored.
+        assert repeat[1]["body"] == "First body."
+        assert stored is not None
+        assert [comment.body for comment in stored.comments] == ["First body."]
+        # A repeat is not new input for the agent.
+        wake.assert_called_once()
+
+    def test_a_repeat_key_succeeds_after_the_ticket_leaves_reply_states(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store)
+            first = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/comments",
+                {"body": "Do it.", "idempotency_key": "reply-1"},
+            )
+            tracker.store.set_state(ticket_id, STATE_IN_PROGRESS)
+
+            repeat = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/comments",
+                {"body": "Do it.", "idempotency_key": "reply-1"},
+            )
+            stored = tracker.store.get(ticket_id)
+
+        assert first[0] == 201
+        assert repeat[0] == 200
+        assert repeat[1]["id"] == first[1]["id"]
+        assert stored is not None and len(stored.comments) == 1
+
+    def test_a_malformed_key_is_refused_and_stores_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store)
+            wrong_type = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/comments",
+                {"body": "x", "idempotency_key": 7},
+            )
+            too_long = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/comments",
+                {"body": "x", "idempotency_key": "k" * 201},
+            )
+            stored = tracker.store.get(ticket_id)
+
+        assert wrong_type[0] == 400
+        assert too_long[0] == 400
+        assert stored is not None and stored.comments == []
+
+    def test_a_lone_surrogate_is_refused_before_anything_is_written(
+        self, tmp_path: Path
+    ) -> None:
+        # JSON can carry "\ud800", which decodes to a Python string that cannot
+        # be encoded as UTF-8.  Without the body check the store's atomic write
+        # would fail while writing its temporary file, leaving that file
+        # behind; the refusal must happen before the store is called at all.
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store)
+            status, payload, _headers = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/comments",
+                {"body": "x", "idempotency_key": "\ud800"},
+            )
+            stored = tracker.store.get(ticket_id)
+            strays = [
+                path.name
+                for path in (tmp_path / "tickets").glob("*.json")
+                if path.name.startswith("tmp")
+            ]
+
+        assert status == 400
+        assert set(payload) == {"error", "hint"}
+        assert stored is not None and stored.comments == []
+        assert strays == []
+
+
+# ---------------------------------------------------------------------------
+# Speech, dictation and the voice guide
+# ---------------------------------------------------------------------------
+
+
+class TestSpeechAndDictation:
+    def test_the_routes_answer_501_without_their_keys(self, tmp_path: Path) -> None:
+        # The routes are part of the namespace and always exist, so an
+        # unconfigured daemon says "not configured" rather than "no such
+        # endpoint", and it does so before it reads the body: the invalid
+        # source below would otherwise be a 400.
+        with _server(tmp_path) as (port, _tracker, _state, _wake):
+            speech = _call(port, "POST", "/api/v1/speech", {"source": "nope"})
+            clip = _call(port, "GET", "/api/v1/speech/deadbeef")
+            keys = _call(port, "POST", "/api/v1/dictation-keys")
+            status, headers, body = _request(
+                port,
+                "GET",
+                "/api/v1/voice",
+                auth=False,
+                headers={"Authorization": f"Bearer {_TOKEN}"},
+            )
+
+        for response in (speech, clip):
+            assert response[0] == 501
+            assert "webui.anthropic_api_key" in response[1]["hint"]
+            assert "webui.soniox_api_key" in response[1]["hint"]
+        assert keys[0] == 501
+        assert "webui.soniox_api_key" in keys[1]["hint"]
+        # The guide always answers, so a client can learn what to configure.
+        assert status == 200
+        assert headers["Content-Type"].startswith("text/markdown")
+        assert b"POST /api/v1/speech" in body
+
+    def test_a_clip_is_shared_with_the_browser(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = _fake_clips(monkeypatch)
+        with _server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            ticket_id, comment_id = _reply_ticket(tracker)
+            # The browser's own speak button makes the clip first.
+            browser_status, _headers, _body = _request(
+                port,
+                "POST",
+                f"/api/tickets/{ticket_id}/comments/{comment_id}/speech",
+                headers={"Origin": _origin(port)},
+                body=b"{}",
+            )
+            status, payload, _headers = _call(
+                port,
+                "POST",
+                "/api/v1/speech",
+                {
+                    "source": "reply",
+                    "ticket_id": ticket_id,
+                    "comment_id": comment_id,
+                },
+            )
+            audio = _download(port, payload["url"])
+
+        assert browser_status == 200
+        # The API found the browser's entry: 200, not 201, and neither upstream
+        # call ran a second time.
+        assert status == 200
+        assert payload["content_type"] == "audio/mpeg"
+        assert payload["url"] == f"/api/v1/speech/{payload['id']}"
+        assert audio[0] == 200
+        assert audio[1]["Content-Type"] == "audio/mpeg"
+        assert audio[1]["Cache-Control"] == "no-store"
+        assert audio[2] == b"mp3-bytes"
+        assert calls == ["script", "stream"]
+
+    def test_text_and_title_clips_and_a_repeat(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = _fake_clips(monkeypatch)
+        with _server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            ticket_id, _comment_id = _reply_ticket(tracker)
+            text_body = {"source": "text", "text": "Read this back."}
+            first = _call(port, "POST", "/api/v1/speech", text_body)
+            repeat = _call(port, "POST", "/api/v1/speech", text_body)
+            title = _call(
+                port,
+                "POST",
+                "/api/v1/speech",
+                {"source": "title", "ticket_id": ticket_id},
+            )
+            bad_source = _call(port, "POST", "/api/v1/speech", {"source": "nope"})
+            unknown_ticket = _call(
+                port,
+                "POST",
+                "/api/v1/speech",
+                {"source": "title", "ticket_id": "SYM-99"},
+            )
+
+        assert first[0] == 201
+        assert repeat[0] == 200
+        assert repeat[1]["id"] == first[1]["id"]
+        # A title clip is derived from the ticket and needs no Anthropic call.
+        assert title[0] == 201
+        assert title[1]["id"] != first[1]["id"]
+        assert bad_source[0] == 400
+        assert unknown_ticket[0] == 404
+        assert calls == ["stream", "stream"]
+
+    def test_an_unknown_clip_is_a_json_404_and_calls_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = _fake_clips(monkeypatch)
+        with _server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+            _wake,
+        ):
+            status, payload, headers = _call(port, "GET", "/api/v1/speech/deadbeef")
+
+        assert status == 404
+        assert set(payload) == {"error", "hint"}
+        assert headers["Content-Type"] == "application/json; charset=utf-8"
+        assert "POST /api/v1/speech" in payload["hint"]
+        assert calls == []
+
+    def test_a_temporary_key_that_repeats_the_configured_key_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        long_lived = "soniox-long-lived-secret"
+
+        def mint(url: str, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(201, json={"api_key": long_lived})
+
+        monkeypatch.setattr("symphony_linear.webui.dictation.httpx.post", mint)
+        with _server(tmp_path, soniox_api_key=long_lived) as (
+            port,
+            _tracker,
+            _state,
+            _wake,
+        ):
+            status, payload, _headers = _call(port, "POST", "/api/v1/dictation-keys")
+
+        # An echo of the long-lived key is not a usable temporary key: it must
+        # never reach the caller, who is told to use the key it gets back.
+        assert status == 502
+        assert payload["error"] == "Soniox returned no temporary key."
+        assert long_lived not in json.dumps(payload)
+
+    def test_a_dictation_key_names_its_provider_model_and_expiry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        minted: list[tuple[str, Any]] = []
+
+        def mint(url: str, **kwargs: Any) -> httpx.Response:
+            minted.append((url, kwargs))
+            return httpx.Response(201, json={"api_key": "snx_temp"})
+
+        monkeypatch.setattr("symphony_linear.webui.dictation.httpx.post", mint)
+        with _server(tmp_path, **dict(_BOTH_KEYS)) as (
+            port,
+            _tracker,
+            _state,
+            _wake,
+        ):
+            status, payload, _headers = _call(port, "POST", "/api/v1/dictation-keys")
+
+        assert status == 200
+        assert payload == {
+            "provider": "soniox",
+            "api_key": "snx_temp",
+            "websocket_url": "wss://stt-rt.soniox.com/transcribe-websocket",
+            "expires_in_seconds": 60,
+            "model": "stt-rt-v6",
+        }
+        assert minted[0][0] == ("https://api.soniox.com/v1/auth/temporary-api-key")
+        # The long-lived key is only ever the request's bearer header.
+        assert minted[0][1]["headers"] == {"Authorization": "Bearer soniox-test"}
+
+
+# ---------------------------------------------------------------------------
 # The bearer exception still holds for every new route
 # ---------------------------------------------------------------------------
 
@@ -1339,6 +1776,7 @@ class TestAuthOnEveryRoute:
             ("POST", "/api/v1/tickets/SYM-1/start"),
             ("POST", "/api/v1/tickets/SYM-1/actions"),
             ("POST", "/api/v1/tickets/SYM-1/comments"),
+            ("POST", "/api/v1/tickets/SYM-1/seen"),
             ("POST", "/api/v1/tickets/SYM-1/files?name=a.txt"),
             ("GET", "/api/v1/tickets/SYM-1/files/deadbeef-a.txt"),
             ("DELETE", "/api/v1/tickets/SYM-1/files/deadbeef-a.txt"),
@@ -1351,6 +1789,10 @@ class TestAuthOnEveryRoute:
             ("PATCH", "/api/v1/projects"),
             ("DELETE", "/api/v1/projects?url=x"),
             ("GET", "/api/v1/models"),
+            ("GET", "/api/v1/voice"),
+            ("POST", "/api/v1/speech"),
+            ("GET", "/api/v1/speech/deadbeef"),
+            ("POST", "/api/v1/dictation-keys"),
         ],
     )
     def test_every_route_needs_the_bearer_token(

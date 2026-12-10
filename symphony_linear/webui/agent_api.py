@@ -64,10 +64,31 @@ from symphony_linear.local_tracker import (
 from symphony_linear.state import TicketState
 from symphony_linear.tracker import TrackerNotFoundError, is_agent_kind, is_bot_comment
 from symphony_linear.webui import editor
+from symphony_linear.webui.clips import (
+    Clip,
+    ClipError,
+    ClipRefusal,
+    SPEECH_CONTENT_TYPE,
+    reply_clip,
+    start_plain_clip,
+    start_reply_clip,
+    text_clip,
+    title_clip,
+)
+from symphony_linear.webui.dictation import (
+    TEMP_KEY_EXPIRES_IN_SECONDS,
+    TRANSCRIPTION_MODEL,
+    DictationError,
+    mint_temporary_key,
+)
 from symphony_linear.webui.files import media_type_and_disposition
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.markdown import Question, parse_questions
-from symphony_linear.webui.ticket import state_action_target, strip_footer
+from symphony_linear.webui.ticket import (
+    MAX_TOKEN_LENGTH,
+    state_action_target,
+    strip_footer,
+)
 from symphony_linear.webui.title import schedule_generation
 from symphony_linear.webui.uploads import (
     UploadRefused,
@@ -75,7 +96,7 @@ from symphony_linear.webui.uploads import (
     UploadStorageFailed,
     receive_upload,
 )
-from symphony_linear.webui.views import display_title
+from symphony_linear.webui.views import display_title, is_unread, unread_comments
 
 #: The whole namespace, and nothing else: a percent-encoded alias such as
 #: ``/%61pi/v1`` is not this prefix, so it falls through to Basic auth and the
@@ -86,6 +107,10 @@ API_PREFIX = "/api/v1"
 #: it is read per request for the same reason the static assets are statted
 #: per request: an edit then needs no daemon restart.
 _GUIDE_PATH = Path(__file__).resolve().parent / "agent_api.md"
+
+#: The voice guide is a second file, because the speech and dictation loop is
+#: long enough to swamp the ticket API's guide and most callers never use it.
+_VOICE_GUIDE_PATH = Path(__file__).resolve().parent / "agent_voice.md"
 
 #: Every hint that is not specific to one call says where the full answer is.
 _GUIDE_HINT = "GET /api/v1 returns the guide, which documents every endpoint."
@@ -226,14 +251,25 @@ def _validation_error(errors: Mapping[str, str], retry: str) -> Response:
 
 
 def _object_body(request: Request) -> dict[str, Any] | None:
-    """Parse a JSON object body, or return ``None``."""
+    """Parse a JSON object body, or return ``None``.
+
+    A payload that is not UTF-8 encodable is refused like malformed JSON.  A
+    JSON body can carry an unpaired surrogate (``"\\ud800"``), which decodes to
+    a valid Python string but cannot be encoded as UTF-8; every field this API
+    stores and every id it echoes is encoded later, so accepting one would fail
+    halfway through a write (leaving a temporary file behind) or while a
+    response is rendered.  Checking once here covers every field at once.
+    """
     if not request.body:
         return None
     try:
         payload = json.loads(request.body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        if not isinstance(payload, dict):
+            return None
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    except (UnicodeDecodeError, UnicodeEncodeError, ValueError):
         return None
-    return payload if isinstance(payload, dict) else None
+    return payload
 
 
 def _text(payload: Mapping[str, Any], name: str) -> str:
@@ -258,6 +294,27 @@ def _optional_text(
         return "", None
     if not isinstance(value, str):
         return None, _bad_field(name, "a string")
+    return value, None
+
+
+def _idempotency_key(
+    payload: Mapping[str, Any],
+) -> tuple[str | None, Response | None]:
+    """Read the optional ``idempotency_key`` a reply may be posted with.
+
+    It is capped at the browser's send-token length because it is the same kind
+    of client-chosen identifier.  An empty key is refused rather than treated
+    as absent: every empty-key reply would then collide with every other one,
+    which is never what a caller meant.
+    """
+    if "idempotency_key" not in payload:
+        return None, None
+    value = payload["idempotency_key"]
+    if not isinstance(value, str) or not value or len(value) > MAX_TOKEN_LENGTH:
+        return None, _bad_field(
+            "idempotency_key",
+            f"a non-empty string of at most {MAX_TOKEN_LENGTH} characters",
+        )
     return value, None
 
 
@@ -401,6 +458,10 @@ def _summary(request: Request, ticket: LocalTicket) -> dict[str, Any]:
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
         "state_changed_at": ticket.state_changed_at,
+        # The same answer as the browser's New badge, through the same helper:
+        # an agent reply or error posted after the seen marker.  A GET still
+        # never writes the marker; POST .../seen does.
+        "unread": is_unread(ticket),
         "allowed_actions": _allowed_actions(request, ticket),
     }
 
@@ -444,7 +505,9 @@ def _file_json(ticket_id: str, record: LocalFile) -> dict[str, Any]:
     }
 
 
-def _comment_json(ticket_id: str, comment: LocalComment) -> dict[str, Any]:
+def _comment_json(
+    ticket_id: str, comment: LocalComment, *, unread: bool
+) -> dict[str, Any]:
     # The body stays exactly as stored, footer included: that footer is what
     # is_bot_comment reads, and stripping it here would give the API a second
     # copy of the UI's display logic.  ``kind`` is the footer label, because
@@ -475,6 +538,7 @@ def _comment_json(ticket_id: str, comment: LocalComment) -> dict[str, Any]:
         "body": comment.body,
         "questions": questions,
         "files": [_file_json(ticket_id, record) for record in comment.files],
+        "unread": unread,
         "created_at": comment.created_at,
     }
 
@@ -485,8 +549,10 @@ def _detail(request: Request, ticket: LocalTicket) -> dict[str, Any]:
     payload["description"] = ticket.description
     payload["files"] = [_file_json(ticket.id, record) for record in ticket.files]
     payload["agent_status"] = entry.status.value if entry is not None else None
+    unread_ids = {comment.id for comment in unread_comments(ticket)}
     payload["comments"] = [
-        _comment_json(ticket.id, comment) for comment in ticket.comments
+        _comment_json(ticket.id, comment, unread=comment.id in unread_ids)
+        for comment in ticket.comments
     ]
     return payload
 
@@ -544,6 +610,24 @@ def api_tickets(request: Request) -> Response:
     # blank q.
     query = request.query.get("q", [""])[0].strip()
 
+    unread_values = request.query.get("unread")
+    unread: bool | None = None
+    if unread_values is not None:
+        # Only an absent parameter means "no filter": an explicit empty value
+        # is a caller mistake, not the same thing as not asking, and the ticket
+        # API says any value other than true or false is a 400.
+        unread_raw = unread_values[0].strip()
+        if unread_raw not in ("true", "false"):
+            return error_response(
+                "Invalid unread.",
+                "Send 'unread' as true or false, or omit it to list every "
+                "ticket. A ticket is unread when it has an agent reply or "
+                "error after its seen marker, exactly as the browser's New "
+                f"badge shows. {_GUIDE_HINT}",
+                status=400,
+            )
+        unread = unread_raw == "true"
+
     if query:
         # Search already copies the matching tickets, and returns them newest
         # first.  Filter those copies instead of looking their ids up in a
@@ -560,6 +644,8 @@ def api_tickets(request: Request) -> Response:
             for ticket in tickets
             if (_timestamp(ticket.updated_at) or _EPOCH) > since
         ]
+    if unread is not None:
+        tickets = [ticket for ticket in tickets if is_unread(ticket) == unread]
     # The response keeps the list endpoint's newest-first order: the search
     # hits already arrive in it, and _sorted_by_update is the same rule the
     # full-store path applies.
@@ -824,6 +910,11 @@ def api_ticket_comment(request: Request) -> Response:
     starts between this read and the write still refuses the comment.  The
     tracker state is deliberately not changed: the orchestrator's resume
     pipeline moves the ticket when it picks the comment up.
+
+    An ``idempotency_key`` makes the call retry-safe: the first request with a
+    key stores the comment and answers 201, and a repeat with the same key
+    answers 200 with that same comment, even if the ticket has since left the
+    states that accept replies.  Without a key the behaviour is unchanged.
     """
     ticket = _ticket(request)
     if ticket is None:
@@ -838,12 +929,36 @@ def api_ticket_comment(request: Request) -> Response:
             f'Send {{"body": "your reply"}}. {_GUIDE_HINT}',
             status=400,
         )
+    idempotency_key, key_error = _idempotency_key(payload)
+    if key_error is not None:
+        return key_error
+
+    if idempotency_key is not None:
+        try:
+            stored_comment, stored = request.app.store.add_human_comment_idempotent(
+                ticket.id, body, idempotency_key=idempotency_key
+            )
+        except TrackerNotFoundError:
+            return _no_ticket(ticket.id)
+        except ValueError:
+            current = request.app.store.get(ticket.id) or ticket
+            return _comment_refusal(current)
+        if stored:
+            request.app.on_wake()
+        # A repeat returns the first attempt's body, not this request's, which
+        # may differ after an edit between attempts: the same key means the
+        # same comment, and the one already on the ticket is the real one.
+        return json_response(
+            _comment_json(ticket.id, stored_comment, unread=False),
+            status=201 if stored else 200,
+        )
 
     try:
         # The browser's saved reply text and pending attachments belong to the
         # browser, not to this caller: consume_composer stays False so an API
         # reply leaves both exactly as they were.  A server-generated token is
-        # enough for the store's signature; the API has no idempotency key.
+        # enough for the store's signature; it only has to make the store's
+        # token check a no-op for this caller.
         comment = request.app.store.add_human_comment_once(
             ticket.id,
             body,
@@ -864,7 +979,49 @@ def api_ticket_comment(request: Request) -> Response:
             f"Read the ticket again: GET /api/v1/tickets/{ticket.id}.",
             status=409,
         )
-    return json_response(_comment_json(ticket.id, comment), status=201)
+    # A just-stored human comment is never unread: only agent replies and
+    # errors advance the New badge.
+    return json_response(_comment_json(ticket.id, comment, unread=False), status=201)
+
+
+def api_ticket_seen(request: Request) -> Response:
+    """Advance a ticket's seen marker, the browser page's New-badge boundary.
+
+    The marker only moves forward, and the store enforces that under its own
+    lock.  Nothing is woken, because marking a ticket read is not new input for
+    the agent, and ``updated_at`` is untouched, so marking read does not
+    reorder the home list.  The ticket detail comes back so a caller can see
+    the resulting ``unread`` flags without a second request.
+    """
+    ticket = _ticket(request)
+    if ticket is None:
+        return _no_ticket(_ticket_id(request))
+    payload = _object_body(request)
+    if payload is None:
+        return _bad_body()
+    comment_id = _text(payload, "comment_id").strip()
+    if not comment_id:
+        return error_response(
+            "A comment id is required.",
+            'Send {"comment_id": "the id of the newest comment you have read"}. '
+            f"GET /api/v1/tickets/{ticket.id} lists the comments' ids.",
+            status=400,
+        )
+    try:
+        request.app.store.set_seen_comment(ticket.id, comment_id)
+    except TrackerNotFoundError:
+        return _no_ticket(ticket.id)
+    except ValueError:
+        return error_response(
+            f"Ticket {ticket.id} has no comment {comment_id}.",
+            f"GET /api/v1/tickets/{ticket.id} lists this ticket's comments, "
+            "oldest first; use one of their 'id' values.",
+            status=400,
+        )
+    updated = request.app.store.get(ticket.id)
+    if updated is None:
+        return _no_ticket(ticket.id)
+    return json_response(_detail(request, updated))
 
 
 # ---------------------------------------------------------------------------
@@ -1005,6 +1162,250 @@ def api_ticket_file(request: Request) -> Response:
     if disposition is not None:
         headers.append(("Content-Disposition", disposition))
     return Response(body=data, content_type=content_type, headers=tuple(headers))
+
+
+# ---------------------------------------------------------------------------
+# Speech and dictation
+# ---------------------------------------------------------------------------
+
+
+def _require_speech(request: Request) -> Response | None:
+    """Return the 501 for an unconfigured daemon, or ``None`` when speech works.
+
+    The gate is the first thing every speech view checks, before it looks at
+    the path or the body, so an unconfigured daemon never answers a request
+    about a clip it could not have made.  It is 501 rather than the browser's
+    404 because the route always exists here: the caller can tell that the
+    feature is missing, not the endpoint.  The browser's routes stay
+    conditionally registered and keep answering 404, which is right for a page
+    that simply should not offer the button.
+    """
+    if request.app.speech_enabled:
+        return None
+    return error_response(
+        "Speech is not configured.",
+        "Set webui.anthropic_api_key and webui.soniox_api_key in config.yaml "
+        "to enable speech, then restart the daemon. GET /api/v1/voice "
+        "documents the feature.",
+        status=501,
+    )
+
+
+def _require_dictation(request: Request) -> Response | None:
+    """Return the 501 for a daemon with no Soniox key, or ``None``.
+
+    Dictation needs only the Soniox key, exactly like the browser's temporary
+    key route, while speech needs both.  The two gates are separate for that
+    reason.
+    """
+    webui = request.app.config.webui
+    if webui is not None and webui.soniox_api_key:
+        return None
+    return error_response(
+        "Dictation is not configured.",
+        "Set webui.soniox_api_key in config.yaml to enable dictation, then "
+        "restart the daemon. GET /api/v1/voice documents the feature.",
+        status=501,
+    )
+
+
+def _clip_json(clip_id: str) -> dict[str, Any]:
+    """Describe one clip by the address that streams it."""
+    return {
+        "id": clip_id,
+        "url": f"/api/v1/speech/{clip_id}",
+        "content_type": SPEECH_CONTENT_TYPE,
+    }
+
+
+def _ticket_field(payload: Mapping[str, Any], name: str) -> tuple[str, Response | None]:
+    value = _text(payload, name).strip()
+    if not value:
+        return "", _bad_field(name, "a ticket id, such as SYM-7")
+    return value, None
+
+
+def _api_clip(
+    request: Request, payload: Mapping[str, Any]
+) -> tuple[Clip, bool] | Response:
+    """Resolve the body's ``source`` to one clip and whether it needs a script.
+
+    The three sources name three kinds of clip the browser can also make, and
+    each resolution is the shared core's rule, so the two front ends accept
+    exactly the same replies, titles and text.  The second value is true only
+    for ``reply``, whose text goes through the listening-script prompt first.
+    """
+    source = _text(payload, "source").strip()
+    if source == "reply":
+        ticket_id, ticket_error = _ticket_field(payload, "ticket_id")
+        if ticket_error is not None:
+            return ticket_error
+        ticket = request.app.store.get(ticket_id)
+        if ticket is None:
+            return _no_ticket(ticket_id)
+        comment_id = _text(payload, "comment_id").strip()
+        if not comment_id:
+            return _bad_field("comment_id", "the id of an agent reply")
+        clip = reply_clip(ticket, comment_id)
+        if clip is None:
+            return error_response(
+                f"Ticket {ticket_id} has no agent reply {comment_id} to read.",
+                f"GET /api/v1/tickets/{ticket_id} lists the comments and their "
+                "authors; pick an 'agent' comment with a body. GET /api/v1/voice "
+                "documents the loop.",
+                status=404,
+            )
+        return clip, True
+
+    if source == "title":
+        ticket_id, ticket_error = _ticket_field(payload, "ticket_id")
+        if ticket_error is not None:
+            return ticket_error
+        ticket = request.app.store.get(ticket_id)
+        if ticket is None:
+            return _no_ticket(ticket_id)
+        return title_clip(request.app.store, ticket), False
+
+    if source == "text":
+        text, text_error = _optional_text(payload, "text")
+        if text_error is not None:
+            return text_error
+        text_result = text_clip(text or "")
+        if isinstance(text_result, ClipRefusal):
+            return error_response(
+                text_result.message,
+                'Send {"source": "text", "text": "at most 2000 characters"}. '
+                "GET /api/v1/voice documents the loop.",
+                status=400,
+            )
+        return text_result, False
+
+    return error_response(
+        "Unknown speech source.",
+        'Send "source" as "reply", "title" or "text"; "reply" and "title" take '
+        '"ticket_id", "reply" also takes "comment_id", and "text" takes "text". '
+        "GET /api/v1/voice documents the loop.",
+        status=400,
+    )
+
+
+def api_speech_create(request: Request) -> Response:
+    """Create one clip, or answer the one already in the cache.
+
+    The three sources are the ticket page's reply speaker, voice mode's title
+    clip and voice mode's text read-back.  ``201`` means this request started
+    generation and ``200`` means the clip already existed, which is how a
+    retrying client can tell that it did not pay for a second clip.  The id is
+    opaque and lasts until the cache evicts the entry; it reveals nothing about
+    the text, so an address in a log is not a transcript.
+    """
+    refusal = _require_speech(request)
+    if refusal is not None:
+        return refusal
+    payload = _object_body(request)
+    if payload is None:
+        return _bad_body()
+    resolved = _api_clip(request, payload)
+    if isinstance(resolved, Response):
+        return resolved
+    clip, scripted = resolved
+    try:
+        if scripted:
+            started = start_reply_clip(request.app, clip)
+        else:
+            started = start_plain_clip(request.app, clip)
+    except ClipError as exc:
+        return error_response(
+            str(exc),
+            "The clip was not made and nothing was cached. POST /api/v1/speech "
+            "again to retry. GET /api/v1/voice documents the loop.",
+            status=502,
+        )
+    return json_response(
+        _clip_json(started.clip_id),
+        status=201 if started.created else 200,
+    )
+
+
+def api_speech_clip(request: Request) -> Response:
+    """Stream one clip as audio, never generating and never calling upstream.
+
+    The body is the same streamed mp3 the browser's audio routes send: no
+    ``Content-Length``, ``Cache-Control: no-store``, and the connection closing
+    ends the body because this server speaks HTTP/1.0.  A HEAD runs this view
+    but the server does not consume the chunk iterator, so it sends the headers
+    alone.  A missing clip is a JSON 404: the caller can only have an address
+    whose entry was evicted, so the hint says to POST again.
+    """
+    refusal = _require_speech(request)
+    if refusal is not None:
+        return refusal
+    match = request.match
+    clip_id = match.group("clip_id") if match is not None else ""
+    entry = request.app.speech_cache.entry_for_clip(clip_id)
+    if entry is None:
+        return error_response(
+            f"No clip {clip_id}.",
+            "A clip is kept in memory only, so it can be evicted or lost on a "
+            "restart. POST /api/v1/speech again to make it.",
+            status=404,
+        )
+    return Response(
+        content_type=SPEECH_CONTENT_TYPE,
+        headers=(("Cache-Control", "no-store"),),
+        body_chunks=entry.iter_chunks(),
+    )
+
+
+def api_dictation_key(request: Request) -> Response:
+    """Mint one temporary Soniox key for a client's own dictation.
+
+    The browser's ``POST /api/soniox-key`` mints through the same core, so the
+    request shape, the timeout and the key handling exist once.  The answer
+    repeats the model the key is for, because a client that opens the
+    WebSocket itself must send that model, and ``expires_in_seconds`` because
+    the key is single-use and short-lived.  The key is never logged and the
+    long-lived key is never returned.
+    """
+    refusal = _require_dictation(request)
+    if refusal is not None:
+        return refusal
+    webui = request.app.config.webui
+    assert webui is not None and webui.soniox_api_key
+    try:
+        key = mint_temporary_key(
+            api_key=webui.soniox_api_key, region=webui.soniox_region
+        )
+    except DictationError as exc:
+        return error_response(
+            str(exc),
+            "The temporary key comes from Soniox. Check webui.soniox_api_key "
+            "and webui.soniox_region in config.yaml, then try again.",
+            status=502,
+        )
+    return json_response(
+        {
+            "provider": "soniox",
+            "api_key": key.api_key,
+            "websocket_url": key.websocket_url,
+            "expires_in_seconds": TEMP_KEY_EXPIRES_IN_SECONDS,
+            "model": TRANSCRIPTION_MODEL,
+        }
+    )
+
+
+def guide_voice(request: Request) -> Response:
+    """Return the voice guide for the agent API as Markdown.
+
+    Always served, even on a daemon without the speech keys: it is how a client
+    learns what to configure and what a 501 means, and it carries no ticket
+    data.  Like the main guide it is read per request, so an edit needs no
+    restart.
+    """
+    return Response.text(
+        _VOICE_GUIDE_PATH.read_text(encoding="utf-8"),
+        content_type="text/markdown; charset=utf-8",
+    )
 
 
 # ---------------------------------------------------------------------------

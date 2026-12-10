@@ -9,10 +9,11 @@ browser UI's `/api/*` endpoints and it does not touch Linear or GitHub.
 
 All examples use `BASE` for the web UI's base URL (`http://127.0.0.1:8080` or
 your `public_url`) and `$SYMPHONY_TOKEN` for the token below. Every response is
-JSON except this guide, which is Markdown, a successful file download, which is
-the file's own bytes, and the empty CORS preflight answer (see CORS below). A
-download *error* is still the JSON error object, so a caller can tell a refusal
-from a file whose bytes happen to look like JSON.
+JSON except this guide and the voice guide (`GET /api/v1/voice`), which are
+Markdown, a successful file download or speech clip, which are the file's own
+bytes and an audio stream, and the empty CORS preflight answer (see CORS below).
+A download or clip *error* is still the JSON error object, so a caller can tell
+a refusal from a file whose bytes happen to look like JSON.
 
 ## Authentication
 
@@ -109,6 +110,7 @@ A summary, returned by the list endpoint:
   "created_at": "2026-11-25T09:00:00+00:00",
   "updated_at": "2026-11-25T09:41:12.345678+00:00",
   "state_changed_at": "2026-11-25T09:41:12.345678+00:00",
+  "unread": true,
   "allowed_actions": ["qa", "done", "park", "reply"]
 }
 ```
@@ -140,6 +142,7 @@ every comment:
   "created_at": "2026-11-25T09:00:00+00:00",
   "updated_at": "2026-11-25T09:41:12.345678+00:00",
   "state_changed_at": "2026-11-25T09:41:12.345678+00:00",
+  "unread": true,
   "allowed_actions": ["qa", "done", "park", "reply"],
   "description": "Add a --dry-run flag to the importer and a test.",
   "files": [
@@ -169,6 +172,7 @@ every comment:
         }
       ],
       "files": [],
+      "unread": true,
       "created_at": "2026-11-25T09:41:12.345678+00:00"
     }
   ]
@@ -185,6 +189,12 @@ includes the `*Symphony · ...*` footer in `body`) and `human` otherwise.
 ` · model: ...`), `error`, `cleanup`, `qa`, `restart`, `workspace`,
 `attachments` or `ignored`. The polling rules below use it to tell a
 turn-ending comment from a notice.
+
+`unread` is the browser's New badge. On a ticket it is `true` when an agent
+reply or an `error` was posted after the ticket's seen marker; on a comment it
+is `true` only for those comments. A notice such as `workspace` or `ignored`
+never makes a ticket unread. A GET never changes the marker; mark the ticket
+read with `POST /api/v1/tickets/{ticket_id}/seen` below.
 
 `questions` is present on every comment. It is `[]` for a human comment, for a
 notice and for an agent reply with no question cards. Otherwise it lists the
@@ -270,6 +280,14 @@ text and replace any `*` with `∗` (U+2217), the way the browser does: a
 comment whose body contains `*Symphony · ` is treated as a bot comment and
 ignored.
 
+## Speech and dictation
+
+Reading replies aloud and recording answers have their own guide:
+`GET /api/v1/voice`. It documents `POST /api/v1/speech`,
+`GET /api/v1/speech/{clip_id}` and `POST /api/v1/dictation-keys`, the audio
+stream, the `501` you get when the keys are not configured, and the whole
+listen-and-answer loop.
+
 ## Endpoints
 
 ### `GET /api/v1`
@@ -287,6 +305,9 @@ The response body is this document.
 List ticket summaries, newest `updated_at` first. All filters are optional.
 
 - `state`: one of `Draft`, `In Progress`, `Needs Input`, `QA`, `Parked`, `Done`.
+- `unread`: `true` or `false`. `true` keeps tickets with an agent reply or
+  error after their seen marker, `false` keeps the rest; any other value is a
+  `400`.
 - `updated_since`: an ISO-8601 timestamp. Only tickets whose `updated_at` is
   strictly greater are returned, so poll with the largest `updated_at` you
   have already seen.
@@ -319,6 +340,7 @@ curl -sG "$BASE/api/v1/tickets" \
       "created_at": "2026-11-25T09:00:00+00:00",
       "updated_at": "2026-11-25T09:41:12.345678+00:00",
       "state_changed_at": "2026-11-25T09:41:12.345678+00:00",
+      "unread": true,
       "allowed_actions": ["qa", "done", "park", "reply"]
     }
   ]
@@ -380,6 +402,7 @@ curl -s -X POST "$BASE/api/v1/tickets" \
   "created_at": "2026-11-25T09:00:00+00:00",
   "updated_at": "2026-11-25T09:00:00+00:00",
   "state_changed_at": "2026-11-25T09:00:00+00:00",
+  "unread": false,
   "allowed_actions": ["stop"],
   "description": "Add a --dry-run flag to the importer and a test.",
   "files": [],
@@ -505,12 +528,47 @@ curl -s -X POST "$BASE/api/v1/tickets/SYM-7/comments" \
   "body": "Please also cover the CSV path.",
   "questions": [],
   "files": [],
+  "unread": false,
   "created_at": "2026-11-25T09:45:00+00:00"
 }
 ```
 
 If the ticket is `In Progress`, this answers `409`; the hint tells you to poll
 until it is `Needs Input` (or `QA`) and retry.
+
+Add an `idempotency_key` (a non-empty string of at most 200 characters you
+choose) to make the call safe to retry:
+
+```json
+{
+  "body": "Please also cover the CSV path.",
+  "idempotency_key": "reply-42-attempt-1"
+}
+```
+
+A repeat with the same key on the same ticket answers `200` with the comment
+the first request stored, without posting a second one, and it succeeds even if
+the ticket has since moved to a state that refuses comments. The first
+request's `body` is the one returned; a later edit is ignored. Without the field
+every request is a new comment.
+
+### `POST /api/v1/tickets/{ticket_id}/seen`
+
+Advance the ticket's seen marker, which is what the browser's New badge reads.
+`comment_id` must be one of the ticket's comments; the marker only moves forward,
+so an older id never makes a newer reply unread again. The marker does not
+change `updated_at` and does not wake the agent.
+
+```bash
+curl -s -X POST "$BASE/api/v1/tickets/SYM-7/seen" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"comment_id": "c-0f4a9b8e6d2c4f0e9a1b3c5d7e9f1a2b"}'
+```
+
+The response is the ticket detail, with the resulting `unread` flags, in the
+same shape as `GET /api/v1/tickets/{ticket_id}`. An unknown ticket answers
+`404`; a missing or unknown `comment_id` answers `400`.
 
 ### `POST /api/v1/tickets/{ticket_id}/files`
 

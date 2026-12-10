@@ -90,6 +90,13 @@ made and cached the same way: the first play costs one Anthropic call and one
 Soniox call, and the audio is kept in memory. See
 [Speech](web-ui.md#speech) for the voice and speed settings.
 
+Voice mode and the agent API share one implementation: the clip cache, the
+listening script and the temporary dictation key are the same ones, and both
+mark a reply seen with the same marker. This page is the browser's client; a
+client of its own drives the same loop over `/api/v1`, as
+[Agent API](web-ui.md#agent-api) and the voice guide at `GET /api/v1/voice`
+describe.
+
 ## Tones
 
 The tones let you use the page without looking at it. A short tone marks

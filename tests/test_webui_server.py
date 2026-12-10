@@ -1755,7 +1755,9 @@ class TestSonioxDictation:
 
     def test_temporary_key_route_mints_a_single_use_key(self, tmp_path: Path) -> None:
         minted = httpx.Response(201, json={"api_key": "snx_temp_test"})
-        with patch("symphony_linear.webui.api.httpx.post", return_value=minted) as post:
+        with patch(
+            "symphony_linear.webui.dictation.httpx.post", return_value=minted
+        ) as post:
             with _running_server(tmp_path, soniox_api_key="long-lived-soniox-key") as (
                 port,
                 _tracker,
@@ -1790,7 +1792,7 @@ class TestSonioxDictation:
 
     def test_soniox_error_message_reaches_the_page(self, tmp_path: Path) -> None:
         refused = httpx.Response(401, json={"message": "Incorrect API key provided."})
-        with patch("symphony_linear.webui.api.httpx.post", return_value=refused):
+        with patch("symphony_linear.webui.dictation.httpx.post", return_value=refused):
             with _running_server(tmp_path, soniox_api_key="long-lived-soniox-key") as (
                 port,
                 _tracker,
@@ -1816,7 +1818,7 @@ class TestSonioxDictation:
             401,
             json={"message": "Key long-lived-soniox-key is not valid."},
         )
-        with patch("symphony_linear.webui.api.httpx.post", return_value=refused):
+        with patch("symphony_linear.webui.dictation.httpx.post", return_value=refused):
             with _running_server(tmp_path, soniox_api_key="long-lived-soniox-key") as (
                 port,
                 _tracker,

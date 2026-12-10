@@ -1,9 +1,10 @@
 """The listening script and the audio cache behind the speak route.
 
-``api_speech`` in :mod:`symphony_linear.webui.api` makes both upstream calls.
-This module owns the parts that are fixed per reply: the prompt that turns an
-agent reply into a script written for the ear, and the in-memory cache of the
-mp3 that Soniox generated from it.
+:mod:`symphony_linear.webui.clips` makes both upstream calls for every front
+end (the ticket page, voice mode and the agent API).  This module owns the
+parts that are fixed per reply: the prompt that turns an agent reply into a
+script written for the ear, and the in-memory cache of the mp3 that Soniox
+generated from it.
 
 The prompt is not configurable.  The person who hears it is driving and hears
 the script once, so the wording is the design, not a per-workspace preference;
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import uuid
 from collections import OrderedDict
 from collections.abc import Iterator
 
@@ -135,10 +137,16 @@ class SpeechEntry:
     them from the start.  One condition guards the chunks and the two terminal
     flags and is notified on every change, so a reader waits exactly as long as
     the producer has nothing to add and is woken either way when it ends.
+
+    ``clip_id`` is an opaque random id given to the entry when it was made.  The
+    agent API addresses a clip by it, so it must reveal nothing about the text
+    and must be stable for the entry's whole life; it is not derived from the
+    cache key because that key holds the comment id or a hash of the text.
     """
 
-    def __init__(self, body: str) -> None:
+    def __init__(self, body: str, clip_id: str) -> None:
         self.body = body
+        self.clip_id = clip_id
         self.complete = False
         self.failed = False
         self._chunks: list[bytes] = []
@@ -186,12 +194,20 @@ class SpeechCache:
     The ticket page keys an entry by comment id and compares the reply text.
     Voice mode adds two kinds (``webui/voice.py``) and keeps them apart with a
     ``title:`` or ``text:`` key prefix, so a comment id can never be mistaken
-    for one of its clips.
+    for one of its clips.  The agent API makes the same entries through the
+    shared core in ``webui/clips.py``, so a clip one front end generated is
+    served to the other instead of being made again.
 
     An entry holds the body the audio was made from beside the chunks, so a
     reply whose body changed is generated again instead of playing stale
     speech.  The store never edits an agent comment today, but the key is a
     comment id rather than a body, and comparing the body costs nothing.
+
+    An entry also carries a random, opaque clip id, which is the only way the
+    agent API addresses it: the API's caller has no stable address of its own
+    (a reply's address belongs to the browser's route table) and the text must
+    not be readable back out of an id.  A clip id lasts exactly as long as its
+    entry, so it is a snapshot rather than a permanent name.
 
     One lock guards the dictionary; the chunk lists are owned by their entries
     and the audio itself is never copied.  A hit does not refresh an entry's
@@ -212,20 +228,38 @@ class SpeechCache:
             return None
         return entry
 
-    def start_filling(self, comment_id: str, body: str, stream: SpeechStream) -> bool:
+    def entry_for_clip(self, clip_id: str) -> SpeechEntry | None:
+        """Return the clip with *clip_id*, or ``None`` once it is gone.
+
+        A linear scan is enough: the cache holds at most 50 entries, and a
+        second dictionary keyed by clip id would be another invariant to keep
+        correct when an entry is replaced or evicted.  The scan runs under the
+        same lock every mutation holds.
+        """
+        with self._lock:
+            for entry in self._entries.values():
+                if entry.clip_id == clip_id:
+                    return entry
+        return None
+
+    def start_filling(
+        self, comment_id: str, body: str, stream: SpeechStream
+    ) -> tuple[SpeechEntry, bool]:
         """Store a new entry and copy *stream* into it in a daemon thread.
 
-        Returns ``False`` when an entry for the same comment and body appeared
-        first; the caller then owns *stream* and must close it.  The thread is
-        deliberately not joined anywhere: nobody waits for audio after the
-        client that asked for it has gone, and the daemon flag keeps a
-        half-generated clip from holding up a restart.
+        Returns the entry now stored for this key and whether this call stored
+        it.  ``False`` means an entry for the same comment and body appeared
+        first; the caller then owns *stream* and must close it, and can read the
+        winner's clip id from the returned entry.  The thread is deliberately
+        not joined anywhere: nobody waits for audio after the client that asked
+        for it has gone, and the daemon flag keeps a half-generated clip from
+        holding up a restart.
         """
         with self._lock:
             entry = self._entries.get(comment_id)
             if entry is not None and entry.body == body:
-                return False
-            entry = SpeechEntry(body)
+                return entry, False
+            entry = SpeechEntry(body, uuid.uuid4().hex)
             self._entries[comment_id] = entry
             # Re-assigning an existing key keeps its old position, while the
             # audio just made is the newest one and must be evicted last.
@@ -238,7 +272,7 @@ class SpeechCache:
             name="speech-producer",
             daemon=True,
         ).start()
-        return True
+        return entry, True
 
     def discard(self, comment_id: str, entry: SpeechEntry) -> None:
         """Remove *entry* if it is still the one stored for *comment_id*."""

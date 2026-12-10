@@ -24,7 +24,6 @@ cannot reach Soniox.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import secrets
@@ -37,8 +36,17 @@ from symphony_linear.local_tracker import (
     LocalTicket,
     display_title,
 )
-from symphony_linear.soniox import SonioxError, stream_speech
 from symphony_linear.webui import views
+from symphony_linear.webui.clips import (
+    Clip,
+    ClipError,
+    ClipRefusal,
+    SPEECH_CONTENT_TYPE,
+    start_plain_clip,
+    text_clip,
+    text_clip_key,
+    title_clip,
+)
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.templates import render
 from symphony_linear.webui.ticket import (
@@ -50,23 +58,6 @@ from symphony_linear.webui.ticket import (
 logger = logging.getLogger(__name__)
 
 _NO_STORE = (("Cache-Control", "no-store"),)
-
-_SPEECH_CONTENT_TYPE = "audio/mpeg"
-
-#: A read-back is one or two sentences.  The limit exists because the text is
-#: the one thing a client may ask the daemon to speak (every other route names
-#: a comment or a ticket), so it must not become a general speech service.
-_MAX_READ_BACK_CHARS = 2000
-
-#: A spoken title is capped rather than reading a pasted paragraph into the
-#: queue.  The cap keeps the clip short and the text cache key bounded.
-_MAX_TITLE_CHARS = 200
-
-#: Cache key prefixes.  A comment id is the unprefixed key, so these keep the
-#: three kinds apart even if a tracker ever hands out a comment id that looks
-#: like a hash.
-_TITLE_KEY_PREFIX = "title:"
-_TEXT_KEY_PREFIX = "text:"
 
 
 def _json(payload: object, *, status: int = 200) -> Response:
@@ -105,43 +96,18 @@ def _refusal(request: Request) -> Response | None:
     return None
 
 
-def _start_audio(
-    request: Request, key: str, body: str, text: str, url: str
-) -> Response:
-    """Start one clip, or answer the one already in the cache.
+def _started(request: Request, clip: Clip) -> Response | None:
+    """Start *clip* or find it cached, or return the browser's 502 refusal.
 
-    *key* is the cache key, *body* what the entry is compared against (the
-    text for a title, its hash for a read-back), *text* what Soniox speaks and
-    *url* the GET address the page should play.  An existing entry, complete or
-    still filling, answers before Soniox is called, so a repeat click costs
-    nothing.
-
-    A refusal before any audio exists answers 502 with Soniox's own readable
-    message, never a mirrored 401: the browser would read that as "your Basic
-    password is wrong" and prompt again.
+    The refusal is Soniox's own readable message, never a mirrored 401: the
+    browser would read that as "your Basic password is wrong" and prompt
+    again.  A cached clip answers without reaching Soniox at all.
     """
-    cache = request.app.speech_cache
-    if cache.entry(key, body) is not None:
-        return _json({"url": url})
-
-    webui = request.app.config.webui
-    # ``speech_enabled`` means both keys are present, so Soniox's is too.
-    assert webui is not None and webui.soniox_api_key is not None
     try:
-        stream = stream_speech(
-            text,
-            api_key=webui.soniox_api_key.strip(),
-            voice=webui.tts_voice,
-            speed=webui.tts_speed,
-            region=webui.soniox_region,
-        )
-    except SonioxError as exc:
+        start_plain_clip(request.app, clip)
+    except ClipError as exc:
         return _error(str(exc), status=502)
-
-    if not cache.start_filling(key, body, stream):
-        # Another request won the race and its producer owns the entry.
-        stream.close()
-    return _json({"url": url})
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -320,46 +286,13 @@ def api_voice_reply(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
-def _spoken_project(request: Request, repo: str) -> str:
-    """Return the project name to speak, or "" for a ticket with no project.
-
-    It starts from the label the pages show, then keeps only the part after the
-    last slash: an ``owner/name`` label (derived, or a saved name seeded from
-    it) is read badly by text-to-speech, and the owner adds nothing when
-    listening.  A ticket with no project says nothing rather than "No project".
-    """
-    if not repo.strip():
-        return ""
-    names = views.repo_names(request.app.store.list_repos())
-    return views.short_repo(repo, names).rsplit("/", 1)[-1].strip()
-
-
-def _spoken_title(title: str, project: str = "") -> str:
-    """Return the title clip's text, capped at a word boundary when possible.
-
-    A ticket title can be a pasted paragraph.  Cutting at the last space keeps
-    the clip from ending mid-word; a title that is one long word has no such
-    boundary, so it is cut at the limit rather than dropped entirely.  Only the
-    title is cut, so the project prefix always survives a long title.
-    """
-    prefix = f"Project: {project}. Ticket: " if project else "Ticket: "
-    text = prefix + title
-    if len(text) <= _MAX_TITLE_CHARS:
-        return text
-    cut = text[:_MAX_TITLE_CHARS]
-    boundary = cut.rfind(" ")
-    if boundary > len(prefix):
-        cut = cut[:boundary]
-    return cut.rstrip()
-
-
-def _title_clip(request: Request) -> tuple[str, str, str] | Response:
-    """Return ``(key, text, url)`` for the routed ticket's title clip."""
+def _title_clip(request: Request) -> tuple[Clip, str] | Response:
+    """Return the routed ticket's title clip and the page's address for it."""
     ticket = ticket_for(request)
     if ticket is None:
         return _error("Ticket not found.", status=404)
-    text = _spoken_title(display_title(ticket), _spoken_project(request, ticket.repo))
-    return _TITLE_KEY_PREFIX + ticket.id, text, f"/api/tickets/{ticket.id}/title-speech"
+    clip = title_clip(request.app.store, ticket)
+    return clip, f"/api/tickets/{ticket.id}/title-speech"
 
 
 def api_title_speech(request: Request) -> Response:
@@ -375,8 +308,11 @@ def api_title_speech(request: Request) -> Response:
     resolved = _title_clip(request)
     if isinstance(resolved, Response):
         return resolved
-    key, text, url = resolved
-    return _start_audio(request, key, text, text, url)
+    clip, url = resolved
+    failure = _started(request, clip)
+    if failure is not None:
+        return failure
+    return _json({"url": url})
 
 
 def api_title_speech_audio(request: Request) -> Response:
@@ -392,12 +328,12 @@ def api_title_speech_audio(request: Request) -> Response:
     resolved = _title_clip(request)
     if isinstance(resolved, Response):
         return resolved
-    key, text, _url = resolved
-    entry = request.app.speech_cache.entry(key, text)
+    clip, _url = resolved
+    entry = request.app.speech_cache.entry(clip.key, clip.body)
     if entry is None:
         return _error("No audio for that title.", status=404)
     return Response(
-        content_type=_SPEECH_CONTENT_TYPE,
+        content_type=SPEECH_CONTENT_TYPE,
         headers=_NO_STORE,
         body_chunks=entry.iter_chunks(),
     )
@@ -427,27 +363,13 @@ def api_speech_text(request: Request) -> Response:
     payload = _body(request)
     if payload is None:
         return _error("Bad request.", status=400)
-    text = _text(payload, "text").strip()
-    if not text:
-        return _error("Write some text to read back.", status=400)
-    if len(text) > _MAX_READ_BACK_CHARS:
-        return _error(
-            f"Text to read back is limited to {_MAX_READ_BACK_CHARS} characters.",
-            status=400,
-        )
-    try:
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    except UnicodeEncodeError:
-        # JSON can carry a lone surrogate in a \ud800 escape; it is a valid
-        # Python string but not valid UTF-8, and Soniox must never see it.
-        return _error("That text cannot be read back.", status=400)
-    return _start_audio(
-        request,
-        _TEXT_KEY_PREFIX + digest,
-        digest,
-        text,
-        f"/api/speech/text/{digest}",
-    )
+    clip = text_clip(_text(payload, "text"))
+    if isinstance(clip, ClipRefusal):
+        return _error(clip.message, status=400)
+    failure = _started(request, clip)
+    if failure is not None:
+        return failure
+    return _json({"url": f"/api/speech/text/{clip.identifier}"})
 
 
 def api_speech_text_audio(request: Request) -> Response:
@@ -462,11 +384,11 @@ def api_speech_text_audio(request: Request) -> Response:
         return refusal
     match = request.match
     digest = match.group("digest") if match is not None else ""
-    entry = request.app.speech_cache.entry(_TEXT_KEY_PREFIX + digest, digest)
+    entry = request.app.speech_cache.entry(text_clip_key(digest), digest)
     if entry is None:
         return _error("No audio for that text.", status=404)
     return Response(
-        content_type=_SPEECH_CONTENT_TYPE,
+        content_type=SPEECH_CONTENT_TYPE,
         headers=_NO_STORE,
         body_chunks=entry.iter_chunks(),
     )

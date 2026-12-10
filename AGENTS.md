@@ -1076,7 +1076,21 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   entry, wakes the readers so their responses end, and the next click
   generates again. The mp3 lives in `WebUIApp.speech_cache` (in memory, newest
   50, keyed by a prefixed id and body) and is never written to disk; a restart
-  regenerates it. `static/speech.js` drives the button through one page-wide
+  regenerates it. Every entry also carries a random, opaque clip id created
+  with it (`SpeechEntry.clip_id`), which is the only name the agent API uses:
+  `POST /api/v1/speech` returns it and `GET /api/v1/speech/<clip id>` streams
+  it, looking the entry up by that id rather than re-deriving the source. The
+  three clip rules and both upstream calls live in `webui/clips.py`, shared by
+  the ticket-page views, voice mode and the agent API, so the two front ends
+  make the same cache entries: a reply the browser generated answers the API's
+  POST with 200 instead of a second paid generation, and the reverse. The API's
+  speech routes answer 501 when the keys are unset, because they are always
+  registered; the browser's routes stay conditional and answer 404.
+  `POST /api/v1/dictation-keys` mints through `webui/dictation.py`, the same
+  core as the browser's `/api/soniox-key`, and reports `TRANSCRIPTION_MODEL`
+  from there, whose literal `static/dictation.js` must keep in step. The voice
+  guide is `webui/agent_voice.md`, served at `GET /api/v1/voice`.
+  `static/speech.js` drives the button through one page-wide
   `Audio` element: the click starts that element with a short silent `data:`
   clip before the POST, which is what makes the later `play()` allowed on
   iPhone Safari, and a media element is used rather than Web Audio because Web
@@ -1201,6 +1215,16 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   ticket endpoints reuse `editor.validation_errors` and
   `ticket.state_action_target` rather than restating the rules, and every
   ticket's `allowed_actions` is derived from those same functions.
+  `unread` on tickets and comments comes from `views.is_unread` /
+  `views.unread_comments`, the same rule as the browser's New badge, and
+  `POST .../seen` advances the store's marker without waking the agent. A reply
+  posted with an `idempotency_key` stores that key on the comment
+  (`LocalComment.idempotency_key`, never exposed by any API or page), so a
+  repeat returns the first comment with 200 instead of appending a second.
+  Speech clips, temporary dictation keys and the second guide (the voice guide
+  at `GET /api/v1/voice`, `webui/agent_voice.md`) are reachable with the bearer
+  token as well; a comment's `summary` is still not exposed anywhere in the
+  API.
   With a token configured, the whole namespace is CORS-open to any origin:
   `end_headers` adds `Access-Control-Allow-Origin: *` from a per-request flag
   that `_dispatch` sets before any refusal, so no error path can miss it, and

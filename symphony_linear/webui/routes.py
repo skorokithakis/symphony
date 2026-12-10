@@ -35,12 +35,15 @@ import re
 from symphony_linear.config import AppConfig
 from symphony_linear.local_tracker import MAX_UPLOAD_BYTES
 from symphony_linear.webui.agent_api import (
+    api_dictation_key,
     api_models,
     api_repo_add,
     api_repo_delete,
     api_repo_rename,
     api_repos,
     api_projects,
+    api_speech_clip,
+    api_speech_create,
     api_ticket_action,
     api_ticket_comment,
     api_ticket_create,
@@ -49,10 +52,12 @@ from symphony_linear.webui.agent_api import (
     api_ticket_detail,
     api_ticket_edit,
     api_ticket_file,
+    api_ticket_seen,
     api_ticket_start,
     api_ticket_upload,
     api_tickets,
     guide,
+    guide_voice,
 )
 from symphony_linear.webui.api import (
     api_archive,
@@ -167,6 +172,7 @@ _API_V1_TICKET = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)$")
 _API_V1_TICKET_START = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/start$")
 _API_V1_TICKET_ACTIONS = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/actions$")
 _API_V1_TICKET_COMMENTS = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/comments$")
+_API_V1_TICKET_SEEN = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/seen$")
 _API_V1_TICKET_FILES = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/files$")
 _API_V1_TICKET_FILE = re.compile(
     r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/files/(?P<name>[^/]+)$"
@@ -174,6 +180,10 @@ _API_V1_TICKET_FILE = re.compile(
 _API_V1_REPOS = re.compile(r"^/api/v1/repos$")
 _API_V1_PROJECTS = re.compile(r"^/api/v1/projects$")
 _API_V1_MODELS = re.compile(r"^/api/v1/models$")
+_API_V1_SPEECH = re.compile(r"^/api/v1/speech$")
+_API_V1_SPEECH_CLIP = re.compile(r"^/api/v1/speech/(?P<clip_id>[^/]+)$")
+_API_V1_DICTATION_KEYS = re.compile(r"^/api/v1/dictation-keys$")
+_API_V1_VOICE = re.compile(r"^/api/v1/voice$")
 
 ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"^/$"), home),
@@ -243,6 +253,9 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", _API_V1_TICKET_START, api_ticket_start),
     Route("POST", _API_V1_TICKET_ACTIONS, api_ticket_action),
     Route("POST", _API_V1_TICKET_COMMENTS, api_ticket_comment),
+    # Marking a ticket read is a write (the seen marker persists), so it is a
+    # POST; it deliberately wakes nothing.
+    Route("POST", _API_V1_TICKET_SEEN, api_ticket_seen),
     # A raw-body upload, so it streams like the browser's two upload routes:
     # the cap is checked from Content-Length before any byte is read.
     Route(
@@ -269,6 +282,15 @@ ROUTES: tuple[Route, ...] = (
     Route("PATCH", _API_V1_REPOS, api_repo_rename),
     Route("DELETE", _API_V1_REPOS, api_repo_delete),
     Route("GET", _API_V1_MODELS, api_models),
+    # The voice guide and the speech/dictation routes are part of the namespace
+    # whether or not the speech keys are configured: the guide always answers,
+    # and the routes answer 501 so a client can tell "not configured" from
+    # "does not exist".  A daemon with no api_token still answers 404 for all
+    # of them, like the rest of the namespace.
+    Route("GET", _API_V1_VOICE, guide_voice),
+    Route("POST", _API_V1_SPEECH, api_speech_create),
+    Route("GET", _API_V1_SPEECH_CLIP, api_speech_clip),
+    Route("POST", _API_V1_DICTATION_KEYS, api_dictation_key),
     # JSON endpoints for the live pages.  They go through the same dispatch
     # pipeline as every page, so the Basic auth, same-origin check, body cap
     # and security headers apply without a second implementation.

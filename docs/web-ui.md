@@ -763,19 +763,30 @@ as a ticket through this API, using the same token.
 endpoint with a `curl` example and a sample response, and the polling loop for
 creating a ticket, waiting for the agent's reply and answering it. That one
 request needs no token, so an agent can read the guide before it has the key;
-every other `/api/v1` path requires it. The token lives in `config.yaml`,
+every other `/api/v1` path requires it. Speech and dictation have a second
+guide, `GET /api/v1/voice`, with the same rule: only the exact path `/api/v1`
+is anonymous. The token lives in `config.yaml`,
 which the sandbox masks from coding agents; Basic credentials are not accepted
 on `/api/v1`, and the bearer token is not accepted anywhere else. Leaving
 `api_token` unset disables the API: the whole namespace answers `404`, the
-guide included. Anyone with the token can start coding agents on any saved
+guides included. Anyone with the token can start coding agents on any saved
 project, so treat it like the Basic password.
 
 What an agent can do:
 
-- **Tickets:** list them (filtered by `state`, `updated_since` and `q`), read
-  one with its comments, create one as a Draft or started straight away, edit,
-  start or delete a Draft, stop it, send it to QA, mark it Done, park it, reopen
-  it, and reply to the agent.
+- **Tickets:** list them (filtered by `state`, `unread`, `updated_since` and
+  `q`), read one with its comments, create one as a Draft or started straight
+  away, edit, start or delete a Draft, stop it, send it to QA, mark it Done,
+  park it, reopen it, and reply to the agent. Marking a ticket read is
+  `POST /api/v1/tickets/{ticket_id}/seen`. A reply posted with an
+  `idempotency_key` can be retried safely.
+- **Speech and dictation:** make a clip of an agent reply, a ticket's title or
+  a capped piece of text (`POST /api/v1/speech`), stream it from the address it
+  answers, and mint a temporary Soniox key (`POST /api/v1/dictation-keys`) to
+  record and transcribe an answer locally. The clips are shared with the
+  browser's speaker button and voice mode, so nothing is generated twice. The
+  speech routes answer `501` without both keys; the dictation route needs only
+  `webui.soniox_api_key`.
 - **Files:** upload one file per request to a Draft's description, delete a
   description file, and download any file registered on a ticket (including
   the files on its comments). The files the agent sees are Markdown links
@@ -804,9 +815,10 @@ The API is built to be used by an agent that has read nothing but the guide:
 
 Known limits:
 
-- A retried reply can post twice. The browser's Send has a client token that
-  prevents this; the API does not.
 - There is no pagination: a list returns every ticket and a ticket returns all
   of its comments.
 - An upload is capped at 50 MB per file, and `start: true` cannot carry files:
   create a Draft, upload, then start it.
+- Speech clips live in memory only: they are lost on a restart and evicted
+  after the newest 50, and without the speech keys the speech routes answer
+  `501`.

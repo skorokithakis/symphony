@@ -20,7 +20,6 @@ import secrets
 from typing import Any
 from urllib.parse import unquote
 
-import httpx
 from pydantic import ValidationError
 
 from symphony_linear.local_tracker import (
@@ -32,16 +31,17 @@ from symphony_linear.local_tracker import (
     ReplyAnswers,
     image_content_type,
 )
-from symphony_linear.soniox import (
-    SonioxError,
-    stream_speech,
-    temporary_key_url,
-    transcription_websocket_url,
-)
-from symphony_linear.tracker import TrackerError, TrackerNotFoundError, is_agent_kind
+from symphony_linear.tracker import TrackerError, TrackerNotFoundError
 from symphony_linear.webui import editor, views
+from symphony_linear.webui.clips import (
+    Clip,
+    ClipError,
+    SPEECH_CONTENT_TYPE,
+    reply_clip,
+    start_reply_clip,
+)
+from symphony_linear.webui.dictation import DictationError, mint_temporary_key
 from symphony_linear.webui.http_types import Request, Response
-from symphony_linear.webui.speech import script_for_reply
 from symphony_linear.webui.templates import render_macro
 from symphony_linear.webui.title import schedule_generation
 from symphony_linear.webui.ticket import (
@@ -51,7 +51,6 @@ from symphony_linear.webui.ticket import (
     retry_allowed,
     snapshot,
     state_action_target,
-    strip_footer,
     ticket_for,
 )
 from symphony_linear.webui.uploads import (
@@ -151,40 +150,16 @@ def api_parked(request: Request) -> Response:
 # Dictation
 # ---------------------------------------------------------------------------
 
-#: Soniox mints a short-lived key here.  The browser never sees the long-lived
-#: key; it connects to the WebSocket with the temporary one over the
-#: ``soniox-api-key`` subprotocol.  A single-use key with a 60-second window is
-#: plenty: it only has to survive the connection handshake.  The host comes
-#: from the configured region in :mod:`symphony_linear.soniox`, because a key
-#: minted in one region is only valid there.
-_SONIOX_KEY_TIMEOUT_SECONDS = 10.0
-
-
-def _soniox_error_message(response: httpx.Response) -> str:
-    """Return Soniox's own message for a refused key request.
-
-    REST errors carry ``message``; the fallback is the status, because a
-    proxy's HTML error page has nothing a page could show.
-    """
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = None
-    if isinstance(payload, dict):
-        message = payload.get("message")
-        if isinstance(message, str) and message:
-            return message
-    return f"Soniox returned HTTP {response.status_code}."
-
 
 def api_soniox_key(request: Request) -> Response:
     """Mint one temporary Soniox key for the browser's recording.
 
     The route is registered only when ``webui.soniox_api_key`` is set, and
     this second check keeps a direct caller from reaching Soniox without it.
-    Soniox's error message is relayed so the page can show why dictation
-    failed; the long-lived key itself is only ever in the request header and
-    is never logged or returned.
+    The mint itself is ``dictation.mint_temporary_key``, shared with the agent
+    API's ``POST /api/v1/dictation-keys``.  Soniox's error message is relayed
+    so the page can show why dictation failed; the long-lived key itself is
+    only ever in the request header and is never logged or returned.
 
     The answer also carries the region's WebSocket URL.  The page must not
     hold a host of its own: the request, the socket it opens and the CSP
@@ -194,70 +169,27 @@ def api_soniox_key(request: Request) -> Response:
     webui = request.app.config.webui
     if webui is None or not webui.soniox_api_key:
         return _error("Dictation is not configured.", status=404)
-    api_key = webui.soniox_api_key
-    region = webui.soniox_region
-    body = {
-        "usage_type": "transcribe_websocket",
-        "expires_in_seconds": 60,
-        "single_use": True,
-    }
-    headers = {"Authorization": f"Bearer {api_key}"}
     try:
-        response = httpx.post(
-            temporary_key_url(region),
-            headers=headers,
-            json=body,
-            timeout=_SONIOX_KEY_TIMEOUT_SECONDS,
+        key = mint_temporary_key(
+            api_key=webui.soniox_api_key, region=webui.soniox_region
         )
-    except httpx.HTTPError as exc:
-        # The exception type only: a transport error's message can echo the
-        # request, and the key must never reach a log.
-        logger.warning("Soniox temporary key request failed: %s", type(exc).__name__)
-        return _error("Could not reach Soniox. Try again.", status=502)
-
-    if not response.is_success:
-        logger.warning(
-            "Soniox temporary key request returned HTTP %s", response.status_code
-        )
-        # A gateway error rather than Soniox's own 4xx status: mirroring a 401
-        # would make the browser prompt for Basic credentials again.  The
-        # upstream message is relayed, but a proxy that echoes the request must
-        # not turn it into a way to read the long-lived key back.
-        message = _soniox_error_message(response).replace(api_key, "[redacted]")
-        return _error(message, status=502)
-
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = None
-    temporary = payload.get("api_key") if isinstance(payload, dict) else None
-    if not isinstance(temporary, str) or not temporary:
-        logger.warning("Soniox temporary key response was not in the expected shape")
-        return _error("Soniox returned no temporary key.", status=502)
-    return _json(
-        {
-            "api_key": temporary,
-            "websocket_url": transcription_websocket_url(region),
-        }
-    )
+    except DictationError as exc:
+        return _error(str(exc), status=502)
+    return _json({"api_key": key.api_key, "websocket_url": key.websocket_url})
 
 
 # ---------------------------------------------------------------------------
 # Speech
 # ---------------------------------------------------------------------------
 
-#: The speak route answers with the mp3 Soniox generated.
-_SPEECH_CONTENT_TYPE = "audio/mpeg"
 
-
-def _readable_reply(request: Request) -> tuple[str, str] | Response:
-    """Return the comment id and text this request may speak, or a refusal.
+def _readable_reply(request: Request) -> Clip | Response:
+    """Return the reply clip this request may speak, or a refusal.
 
     Both the POST that starts generation and the GET that streams the audio
-    accept exactly the same thing: an agent reply with a body on an existing
-    ticket.  Sharing the rule keeps a path one of them refuses from existing
-    only in the other, which would let a client start audio it cannot fetch or
-    fetch a reply that must not be read out.
+    accept exactly the same thing: the rule is ``clips.reply_clip``, which the
+    agent API uses too, so neither front end can offer a reply the other
+    refuses.
     """
     if not request.app.speech_enabled:
         return _error("Speech is not configured.", status=404)
@@ -266,13 +198,10 @@ def _readable_reply(request: Request) -> tuple[str, str] | Response:
         return _error("Ticket not found.", status=404)
     match = request.match
     comment_id = match.group("comment_id") if match is not None else ""
-    comment = next((c for c in ticket.comments if c.id == comment_id), None)
-    if comment is None or not is_agent_kind(comment.kind):
+    clip = reply_clip(ticket, comment_id)
+    if clip is None:
         return _error("That reply cannot be read aloud.", status=404)
-    text = strip_footer(comment.body).strip()
-    if not text:
-        return _error("That reply cannot be read aloud.", status=404)
-    return comment.id, text
+    return clip
 
 
 def api_speech(request: Request) -> Response:
@@ -285,12 +214,12 @@ def api_speech(request: Request) -> Response:
     money: a GET is not same-origin checked, so another site could otherwise
     trigger one.
 
-    It waits for Soniox's status and headers only, then lets a background
-    thread fill a cache entry while the answer goes out at once; the audio is
-    fetched by ``api_speech_audio``.  The text is exactly what the entry's copy
-    button offers: the stored body without the bot footer.  An existing entry,
-    complete or still filling, answers before either API is called, so a
-    second click on the same reply costs nothing.
+    The clip core waits for Soniox's status and headers only, then lets a
+    background thread fill a cache entry while the answer goes out at once; the
+    audio is fetched by ``api_speech_audio``.  The text is exactly what the
+    entry's copy button offers: the stored body without the bot footer.  An
+    existing entry, complete or still filling, answers before either API is
+    called, so a second click on the same reply costs nothing.
 
     A failure before the audio starts answers 502 with a short readable
     message, never a mirrored 401: the browser would read that as "your Basic
@@ -300,38 +229,10 @@ def api_speech(request: Request) -> Response:
     resolved = _readable_reply(request)
     if isinstance(resolved, Response):
         return resolved
-    comment_id, text = resolved
-
-    cache = request.app.speech_cache
-    if cache.entry(comment_id, text) is not None:
-        return _json({"status": "generating"})
-
-    webui = request.app.config.webui
-    # ``speech_enabled`` is the conjunction of both keys, so the block is
-    # present and the Anthropic key alone cannot have enabled the route.
-    assert webui is not None
-    script = script_for_reply(
-        text,
-        api_key=(webui.anthropic_api_key or "").strip(),
-        base_url=webui.anthropic_base_url,
-    )
-    if script is None:
-        return _error("Could not summarise the reply. Try again.", status=502)
     try:
-        stream = stream_speech(
-            script,
-            api_key=(webui.soniox_api_key or "").strip(),
-            voice=webui.tts_voice,
-            speed=webui.tts_speed,
-            region=webui.soniox_region,
-        )
-    except SonioxError as exc:
+        start_reply_clip(request.app, resolved)
+    except ClipError as exc:
         return _error(str(exc), status=502)
-
-    if not cache.start_filling(comment_id, text, stream):
-        # Another request won the race while the script and the request were
-        # being made.  Its producer owns the entry, so this stream is unused.
-        stream.close()
     return _json({"status": "generating"})
 
 
@@ -346,8 +247,7 @@ def api_speech_audio(request: Request) -> Response:
     resolved = _readable_reply(request)
     if isinstance(resolved, Response):
         return resolved
-    comment_id, text = resolved
-    entry = request.app.speech_cache.entry(comment_id, text)
+    entry = request.app.speech_cache.entry(resolved.key, resolved.body)
     if entry is None:
         return _error("No audio for that reply.", status=404)
     # The media element fetches this address itself and cannot ask for a cache
@@ -356,7 +256,7 @@ def api_speech_audio(request: Request) -> Response:
     # string would defeat the cache too, but it would make every listen a
     # different address for no gain.
     return Response(
-        content_type=_SPEECH_CONTENT_TYPE,
+        content_type=SPEECH_CONTENT_TYPE,
         headers=_NO_STORE,
         body_chunks=entry.iter_chunks(),
     )

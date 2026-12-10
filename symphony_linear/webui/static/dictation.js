@@ -402,6 +402,8 @@
       }
       clearTimers();
       /* The key travels in the connection's subprotocol list, not here. */
+      /* The model is also TRANSCRIPTION_MODEL in webui/dictation.py, which the
+         agent API's dictation endpoint reports; change the two together. */
       session.socket.send(
         JSON.stringify({ model: "stt-rt-v6", audio_format: "auto" }),
       );

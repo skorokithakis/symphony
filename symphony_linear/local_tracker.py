@@ -963,12 +963,19 @@ class LocalComment(BaseModel):
     the home page's Needs Input rows.  It is ``None`` for human comments, for
     replies summarised without ``webui.anthropic_api_key``, and until the
     background request lands.
+
+    ``idempotency_key`` is the caller-supplied key an agent API reply was
+    posted with.  It is stored on the comment so a retried request can find and
+    return the reply the first attempt stored; an empty value means the comment
+    carries no such key.  It is deliberately kept out of every API and page
+    response: it is the caller's own string, not something to read back.
     """
 
     id: str
     body: str
     kind: str | None = None
     summary: str | None = None
+    idempotency_key: str = ""
     created_at: str = Field(default_factory=_iso_now)
     files: list[LocalFile] = Field(default_factory=list)
 
@@ -1986,6 +1993,51 @@ class LocalTicketStore:
             self._persist(updated)
             self._tickets[ticket_id] = updated
             return comment.model_copy(deep=True)
+
+    def add_human_comment_idempotent(
+        self, ticket_id: str, body: str, *, idempotency_key: str
+    ) -> tuple[LocalComment, bool]:
+        """Append a human comment unless *idempotency_key* already stored one.
+
+        Returns the comment and whether this call stored it.  A repeat returns
+        the comment the first call stored rather than appending a second one,
+        and it does so before the reply-state check: the first attempt's reply
+        is already on the ticket, so a retry after a lost response must succeed
+        even if the ticket has moved to a state that refuses new comments.
+        Lookup and append share one lock, so two concurrent first attempts
+        cannot both store a comment for one key.
+
+        The key is recorded on the comment itself rather than in
+        ``accepted_send_tokens``, because that list is bounded and shared with
+        the browser's own tokens; a caller's key must keep answering for as
+        long as its comment exists.
+        """
+        with self._lock:
+            ticket = self._require(ticket_id)
+            for comment in ticket.comments:
+                if comment.idempotency_key == idempotency_key:
+                    return comment.model_copy(deep=True), False
+            if ticket.state not in REPLY_STATES:
+                raise ValueError(
+                    f"Ticket {ticket_id} is in state {ticket.state!r} and "
+                    f"cannot take a reply"
+                )
+            comment = LocalComment(
+                id=f"c-{uuid.uuid4().hex}",
+                body=body,
+                kind=None,
+                idempotency_key=idempotency_key,
+                created_at=_iso_now(),
+            )
+            updated = ticket.model_copy(
+                update={
+                    "comments": [*ticket.comments, comment],
+                    "updated_at": comment.created_at,
+                }
+            )
+            self._persist(updated)
+            self._tickets[ticket_id] = updated
+            return comment.model_copy(deep=True), True
 
     def token_accepted(self, ticket_id: str, token: str) -> bool:
         """Return whether *token* already committed a comment on the ticket.
