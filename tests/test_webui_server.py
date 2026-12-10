@@ -64,6 +64,7 @@ def _config(
     anthropic_api_key: str | None = None,
     tts_speed: float | None = None,
     tts_voice: str | None = None,
+    public_url: str | None = None,
     models: dict[str, str] | None = None,
 ) -> AppConfig:
     block: dict[str, object] = {
@@ -82,6 +83,8 @@ def _config(
         block["tts_speed"] = tts_speed
     if tts_voice is not None:
         block["tts_voice"] = tts_voice
+    if public_url is not None:
+        block["public_url"] = public_url
     data: dict[str, object] = {"webui": block}
     if models is not None:
         data["models"] = models
@@ -1234,7 +1237,7 @@ class TestAgentAPI:
                 == "GET, POST, PATCH, DELETE, OPTIONS"
             )
             assert headers["Access-Control-Allow-Headers"] == (
-                "Authorization, Content-Type"
+                "Authorization, Content-Type, Mcp-Protocol-Version"
             )
             assert headers["Access-Control-Max-Age"] == "86400"
 

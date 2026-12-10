@@ -5,6 +5,42 @@
 
 {% block scripts %}<script src="{{ static_url('settings.js') }}" defer></script>{% endblock %}
 
+{# One secret field: the masked input with its Show and Copy buttons.  It is a
+   macro because the Agent API section draws the token field, and the token has
+   to render, and submit, exactly as the other secrets do. #}
+{% macro secret_field(row) -%}
+{% set field = row.field %}
+{% set field_id = "setting-" ~ (field.key|replace(".", "-")) %}
+<label for="{{ field_id }}">{{ row.label }}{% if field.optional %} <span class="field-note">optional</span>{% endif %}</label>
+<div class="input-group">
+  <input class="input" id="{{ field_id }}" name="{{ field.key }}" type="password" value="{{ field.value }}" autocomplete="new-password">
+  <button class="icon-btn" type="button" data-reveal="{{ field_id }}" aria-pressed="false" aria-label="Show {{ row.label }}" title="Show"><svg class="ic ic-eye" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10z"></path><circle cx="10" cy="10" r="2.5"></circle></svg><svg class="ic ic-eye-off" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10z"></path><circle cx="10" cy="10" r="2.5"></circle><path d="M3 3l14 14"></path></svg></button>
+  <button class="icon-btn" type="button" data-copy-input="{{ field_id }}" aria-label="Copy {{ row.label }}" title="Copy"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg></button>
+</div>
+{%- endmacro %}
+
+{# A field the file holds as a ${VAR} reference: the variable names instead of
+   an input, so it can be neither edited nor submitted. #}
+{% macro reference_field(row) -%}
+{% set field = row.field %}
+<span class="label">{{ row.label }}</span>
+<p class="settings-ref">Set from environment variable{% if field.env_variables|length != 1 %}s{% endif %}
+  {% for variable in field.env_variables %}<code>{{ variable }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+{%- endmacro %}
+
+{# A read-only address with its Copy button.  data-copy-input reads the input's
+   value at click time, which is the same rule the secret fields use. #}
+{% macro copy_field(field_id, label, value, note) -%}
+<div class="field">
+  <label for="{{ field_id }}">{{ label }}</label>
+  <div class="input-group">
+    <input class="input mono" id="{{ field_id }}" type="text" value="{{ value }}" readonly>
+    <button class="icon-btn" type="button" data-copy-input="{{ field_id }}" aria-label="Copy {{ label }}" title="Copy"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg></button>
+  </div>
+  <p class="field-note">{{ note }}</p>
+</div>
+{%- endmacro %}
+
 {# One model alias row, used for the saved rows and for the empty clone the
    Add button copies.  The id input of a ${VAR} row is readonly rather than
    disabled: a disabled input is not submitted, and the settings core drops a
@@ -62,9 +98,7 @@
     {% set field_id = "setting-" ~ (field.key|replace(".", "-")) %}
     {% if field.is_reference %}
     <div class="field">
-      <span class="label">{{ row.label }}</span>
-      <p class="settings-ref">Set from environment variable{% if field.env_variables|length != 1 %}s{% endif %}
-        {% for variable in field.env_variables %}<code>{{ variable }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+      {{ reference_field(row) }}
       {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
     </div>
     {% elif field.kind == "bool" %}
@@ -79,12 +113,7 @@
     </div>
     {% elif field.kind == "password" %}
     <div class="field">
-      <label for="{{ field_id }}">{{ row.label }}{% if field.optional %} <span class="field-note">optional</span>{% endif %}</label>
-      <div class="input-group">
-        <input class="input" id="{{ field_id }}" name="{{ field.key }}" type="password" value="{{ field.value }}" autocomplete="new-password">
-        <button class="icon-btn" type="button" data-reveal="{{ field_id }}" aria-pressed="false" aria-label="Show {{ row.label }}" title="Show"><svg class="ic ic-eye" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10z"></path><circle cx="10" cy="10" r="2.5"></circle></svg><svg class="ic ic-eye-off" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10z"></path><circle cx="10" cy="10" r="2.5"></circle><path d="M3 3l14 14"></path></svg></button>
-        <button class="icon-btn" type="button" data-copy-input="{{ field_id }}" aria-label="Copy {{ row.label }}" title="Copy"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg></button>
-      </div>
+      {{ secret_field(row) }}
       {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
     </div>
     {% elif field.kind == "select" %}
@@ -119,6 +148,30 @@
       </div>
       <template id="model-row-template">{{ model_row(none) }}</template>
       <div><button class="btn" type="button" id="model-add">Add a model</button></div>
+    </section>
+
+    <section class="group">
+      <h2 class="group-h"><span class="page-sub">Agent API</span></h2>
+      {% set api = page.agent_api %}
+      {% if api.enabled %}
+      <p class="field-note">Lets an agent outside Symphony create tickets, read replies and answer them.</p>
+      {% endif %}
+      <div class="field">
+        {% if api.token.field.is_reference %}
+        {{ reference_field(api.token) }}
+        {% else %}
+        {{ secret_field(api.token) }}
+        {% endif %}
+        {% if api.enabled %}
+        <p class="field-note">Send it as <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+        {% else %}
+        <p class="field-note">Set a token to turn on the API.</p>
+        {% endif %}
+      </div>
+      {% if api.enabled %}
+      {{ copy_field("setting-api-guide", "API guide", api.guide_url, "Point the agent here first. It needs no token.") }}
+      {{ copy_field("setting-api-mcp", "MCP server", api.mcp_url, "Streamable HTTP. Send the token in the same header.") }}
+      {% endif %}
     </section>
 
     <div class="form-actions">

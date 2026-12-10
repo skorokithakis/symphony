@@ -778,7 +778,14 @@ creating a ticket, waiting for the agent's reply and answering it. That one
 request needs no token, so an agent can read the guide before it has the key;
 every other `/api/v1` path requires it. Speech and dictation have a second
 guide, `GET /api/v1/voice`, with the same rule: only the exact path `/api/v1`
-is anonymous. The token lives in `config.yaml`,
+is anonymous.
+
+The same API is also served over the Model Context Protocol at
+`<public_url>/api/v1/mcp`, for an MCP client instead of plain HTTP. Its tools
+mirror the guide's endpoints one to one, take the same bearer token, and return
+the same JSON and the same error and hint objects. Files and speech stay on
+their HTTP paths. The Settings page shows the API token, the guide's address
+and this MCP address. The token lives in `config.yaml`,
 which the sandbox masks from coding agents; Basic credentials are not accepted
 on `/api/v1`, and the bearer token is not accepted anywhere else. Leaving
 `api_token` unset disables the API: the whole namespace answers `404`, the

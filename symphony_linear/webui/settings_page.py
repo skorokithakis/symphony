@@ -86,7 +86,10 @@ _LABELS: dict[str, tuple[str, str]] = {
     ),
     "webui.api_token": (
         "API token",
-        "Optional bearer token for the /api/v1 agent API. Empty disables it.",
+        # The note under this field is the Agent API section's own copy: it
+        # depends on whether a token is saved, which the page knows and this
+        # static table does not.
+        "",
     ),
     "webui.public_url": (
         "Public URL",
@@ -103,6 +106,11 @@ _LABELS: dict[str, tuple[str, str]] = {
 }
 
 
+#: The one field the page moves out of the general list, into the Agent API
+#: section that shows the URLs the token unlocks.
+_TOKEN_KEY = "webui.api_token"
+
+
 @dataclass(frozen=True)
 class SettingsRow:
     """One editable field with the page copy for it."""
@@ -113,6 +121,21 @@ class SettingsRow:
 
 
 @dataclass(frozen=True)
+class AgentApiSection:
+    """The Agent API section: its token field and the two URLs it enables.
+
+    The field is drawn here rather than in ``SettingsPage.rows`` because it is
+    the only setting that sits in a section of its own.  It is still an entry
+    in ``_FIELD_SPECS``, so the save path is untouched.
+    """
+
+    token: SettingsRow
+    enabled: bool
+    guide_url: str
+    mcp_url: str
+
+
+@dataclass(frozen=True)
 class SettingsPage:
     """What the template renders.  ``form`` is None when the file is unusable."""
 
@@ -120,6 +143,9 @@ class SettingsPage:
     rows: tuple[SettingsRow, ...] = ()
     errors: tuple[str, ...] = ()
     restart_pending: bool = False
+    #: ``None`` exactly when ``form`` is, since the section needs a token field
+    #: to render and a file that cannot be read has none.
+    agent_api: AgentApiSection | None = None
 
 
 def settings_page(request: Request) -> Response:
@@ -211,12 +237,7 @@ def _page(
     errors: tuple[str, ...] = (),
 ) -> SettingsPage:
     rows = tuple(
-        SettingsRow(
-            field=field,
-            label=_LABELS.get(key, (key, ""))[0],
-            help=_LABELS.get(key, (key, ""))[1],
-        )
-        for key, field in form.fields.items()
+        _row(key, field) for key, field in form.fields.items() if key != _TOKEN_KEY
     )
     return SettingsPage(
         form=form,
@@ -226,7 +247,66 @@ def _page(
             request.app.is_restart_pending is not None
             and request.app.is_restart_pending()
         ),
+        agent_api=_agent_api_section(request, form),
     )
+
+
+def _row(key: str, field: SettingField) -> SettingsRow:
+    label, help_text = _LABELS.get(key, (key, ""))
+    return SettingsRow(field=field, label=label, help=help_text)
+
+
+def _agent_api_section(request: Request, form: SettingsForm) -> AgentApiSection:
+    """Build the Agent API section for *form*.
+
+    The URLs appear only when the running daemon has a token, not when the file
+    merely holds one: the section exists to give a caller addresses that work,
+    and a token saved a moment ago is not live until the daemon restarts.  A
+    token the file holds but the daemon does not is the same 404 as no token.
+    """
+    # The field is in _FIELD_SPECS, so a form built by this module always has
+    # it; indexing rather than defaulting keeps a drifting key list loud.
+    token = _row(_TOKEN_KEY, form.fields[_TOKEN_KEY])
+    webui = request.app.config.webui
+    base_url = _base_url(request)
+    return AgentApiSection(
+        token=token,
+        enabled=webui is not None and webui.api_token is not None,
+        guide_url=f"{base_url}/api/v1",
+        mcp_url=f"{base_url}/api/v1/mcp",
+    )
+
+
+def _base_url(request: Request) -> str:
+    """The absolute base URL the Agent API rows show.
+
+    ``webui.public_url`` is the operator's own answer, so it wins.  Otherwise
+    the address is built from ``Host`` and ``X-Forwarded-Proto``, the headers
+    the same-origin check already reads: the daemon usually sits behind a
+    TLS-terminating proxy, and the page is reachable at whatever address that
+    proxy published.  A request carrying no Host (HTTP/1.0 without one) leaves
+    the rows relative, which is still a working address on this host.
+    """
+    webui = request.app.config.webui
+    public_url = (webui.public_url or "").strip() if webui is not None else ""
+    if public_url:
+        # Without this, a configured "https://example.com/" would produce
+        # "https://example.com//api/v1".
+        return public_url.rstrip("/")
+    scheme = "https" if _forwarded_https(request) else "http"
+    host = request.headers.get("host", "").strip()
+    return f"{scheme}://{host}" if host else ""
+
+
+def _forwarded_https(request: Request) -> bool:
+    """Whether a forwarding proxy says the browser reached us over TLS.
+
+    The same-origin check treats any ``https`` value in the header as TLS, and
+    a proxy may append its own value to the client's, so every comma-separated
+    token counts.
+    """
+    values = request.headers.get("x-forwarded-proto", "")
+    return any(value.strip().lower() == "https" for value in values.split(","))
 
 
 def _render(request: Request, page: SettingsPage, *, status: int = 200) -> Response:

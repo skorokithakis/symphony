@@ -83,6 +83,7 @@ symphony_linear/
                     settings.py / settings_page.py (the config.yaml editor and
                     its page), agent_api.py + agent_api.md (the
                     bearer-authenticated /api/v1 API and its guide),
+                    mcp.py (the MCP server, a tool table over that API),
                     templates/ and static/
   sandbox.py        run_in_sandbox() → builds the bwrap argv and returns a Popen; also the process-wide
                     switch that makes it start the command directly when the trial run has no bwrap
@@ -1262,6 +1263,27 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   APIs share one upload implementation and one inline/attachment rule. Files
   cannot be attached to an API comment, and `start: true` cannot carry them;
   the guide says to create a Draft, upload, then start.
+- **The MCP endpoint is a tool table over the route table, not a second API.**
+  `webui/mcp.py` serves `POST /api/v1/mcp` as MCP's Streamable HTTP transport in
+  its stateless JSON-only form: one JSON-RPC message per POST, one
+  `application/json` body back, a notification answered `202` with no body, and
+  no SSE stream and no `Mcp-Session-Id`, because this server keeps no
+  per-client state for a session to carry and a streamed body would need
+  chunked encoding it does not speak. The whole surface is the `_TOOLS` table:
+  each row is a name, an HTTP method and a path into `/api/v1`. A call becomes
+  an internal `Request` resolved through `resolve_route` on the same route
+  table the server uses, and the ordinary view answers it, so a tool returns
+  exactly what its HTTP call returns and a view's `{"error", "hint"}` refusal
+  becomes `isError` content carrying that text. Never put ticket or project
+  logic in this layer, and never give it a route table of its own;
+  `tests/test_webui_mcp.py::test_every_tool_names_a_real_agent_api_route` fails
+  if a row names a route that does not exist. Arguments travel in the JSON body
+  for POST, PUT and PATCH and in the query string otherwise, and a path
+  placeholder must be a required argument, because it fills one path segment.
+  Files, speech and dictation deliberately have no tools. Authentication, CORS,
+  the body cap and the security headers come from the `/api/v1` choke point, so
+  the namespace's no-token 404 and bearer 401 cover this route too. `get_guide`
+  returns the same Markdown guide, which documents the endpoint.
 - **The settings page is the only web UI path that writes `config.yaml`.**
   `webui/settings.py` is the core (reading, checking, saving) and
   `webui/settings_page.py` the `GET /settings` and `POST /settings` handlers;

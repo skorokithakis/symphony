@@ -38,6 +38,11 @@ models:
   Fast: ${FAST_MODEL}
 """
 
+#: The same file with the API token saved, for the Agent API section's URL rows.
+_CONFIG_WITH_TOKEN = _CONFIG.replace(
+    "  password: secret\n", "  password: secret\n  api_token: agent-token-123\n"
+)
+
 
 @pytest.fixture(autouse=True)
 def _save_checks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,17 +66,22 @@ def _server(
     *,
     request_restart: Mock | None = None,
     restart_pending: bool | None = None,
+    api_token: str | None = "agent-token-123",
+    public_url: str | None = None,
 ) -> Iterator[int]:
     """Run a server over *tmp_path*, which holds config.yaml and the tickets.
 
     ``workspace_dir`` is deliberately left to the server's own derivation
     from the store, which is what every non-CLI construction uses.
+    ``api_token`` is the token the running daemon was started with, which is
+    what the Agent API section's URL rows key on; pass None for a daemon with
+    the API turned off.
     """
     tracker = LocalTracker(tmp_path)
     server = WebUIServer(
         store=tracker.store,
         state=load_state(tmp_path),
-        config=_config(api_token="agent-token-123"),
+        config=_config(api_token=api_token, public_url=public_url),
         on_wake=lambda: None,
         port=0,
         request_restart=request_restart,
@@ -342,3 +352,96 @@ class TestSettingsPage:
 
         assert status == 403
         assert (tmp_path / "config.yaml").read_bytes() == before
+
+
+class TestAgentApiSection:
+    """The Agent API group that holds the token field and its two URLs.
+
+    The URLs are the only part of the page that depends on how the daemon is
+    reached, and the rows must vanish when the running daemon has no token
+    (its /api/v1 answers 404 then), so both rules are pinned here.
+    """
+
+    def test_the_urls_are_the_address_the_page_was_reached_at(
+        self, tmp_path: Path
+    ) -> None:
+        _write_config(tmp_path, _CONFIG_WITH_TOKEN)
+
+        with _server(tmp_path) as port:
+            status, _headers, text = _get(port)
+
+        assert status == 200
+        assert "Lets an agent outside Symphony create tickets" in text
+        assert f'value="http://127.0.0.1:{port}/api/v1"' in text
+        assert f'value="http://127.0.0.1:{port}/api/v1/mcp"' in text
+        assert "<code>Authorization: Bearer &lt;token&gt;</code>" in text
+        assert "Point the agent here first. It needs no token." in text
+        assert "Streamable HTTP. Send the token in the same header." in text
+        assert 'data-copy-input="setting-api-guide"' in text
+        assert 'data-copy-input="setting-api-mcp"' in text
+        # The token is still the form's own secret input, moved into the new
+        # section: a save must submit exactly what it submitted before.
+        assert text.index('name="webui.api_token"') > text.index(
+            '<span class="page-sub">Agent API</span>'
+        )
+
+    def test_a_proxy_scheme_and_the_public_url_are_honoured(
+        self, tmp_path: Path
+    ) -> None:
+        _write_config(tmp_path, _CONFIG_WITH_TOKEN)
+
+        with _server(tmp_path) as port:
+            _status, _headers, body = _request(
+                port, "GET", "/settings", headers={"X-Forwarded-Proto": "https"}
+            )
+        assert f'value="https://127.0.0.1:{port}/api/v1"' in body.decode()
+
+        with _server(tmp_path, public_url="https://symphony.example/") as port:
+            _status, _headers, text = _get(port)
+        # The configured URL wins over the request's own Host, and its trailing
+        # slash must not double the one before the path.
+        assert 'value="https://symphony.example/api/v1"' in text
+        assert 'value="https://symphony.example/api/v1/mcp"' in text
+
+    def test_without_a_token_the_section_is_the_field_and_one_note(
+        self, tmp_path: Path
+    ) -> None:
+        _write_config(tmp_path)
+
+        with _server(tmp_path, api_token=None) as port:
+            status, _headers, text = _get(port)
+
+        assert status == 200
+        assert 'name="webui.api_token"' in text
+        assert "Set a token to turn on the API." in text
+        assert "Lets an agent outside Symphony" not in text
+        assert "API guide" not in text
+        assert "MCP server" not in text
+
+    def test_a_reference_token_keeps_its_read_only_rendering(
+        self, tmp_path: Path
+    ) -> None:
+        _write_config(
+            tmp_path, _CONFIG_WITH_TOKEN.replace("agent-token-123", "${AGENT_TOKEN}")
+        )
+
+        with _server(tmp_path) as port:
+            _status, _headers, text = _get(port)
+
+        assert 'name="webui.api_token"' not in text
+        assert "<code>AGENT_TOKEN</code>" in text
+        assert "Set from environment variable" in text
+
+    def test_the_token_still_saves(self, tmp_path: Path) -> None:
+        _write_config(tmp_path)
+        fingerprint = load_settings(tmp_path).fingerprint
+
+        with _server(tmp_path, api_token=None) as port:
+            status, _headers, _body = _post(
+                port,
+                "/settings",
+                {"fingerprint": fingerprint, "webui.api_token": "agent-token-999"},
+            )
+
+        assert status == 303
+        assert "api_token: agent-token-999" in (tmp_path / "config.yaml").read_text()

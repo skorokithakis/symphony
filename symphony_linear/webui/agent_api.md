@@ -288,6 +288,25 @@ Reading replies aloud and recording answers have their own guide:
 stream, the `501` you get when the keys are not configured, and the whole
 listen-and-answer loop.
 
+## MCP
+
+`POST /api/v1/mcp` offers the same API over the Model Context Protocol. It uses
+the Streamable HTTP transport in its JSON-only form: send one JSON-RPC message
+per POST and read one JSON body back. The server keeps no session state, so
+there is no session id to carry and no event stream to read. Send the same
+`Authorization: Bearer $SYMPHONY_TOKEN` header as every other `/api/v1` call;
+the CORS rules and the error object above apply unchanged.
+
+The tools mirror the endpoints in this guide one to one. Each tool is one HTTP
+method and path under `/api/v1`, its arguments are that call's body or query
+parameters, and its result is the same JSON. A refused tool call answers with
+`isError` set, and its text is the same `{"error": ..., "hint": ...}` object, so
+read the hint as you would over HTTP. `get_guide` returns this document, so call
+it first. Files, speech and dictation have no tools; use their HTTP paths for
+those.
+
+Point an MCP client at `<BASE>/api/v1/mcp`.
+
 ## Endpoints
 
 ### `GET /api/v1`

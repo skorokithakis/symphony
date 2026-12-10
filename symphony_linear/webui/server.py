@@ -79,6 +79,7 @@ from symphony_linear.webui.http_types import (
     Response,
     Route,
     WebUIApp,
+    resolve_route,
     speech_is_enabled,
 )
 from symphony_linear.webui.routes import routes_for
@@ -169,7 +170,10 @@ _API_PREFLIGHT = Response(
     status=204,
     headers=(
         ("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS"),
-        ("Access-Control-Allow-Headers", "Authorization, Content-Type"),
+        (
+            "Access-Control-Allow-Headers",
+            "Authorization, Content-Type, Mcp-Protocol-Version",
+        ),
         ("Access-Control-Max-Age", "86400"),
     ),
 )
@@ -306,7 +310,7 @@ class _WebUIHandler(BaseHTTPRequestHandler):
         # Resolve the route before touching the body: an unknown POST must get
         # its 404/405 immediately, not after waiting for a body that may never
         # arrive.
-        route, match, allowed = self._resolve(path)
+        route, match, allowed = resolve_route(self._routes, self.command, path)
         if route is None:
             if agent_api:
                 # The API's callers are programs, so every error in this
@@ -561,26 +565,6 @@ class _WebUIHandler(BaseHTTPRequestHandler):
         # today), avoiding a double-decode that could change what a `..`
         # segment means between routing and the filesystem check.
         return parts.path, parse_qs(parts.query, keep_blank_values=True)
-
-    def _resolve(
-        self, path: str
-    ) -> tuple[Route | None, re.Match[str] | None, list[str]]:
-        method = "GET" if self.command == "HEAD" else self.command
-        allowed: list[str] = []
-        path_matched = False
-
-        for route in self._routes:
-            match = route.pattern.fullmatch(path)
-            if match is None:
-                continue
-            path_matched = True
-            if route.method == method:
-                return route, match, []
-            if route.method not in allowed:
-                allowed.append(route.method)
-                if route.method == "GET" and "HEAD" not in allowed:
-                    allowed.append("HEAD")
-        return None, None, allowed if path_matched else []
 
     # ------------------------------------------------------------------
     # Body handling
@@ -970,6 +954,7 @@ class WebUIServer:
             webpush=webpush,
             push_public_key=push_public_key,
             csp=self._csp,
+            routes=self._routes,
         )
         self._thread: threading.Thread | None = None
         self._server: _WebUIServer | None = None

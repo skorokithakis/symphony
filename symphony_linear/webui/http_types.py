@@ -9,7 +9,7 @@ in :mod:`symphony_linear.webui.server` and are applied to every route.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
@@ -88,6 +88,11 @@ class WebUIApp:
     #: source in its own response (the Web Push service worker's notification
     #: icon) derives its override from this rather than restating the policy.
     csp: str = ""
+    #: The whole route table, for views that resolve an internal request rather
+    #: than serving the one they were handed.  Only the MCP endpoint reads it:
+    #: a tool names an API path, and looking it up here is what keeps the tool
+    #: table from becoming a second copy of the API's routing.
+    routes: tuple[Route, ...] = ()
     #: The speak route's audio, held for this server only.  An entry fills
     #: while the GET route streams it, and it is never written anywhere.  A
     #: cache per app instance rather than a module-level one keeps two servers
@@ -231,3 +236,32 @@ class Route:
     view: View
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     stream_body: bool = False
+
+
+def resolve_route(
+    routes: Sequence[Route], method: str, path: str
+) -> tuple[Route | None, re.Match[str] | None, list[str]]:
+    """Resolve one method/path pair against *routes*.
+
+    Returns the route and its match, or ``None`` plus the methods the path does
+    answer (``GET`` implies ``HEAD``), so a caller can tell a 404 from a 405.
+    ``HEAD`` runs the ``GET`` route.  This is the one resolution rule: the HTTP
+    handler uses it and so does the MCP endpoint, whose tools name paths rather
+    than views.
+    """
+    method = "GET" if method == "HEAD" else method
+    allowed: list[str] = []
+    path_matched = False
+
+    for route in routes:
+        match = route.pattern.fullmatch(path)
+        if match is None:
+            continue
+        path_matched = True
+        if route.method == method:
+            return route, match, []
+        if route.method not in allowed:
+            allowed.append(route.method)
+            if route.method == "GET" and "HEAD" not in allowed:
+                allowed.append("HEAD")
+    return None, None, allowed if path_matched else []

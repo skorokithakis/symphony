@@ -94,6 +94,7 @@ from symphony_linear.webui.editor import (
 )
 from symphony_linear.webui.files import serve_file
 from symphony_linear.webui.http_types import Route, speech_is_enabled
+from symphony_linear.webui.mcp import mcp_endpoint
 from symphony_linear.webui.push import api_push_subscription, serve_service_worker
 from symphony_linear.webui.repos import (
     post_add_repo,
@@ -245,6 +246,11 @@ ROUTES: tuple[Route, ...] = (
     # GET/HEAD of the bare /api/v1 is the one route served without the token,
     # so a caller can read the guide before it has the key.
     Route("GET", re.compile(r"^/api/v1$"), guide),
+    # MCP over Streamable HTTP: one POST per JSON-RPC message, JSON answers
+    # only.  It is an ordinary /api/v1 route, so the bearer token, CORS, the
+    # body cap and the security headers apply without the MCP layer holding
+    # any of them.  Its tools resolve through this same table.
+    Route("POST", re.compile(r"^/api/v1/mcp$"), mcp_endpoint),
     Route("GET", _API_V1_TICKETS, api_tickets),
     Route("POST", _API_V1_TICKETS, api_ticket_create),
     Route("GET", _API_V1_TICKET, api_ticket_detail),
