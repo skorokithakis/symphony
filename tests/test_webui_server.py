@@ -1424,20 +1424,25 @@ class TestAgentAPI:
 
     def test_the_body_cap_still_applies(self, tmp_path: Path) -> None:
         routes = (*ROUTES, _AGENT_PROBE)
-        oversized = b"x" * (1024 * 1024 + 1)
 
         with _running_server(tmp_path, api_token=_AGENT_TOKEN, routes=routes) as (
             port,
             _t,
             _s,
         ):
-            status, _headers, _body = _request(
+            # Only the headers are sent.  The server refuses from
+            # Content-Length without reading the body, then closes the
+            # connection, so a client that is still writing a megabyte can get
+            # a broken pipe before it reads the 413, and the test failed by
+            # chance.
+            status, _headers, _body = _raw_request(
                 port,
                 "POST",
                 "/api/v1/probe",
-                auth=False,
-                headers={"Authorization": _bearer()},
-                body=oversized,
+                {
+                    "Authorization": _bearer(),
+                    "Content-Length": str(1024 * 1024 + 1),
+                },
             )
 
         assert status == 413
