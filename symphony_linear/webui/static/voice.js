@@ -111,6 +111,18 @@
      an item click that lands while the menu is closing. */
   var stateBusy = false;
   var screenOn = null;
+  /* True when the page was not visible at the start of the current Reading or
+     Listening step, or stopped being visible during it.  A phone with the
+     screen off suspends the audio and the microphone, so a failure there is
+     normal and must not count against the ticket. */
+  var stepHidden = false;
+  /* The generation of a Reading step whose clip failed while the page was
+     hidden.  That ticket is deliberately not skipped: the same step is read
+     again when the page comes back.  Comparing this with ``generation`` is
+     what stops a late visibilitychange from restarting a step the human
+     already left, because every action and every new step bumps the
+     generation. */
+  var rereadRun = 0;
   var pollTimer = null;
   /* One queue request at a time.  A request that was in flight when the mode
      was switched Off and On again, or when the page advanced explicitly, must
@@ -766,8 +778,18 @@
   /* Reading                                                             */
   /* ------------------------------------------------------------------ */
 
+  /* Start tracking whether the page watches this step for all of it.  The
+     visibilitychange listener below only ever sets the flag, never clears it,
+     because the step counts as hidden once the page was hidden for any part of
+     it.  A new step asks the browser again. */
+  function beginStepVisibility() {
+    stepHidden = document.visibilityState !== "visible";
+  }
+
   function startReading(item) {
     var run = ++generation;
+    rereadRun = 0;
+    beginStepVisibility();
     /* The pinned ticket is the one this page was asked to read, so the pin is
        finished with the moment it is chosen; the failure path below also
        leaves it released, because a clip that never plays is still this
@@ -821,6 +843,29 @@
         if (!failed) {
           return;
         }
+        /* A locked phone suspends the audio, so a clip that failed, stalled or
+           was paused from outside while the page was hidden is not the
+           ticket's fault.  It stays on screen in Reading and is read again
+           from the start when the page comes back, rather than being skipped
+           for the rest of the session. */
+        if (stepHidden) {
+          rereadRun = run;
+          showReading();
+          /* No clip is playing on a kept ticket, so the button must not offer
+             to stop one. */
+          setAction("Answer now", "Start listening", false);
+          hint.textContent =
+            "Could not play " +
+            failed.identifier +
+            " while the page was hidden. Reading it again when you return.";
+          if (document.visibilityState === "visible") {
+            /* The failure was noticed only after the page returned, so no
+               visibilitychange is coming to retry it.  The step still counts
+               as hidden, because it was hidden when the clip failed. */
+            startReading(failed);
+          }
+          return;
+        }
         /* A failed or stalled clip must not be offered again by the 3 s poll:
            it is a paid request every time, so this page session skips it.  The
            reply was not heard in full, so the seen marker deliberately stays
@@ -859,6 +904,8 @@
 
   function beginListening() {
     var run = ++generation;
+    rereadRun = 0;
+    beginStepVisibility();
     transcript = "";
     sendToken = "";
     dictationRecording = false;
@@ -946,6 +993,22 @@
     var item = current;
     var trimmed = (text || "").trim();
     if (!trimmed || isSkipWord(trimmed)) {
+      /* A listen that heard nothing while the page was hidden is normal on a
+         phone whose screen turned off: the microphone may have been suspended
+         or never opened.  The ticket is kept rather than skipped, and it goes
+         back to Reading so Answer now can try again.  The microphone must not
+         start by itself when the page returns, which is why no retry is
+         queued here.  A spoken "skip" is the human's own choice and still
+         skips, hidden or not. */
+      if (!trimmed && stepHidden) {
+        showReading();
+        /* No clip is playing on a kept ticket, so the button must not offer
+           to stop one. */
+        setAction("Answer now", "Start listening", false);
+        hint.textContent =
+          "Nothing was heard while the page was hidden. Tap Answer now to answer, or Skip ticket.";
+        return;
+      }
       skipped[item.comment_id] = true;
       nextItem(
         trimmed
@@ -1342,6 +1405,27 @@
       event.preventDefault();
       closeStateMenu(true);
     }
+  });
+
+  /* The only listener for this event.  A page hidden during a step records it
+     for every later continuation, so a clip failure after the return still
+     counts as a hidden-page failure.  On the return itself, a Reading step
+     kept because its clip failed while hidden is read again from the start,
+     once, and the captured generation is what proves the human did not
+     already move that step on. */
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") {
+      if (
+        rereadRun !== 0 &&
+        rereadRun === generation &&
+        state === "reading" &&
+        current
+      ) {
+        startReading(current);
+      }
+      return;
+    }
+    stepHidden = true;
   });
 
   /* A reload, or leaving the page, drops the microphone and the audio with the

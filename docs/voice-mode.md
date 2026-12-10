@@ -55,9 +55,11 @@ heard it, and the normal unread queue follows.
   it is marked seen and the page starts listening on the same ticket.
   **Answer now** does the same after stopping the audio part-way; either way,
   the reply counts as heard. **Skip ticket** moves on and leaves the reply
-  unread. If a clip fails, stalls, or never starts, the ticket is skipped for
-  the rest of this page session with a short message in the hint. It is not
-  marked seen, so a later visit offers it again; nothing retries by itself.
+  unread. If a clip fails, stalls, or never starts while the page is in
+  front, the ticket is skipped for the rest of this page session with a short
+  message in the hint. It is not marked seen, so a later visit offers it
+  again; nothing retries by itself. A locked screen is the one exception (see
+  The screen below).
 - **Listening.** A short tone marks the microphone becoming ready, and the
   recognised words appear as you speak. Listening stops by itself after three
   seconds without a new word, or ten seconds if nothing has been recognised, and
@@ -116,6 +118,17 @@ lock only holds while the page is visible and in front: locking the phone,
 switching to another app or tab, or closing the page releases it, and the
 browser asks for it again when you come back. Keep the page open and in front
 for a hands-free session.
+
+Voice mode is still designed for a screen that stays on. If the phone locks
+while it runs, a reply that cannot be played and a listen that hears nothing
+do not skip the ticket: the page stays on that ticket and says what happened
+in the hint. When you unlock the phone and come back, a reply that could not
+be played is tried again from the start, one time; if that attempt also fails
+with the page in front, the ticket is skipped as usual. A listen that heard
+nothing waits for you to tap **Answer now**, because the microphone does not
+restart on its own.
+A reply that played to the end is still marked seen at that moment, and a
+listen that did hear something still goes to Review.
 
 ## Testing
 

@@ -1145,6 +1145,17 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `speech_cache`, so only a comment id is an unprefixed cache key; the title
   and read-back entries are prefixed `title:` and `text:` and can never collide
   with one.
+  If the page was hidden for any part of a read or a listen — `visibilityState`
+  not `visible` at its start or at any moment during it — a clip that fails,
+  stalls or is paused from outside, and a listen that ends with no text, keep
+  the ticket instead of skipping it: the page stays on that ticket in Reading,
+  a failed read is tried again once when the page becomes visible, and a kept
+  empty listen waits for Answer now, because the microphone must never restart
+  on its own. A listen with text still goes to Review, a reply that played to
+  the end is still marked seen at that moment, and a step the page watched
+  throughout behaves exactly as before, which includes the retry: if it fails
+  with the page visible the whole time, the ticket is skipped. Voice mode is
+  still designed for a screen that stays on.
 - **Every web UI request goes through one dispatch choke point.**
   `_WebUIHandler.handle_one_request` parses the request and `_dispatch` does,
   in order: authentication (Basic for the browser routes, including static
