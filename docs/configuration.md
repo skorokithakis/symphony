@@ -391,8 +391,14 @@ live under `.symphony/` at the repo root.
 
 An executable script run inside the sandbox once, right after each fresh
 clone, before the agent starts. Use it to install dependencies, prepare
-caches, or whatever else the project needs. Non-zero exit aborts the ticket
-with an error comment. The script has a five-minute timeout.
+caches, or whatever else the project needs. The script has a five-minute
+timeout.
+
+If it fails (a non-zero exit or a timeout), the ticket does not stop. Symphony
+posts the error as a comment and then starts the agent's first turn anyway,
+with the error in the prompt, so the agent can fix the cause in the repo.
+Setup run for a ticket that entered QA without a workspace still aborts with
+an error comment, because that preparation has no agent turn to fall back on.
 
 If the repo has a [secrets file](#secrets), load it with:
 

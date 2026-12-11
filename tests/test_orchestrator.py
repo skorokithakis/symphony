@@ -48,6 +48,7 @@ from symphony_linear.orchestrator import (
     _ActiveServe,
     _IGNORED_COMMENT_BODY,
     _format_comments_message,
+    _tidy_setup_failure,
     _agent_callables,
 )
 from symphony_linear.project_config import (
@@ -302,6 +303,15 @@ class TestFormatCommentsMessage:
 # ---------------------------------------------------------------------------
 # Agent dispatch
 # ---------------------------------------------------------------------------
+
+
+class TestTidySetupFailure:
+    def test_nuls_are_stripped_and_long_text_keeps_its_tail(self) -> None:
+        assert _tidy_setup_failure("bad\x00setup") == "badsetup"
+        tidied = _tidy_setup_failure("x" * 5000)
+        assert len(tidied) == 4001
+        assert tidied.startswith("…")
+        assert tidied.endswith("x" * 100)
 
 
 class TestAgentCallables:
@@ -582,6 +592,41 @@ class TestNewTicketPipeline:
         _, kw = mock_finalize.call_args
         assert kw.get("on_subprocess") is not None
         assert kw.get("auto_branch") is True  # global default
+
+    def test_failed_setup_runs_first_turn_with_error_in_prompt(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        """A failed .symphony/setup posts a notice and lets the agent fix it."""
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace",
+                side_effect=SetupFailed("exit 1: missing toolchain"),
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            orchestrator._new_ticket_pipeline(issue)
+
+        mock_run_initial.assert_called_once()
+        _, kwargs = mock_run_initial.call_args
+        prompt = kwargs["prompt"]
+        assert "`.symphony/setup` failed" in prompt
+        assert "missing toolchain" in prompt
+
+        ts = orchestrator._state.get("ticket-1")
+        assert ts is not None
+        assert ts.setup_error is None
+        assert ts.status == TicketStatus.needs_input
+
+        post_calls = linear.calls.get("post_comment", [])
+        assert any("missing toolchain" in body for _, body in post_calls)
+        assert not any("Symphony error" in body for _, body in post_calls)
 
     def test_prepare_stops_this_tickets_qa_serve_before_cloning(
         self, orchestrator: Orchestrator, linear: FakeLinearClient

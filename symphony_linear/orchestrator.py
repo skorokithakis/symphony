@@ -43,6 +43,7 @@ from symphony_linear.turn_activity import AgentStep, TurnActivity
 from symphony_linear.webhook import WebhookServer
 from symphony_linear.workspace import (
     ServeScriptMissing,
+    SetupFailed,
     WorkspaceError,
     clone_workspace,
     compute_ticket_dir,
@@ -205,6 +206,47 @@ def _with_secrets_note(text: str, secrets_file: str | None) -> str:
     return f"{text}\n\n{SECRETS_FILE_NOTE}"
 
 
+# A failed .symphony/setup does not stop a new ticket: the human gets the
+# error in a comment, and the first turn gets it in the prompt so the agent can
+# repair a broken setup script itself.  The notice and the prompt section say
+# the same thing because the agent never sees ticket comments written before
+# its turn.
+def _build_setup_failure_notice(error: str) -> str:
+    return (
+        "**Symphony**: `.symphony/setup` failed. Work on the ticket continues, "
+        "and a new session's first turn gets this error so the agent can fix "
+        "it.\n\n"
+        f"```\n{error}\n```"
+    )
+
+
+def _build_setup_failure_section(error: str) -> str:
+    return (
+        "## Setup script failed\n\n"
+        "`.symphony/setup` failed before you started, with this error:\n\n"
+        f"```\n{error}\n```\n\n"
+        "If the cause is in this repo, fix it. You can run "
+        "`./.symphony/setup` yourself to check your fix. Then continue with "
+        "the ticket. If it is outside the repo, say so plainly instead of trying "
+        "to fix it, then continue with the ticket."
+    )
+
+
+# The error text ends up in the agent's argv, whose length is bounded by the
+# kernel (128 KiB per argument on Linux) and which cannot contain a NUL byte at
+# all: either one would make the turn fail to launch instead of running with the
+# error.  workspace._tail only limits how many lines it keeps, so a single
+# unbroken stderr line can be megabytes long.
+_SETUP_FAILURE_MAX_CHARS = 4000
+
+
+def _tidy_setup_failure(error: str) -> str:
+    cleaned = error.replace("\x00", "")
+    if len(cleaned) <= _SETUP_FAILURE_MAX_CHARS:
+        return cleaned
+    return "…" + cleaned[-_SETUP_FAILURE_MAX_CHARS:]
+
+
 def _build_initial_prompt(title: str, description: str | None) -> str:
     desc = description.strip() if description else "(no description)"
     return (
@@ -327,6 +369,7 @@ class _PreparedWorkspace:
     tmp_path: str
     dir_map: list[tuple[str, str]]
     secrets_file: str | None
+    setup_failure: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -2338,7 +2381,11 @@ class Orchestrator:
     # ==================================================================
 
     def _prepare_workspace(
-        self, issue: Issue, *, recovering: bool = False
+        self,
+        issue: Issue,
+        *,
+        recovering: bool = False,
+        tolerate_setup_failure: bool = False,
     ) -> _PreparedWorkspace | None:
         """Clone and configure *issue*'s workspace, returning its artifacts.
 
@@ -2348,8 +2395,18 @@ class Orchestrator:
         Every failure path follows the established ordering — transition the
         tracker to Needs Input first, then post the error comment, then persist
         ``setup_error`` — and returns ``None``; callers simply return.
+
+        *tolerate_setup_failure* is set only by the new-ticket pipeline.  A
+        genuine :class:`SetupFailed` (a non-zero exit or a timeout, never a
+        cancel) then leaves the workspace prepared in the returned
+        :class:`_PreparedWorkspace` with the error text in ``setup_failure``,
+        so the first agent turn can run and fix the cause.  Every other
+        workspace failure keeps the error-comment path above, and the QA setup
+        pipeline leaves the flag off because it has no turn to hand the error
+        to.
         """
         tid = issue.id
+        setup_failure: str | None = None
 
         # --- Resolve repository URL ---
         try:
@@ -2532,15 +2589,28 @@ class Orchestrator:
                     exc,
                 )
                 return None
-            logger.error("Workspace finalization failed for %s: %s", tid, exc)
-            self._transition_failed_to_needs_input(tid)
-            err_comment = self._post_comment_safe(
-                tid,
-                f"**Symphony error**: Workspace preparation failed:\n```\n{exc}\n```",
-                return_comment=True,
-            )
-            self._save_setup_error(tid, issue, str(exc), err_comment)
-            return None
+            if tolerate_setup_failure and isinstance(exc, SetupFailed):
+                # The checkout, dir_map and secrets file are all prepared;
+                # only .symphony/setup failed.  A new ticket still gets its
+                # turn, with the error in the prompt, so an agent can repair a
+                # broken setup script instead of the ticket dying before it
+                # ever runs.
+                logger.warning(
+                    "Workspace setup failed for %s, handing it to the agent: %s",
+                    tid,
+                    exc,
+                )
+                setup_failure = _tidy_setup_failure(str(exc))
+            else:
+                logger.error("Workspace finalization failed for %s: %s", tid, exc)
+                self._transition_failed_to_needs_input(tid)
+                err_comment = self._post_comment_safe(
+                    tid,
+                    f"**Symphony error**: Workspace preparation failed:\n```\n{exc}\n```",
+                    return_comment=True,
+                )
+                self._save_setup_error(tid, issue, str(exc), err_comment)
+                return None
 
         # B2: check cancellation after finalize returns.
         if self._is_cancelled(tid):
@@ -2553,6 +2623,7 @@ class Orchestrator:
             tmp_path=tmp_path,
             dir_map=dir_map,
             secrets_file=secrets_file,
+            setup_failure=setup_failure,
         )
 
     # ==================================================================
@@ -2639,7 +2710,9 @@ class Orchestrator:
         # changing or removing either label takes effect on the next turn.
         model = model_for_issue(issue, self._config.models)
 
-        prepared = self._prepare_workspace(issue, recovering=recovering)
+        prepared = self._prepare_workspace(
+            issue, recovering=recovering, tolerate_setup_failure=True
+        )
         if prepared is None:
             return
 
@@ -2649,6 +2722,21 @@ class Orchestrator:
         tmp_path = prepared.tmp_path
         dir_map = prepared.dir_map
         secrets_file = prepared.secrets_file
+
+        # Posted here, before the rehydrate branch, because that branch returns
+        # without taking a turn: it has no prompt to carry the error, so the
+        # comment is the only place the human would learn about the failure.
+        if prepared.setup_failure is not None:
+            self._post_comment_safe(
+                tid,
+                _build_setup_failure_notice(prepared.setup_failure),
+                kind="setup",
+            )
+            # A QA move during that post cancels the ticket and parks the entry
+            # itself; letting the run continue here would hit the rehydrate
+            # branch and overwrite the parked state.
+            if self._is_cancelled(tid):
+                return
 
         # --- Rehydrate from session snapshot (if any) ---
         # This runs *before* the metadata comment is posted.  A restore returns
@@ -2816,6 +2904,10 @@ class Orchestrator:
                 self._state.save()
 
         prompt = _build_initial_prompt(issue.title, rewritten_description)
+        if prepared.setup_failure is not None:
+            prompt += (
+                f"\n\n---\n\n{_build_setup_failure_section(prepared.setup_failure)}"
+            )
         # NOTE: extra_context (pending human comments) is appended as plain
         # text.  Attachment processing above only ran against the ticket
         # description, so any attachments in the continuation comments are

@@ -721,7 +721,13 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   only a later human reply resumes.
 - **Setup errors are sticky.** `setup_error` is set when project/repo-link/
   workspace prep fails, and is cleared only when the user comments on the
-  ticket. Don't clear it elsewhere.
+  ticket. Don't clear it elsewhere. A failed `.symphony/setup` in the
+  new-ticket pipeline does not set it: `_prepare_workspace(...,
+  tolerate_setup_failure=True)` returns the error in
+  `_PreparedWorkspace.setup_failure`, the pipeline posts a `setup`-kind notice
+  and the first turn's prompt carries the error so the agent can fix it. The
+  QA setup pipeline leaves the flag off and still blocks, because it has no
+  turn to hand the error to.
 - **QA serve is a global singleton, in-memory only.** When `linear.qa_state`
   (or `github.qa_status`) is configured and a ticket enters that state — for
   the built-in backend QA is always enabled, `LocalTracker.qa_enabled` is

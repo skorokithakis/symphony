@@ -238,8 +238,10 @@ sending resumes the agent, which pulls the ticket out of QA. On the next tick
 the daemon stops the serve and runs the repo's `.symphony/stop` script, if
 there is one.
 
-When a turn fails, or the ticket's workspace setup does, the ticket returns to
-Needs Input with an error comment. While the newest **Symphony error** alert
+When a turn fails, or the ticket's workspace cannot be prepared, the ticket
+returns to Needs Input with an error comment. A failed `.symphony/setup` on a
+new ticket is the exception: the agent's first turn runs anyway, with the error
+in its prompt. While the newest **Symphony error** alert
 can retry, it carries a **Retry** button. Retry posts the fixed comment
 `Retry.`, which is exactly what resumes the agent; it deliberately does not use
 the composer's text or its pending attachments, so the reply you are writing
