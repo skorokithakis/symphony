@@ -71,12 +71,13 @@
   {% elif page.model %}
   {# The component fetches the GLB from /files/ itself, which ignores the
      response's attachment disposition.  camera-controls gives orbit and
-     zoom, and the component frames the model on load.  touch-action="pan-y"
-     keeps a vertical drag on the model scrolling the page instead of
-     orbiting it, while a horizontal drag still orbits and a pinch still
-     zooms.  The element is the page body, and the stylesheet gives it a
+     zoom, and the component frames the model on load.  touch-action="none"
+     makes every drag on the model orbit it, vertical ones included; the page
+     scrolls from outside the box, which is at most 60% of the screen.  The
+     earlier "pan-y" scrolled the page on a vertical drag, so the model could
+     only turn sideways.  The element is the page body, and the stylesheet gives it a
      height at every width. #}
-  <div class="vbody"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="pan-y" alt="{{ page.name }}"></model-viewer></div>
+  <div class="vbody"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,
      because inside a script the Markdown would be JavaScript, not text; Jinja
