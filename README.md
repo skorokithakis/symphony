@@ -46,6 +46,9 @@ For a quick tour with more screenshots, see
   reply aloud, listens to your answer and sends it when you tap Send (needs
   Anthropic and Soniox keys). See
   [Voice mode](https://github.com/skorokithakis/symphony/blob/master/docs/voice-mode.md).
+- **Notes on the reply.** Select a passage in the agent's reply and write a
+  note on it. Your notes go out with your next reply, each one quoting its
+  passage.
 - **Attachments.** Add screenshots and files to a ticket or a reply. Images go
   to the model as image input.
 - **Titles and summaries.** With an Anthropic key, tickets get a title
@@ -114,6 +117,10 @@ If you want to set the work aside instead, **Park** it and reopen it later.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/skorokithakis/symphony/master/docs/images/images-desktop.png" alt="A ticket with a screenshot attached, and the agent's reply with an updated screenshot shown inline" width="800">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/skorokithakis/symphony/master/docs/images/notes-desktop.png" alt="An agent reply with two passages highlighted and a note under each, above the reply box" width="800">
 </p>
 
 Some things to know:

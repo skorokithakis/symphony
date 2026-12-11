@@ -19,11 +19,16 @@ through the normal tracker methods, so bot comments get their real footer.
 The live steps are seeded into a :class:`TurnActivity` directly, which is the
 same in-memory record the orchestrator writes while a turn runs.
 
-Thirteen PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
+Fourteen PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
 ticket (desktop and phone), the ticket editor, a ticket whose text and agent
-reply both carry a screenshot, a page showing a running turn's steps, two
-phone frames of voice mode, and four phone frames of one ticket updating live.
-Everything else is deleted with the temporary workspace.
+reply both carry a screenshot, a ticket with notes on two passages of the
+agent's reply, a page showing a running turn's steps, two phone frames of voice
+mode, and four phone frames of one ticket updating live.  Everything else is
+deleted with the temporary workspace.
+
+The notes ticket is seeded after every other capture, unlike the rest of the
+fake history, because its reply is the only one carrying note cards: a list or
+voice capture taken later would show a ticket the older images never had.
 
 The four phone frames are a flipbook: the demo ticket's page is rendered at
 the same viewport in every frame, with the step list growing from frame to
@@ -73,6 +78,8 @@ from symphony_linear.local_tracker import (
     TARGET_DESCRIPTION,
     LocalTicketStore,
     LocalTracker,
+    ReplyNote,
+    ReplyNotes,
 )
 from symphony_linear.state import StateManager, TicketState, TicketStatus
 from symphony_linear.tracker import ReplyFiles
@@ -463,6 +470,49 @@ _DEMO_STEPS: tuple[AgentStep, ...] = (
     AgentStep(kind="text", text="The health check passes against a stubbed database."),
 )
 
+#: The ticket behind the reply-notes shot.  It is seeded last, so its notes
+#: appear in no other image, and its reply is deliberately short prose with no
+#: headings: the whole reply, both note cards and the composer line have to fit
+#: one 1280x800 frame, and a section heading would fold the passages away.
+_NOTES_TITLE = "Gift card balance is not restored when an order is cancelled"
+_NOTES_DESCRIPTION = (
+    "Cancelling an order refunds the card payment but leaves the gift card "
+    "spent. Support is correcting the balances by hand at the moment."
+)
+_NOTES_REPLY = """\
+The cancellation path refunded the card payment but never put the gift card \
+balance back. `checkout/refunds.py` now restores the gift card before it \
+refunds the payment method, and the two cancellation tests check the balance \
+afterwards.
+
+I also stopped writing a zero-amount refund line when the gift card covers the \
+whole order. That row was showing up on the customer's receipt as an empty \
+charge.
+
+The full checkout suite passes."""
+
+#: The two notes on the reply above.  The quotes are the passages as the page
+#: reads them back out of the rendered Markdown (inline code loses its
+#: backticks), and each one is unique in the reply, so occurrence 0 is exact.
+_NOTES = (
+    (
+        "note-refund-order",
+        "checkout/refunds.py now restores the gift card before it refunds the "
+        "payment method",
+        "Worth a line here on why the order matters. The next person will tidy "
+        "these into one call and undo it.",
+    ),
+    (
+        "note-receipt-test",
+        "That row was showing up on the customer's receipt as an empty charge.",
+        "Do we have a test for the receipt row? That one will creep back otherwise.",
+    ),
+)
+
+#: What the composer holds in the notes shot: a note-only Send is allowed, but
+#: a half-written sentence above the notes line reads like the review it is.
+_NOTES_DRAFT = "Two points above, otherwise this looks right to me."
+
 
 def _started(
     store: LocalTicketStore,
@@ -740,6 +790,39 @@ def _seed_demo(tracker: LocalTracker) -> str:
     return ticket.id
 
 
+def _seed_notes(tracker: LocalTracker) -> str:
+    """Create the ticket the reply-notes shot shows and return its id.
+
+    The notes go straight into the store as the page's own snapshot, the way a
+    reload receives them: driving a real text selection with Playwright would
+    exercise the browser's selection and not the rendering this shot is about.
+    The base is the reply itself, so the snapshot is current and the store
+    keeps it.
+    """
+    ticket_id = _started(
+        tracker.store,
+        state=STATE_NEEDS_INPUT,
+        title=_NOTES_TITLE,
+        repo=_STOREFRONT,
+        description=_NOTES_DESCRIPTION,
+    )
+    reply = _agent_reply(
+        tracker, ticket_id, _NOTES_REPLY, kind="context: 22,310 tokens"
+    )
+    tracker.store.set_reply_draft(
+        ticket_id,
+        _NOTES_DRAFT,
+        notes=ReplyNotes(
+            base_comment_id=reply.id,
+            notes=[
+                ReplyNote(id=note_id, comment_id=reply.id, quote=quote, text=text)
+                for note_id, quote, text in _NOTES
+            ],
+        ),
+    )
+    return ticket_id
+
+
 def _record_steps(
     activity: TurnActivity, ticket_id: str, steps: tuple[AgentStep, ...]
 ) -> None:
@@ -851,6 +934,7 @@ def _build_server(
     config: AppConfig | None = None,
     turn_activity: TurnActivity | None = None,
     demo_ticket_id: str | None = None,
+    notes_ticket_id: str | None = None,
 ) -> WebUIServer:
     store = store if store is not None else LocalTicketStore(workspace / "tickets")
 
@@ -880,6 +964,15 @@ def _build_server(
             repo_url=_SHOP_API,
             session_id="ses_01j9y8n2p4r6s8t0u2v4",
             status=TicketStatus.working,
+        )
+    if notes_ticket_id is not None:
+        _add_state_entry(
+            state,
+            store,
+            notes_ticket_id,
+            repo_url=_STOREFRONT,
+            session_id="ses_01j9y9p3q5r7s9t1u3v5w7",
+            status=TicketStatus.needs_input,
         )
     state.save()
 
@@ -916,8 +1009,10 @@ _SCROLLER = """const main = document.getElementById('ticket');
 """
 
 
-def _scroll_ticket(page: Page, *, mode: Literal["human", "end", "text"]) -> None:
-    """Frame the ticket page on a human reply, the end of the thread, or its text.
+def _scroll_ticket(
+    page: Page, *, mode: Literal["human", "end", "text", "reply"]
+) -> None:
+    """Frame the page on a human reply, the end of the thread, its text or a reply.
 
     The desktop layout has room to show the human reply, the agent's follow-up
     and the composer together, and anchoring the human reply keeps the clipped
@@ -925,7 +1020,9 @@ def _scroll_ticket(page: Page, *, mode: Literal["human", "end", "text"]) -> None
     to the end: the latest agent reply then sits just above the composer.
     ``text`` anchors the first human entry instead, which is where the images
     ticket's description preview sits; scrolling to the end there would leave
-    its picture above the frame.
+    its picture above the frame.  ``reply`` anchors the newest agent reply,
+    which is where the notes shot has to start: its note cards add height, so
+    scrolling to the end would clip the first passage and its card.
 
     A small offset after ``scrollIntoView`` supplies the top margin the thread
     padding would otherwise lose, without pulling the previous entry back into
@@ -936,12 +1033,14 @@ def _scroll_ticket(page: Page, *, mode: Literal["human", "end", "text"]) -> None
         + """mode => {
           if (mode === 'end') {
             scroller.scrollTop = scroller.scrollHeight;
-          } else {
-            const users = document.querySelectorAll('.entry--user');
-            users[mode === 'human' ? users.length - 1 : 0]
-              .scrollIntoView({ block: 'start' });
-            scroller.scrollTop = Math.max(0, scroller.scrollTop - 12);
+            return;
           }
+          const entries = document.querySelectorAll(
+            mode === 'reply' ? '.entry--agent' : '.entry--user'
+          );
+          entries[mode === 'text' ? 0 : entries.length - 1]
+            .scrollIntoView({ block: 'start' });
+          scroller.scrollTop = Math.max(0, scroller.scrollTop - 12);
         }""",
         mode,
     )
@@ -1059,7 +1158,7 @@ def _capture(
     width: int,
     height: int,
     color_scheme: Literal["light", "dark"],
-    scroll: Literal["human", "end", "text"] | None = None,
+    scroll: Literal["human", "end", "text", "reply"] | None = None,
     collapse_details: bool = False,
     steps_expected: int | None = None,
 ) -> None:
@@ -1326,6 +1425,29 @@ def main() -> None:
                         color_scheme="dark",
                         scroll="end",
                         collapse_details=True,
+                    )
+
+                # The notes shot runs last, on a ticket seeded only now: it is
+                # the one image whose reply carries note cards, and every list
+                # and voice capture has already been taken, so the new row can
+                # never reach them.
+                notes_tracker = LocalTracker(workspace)
+                notes_id = _seed_notes(notes_tracker)
+                with _serving(
+                    _build_server(
+                        workspace,
+                        store=notes_tracker.store,
+                        notes_ticket_id=notes_id,
+                    )
+                ) as notes_base:
+                    _capture(
+                        browser,
+                        f"{notes_base}/tickets/{notes_id}",
+                        _IMAGES / "notes-desktop.png",
+                        width=1280,
+                        height=800,
+                        color_scheme="light",
+                        scroll="reply",
                     )
             finally:
                 browser.close()

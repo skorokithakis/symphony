@@ -102,10 +102,10 @@ symphony_linear/
 docs/               End-user reference, one file per topic; docs/images/ holds the screenshots
 site/               Public project page: plain HTML and CSS, no build step, linking the fonts,
                     icon and docs/images by symbolic link
-misc/screenshots.py Regenerates the thirteen web UI screenshots in docs/images/ from fake tickets:
-                    editor-desktop, images-desktop, steps-desktop, two voice-mode phone
-                    frames and four phone demo frames join the four shots of the ticket
-                    list and a ticket
+misc/screenshots.py Regenerates the fourteen web UI screenshots in docs/images/ from fake tickets:
+                    editor-desktop, images-desktop, notes-desktop, steps-desktop, two
+                    voice-mode phone frames and four phone demo frames join the four
+                    shots of the ticket list and a ticket
 misc/og-image.html  Source of site/og.png, the project page's OpenGraph image; the
                     headless Chrome command that renders it is in its comment
 tests/              pytest, mostly unit with mocks; integration tests marked `integration` (shell out to `bwrap`/`git` — they never call the real `opencode`, `omp`, `pi` or `claude` binary or any LLM)
