@@ -81,12 +81,15 @@
      makes every drag on the model orbit it, vertical ones included; the page
      scrolls from outside the box, which is at most 60% of the screen.  The
      earlier "pan-y" scrolled the page on a vertical drag, so the model could
-     only turn sideways.  shadow-intensity draws a soft shadow on an invisible
-     ground under the model, so it does not float; model.js adds the measured
-     grid floor the shadow falls on, as an <extra-model> this component
-     loads.  The element is the page body, and the stylesheet gives it a
-     height at every width. #}
-  <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" shadow-intensity="1" alt="{{ page.name }}"></model-viewer></div>
+     only turn sideways.  There is deliberately no shadow-intensity: the
+     ground shadow drew a dark blurred band across the grid.  model.js adds
+     the measured CAD-style floor as an <extra-model> this component loads,
+     and the floor is the ground now.  The camera starts at 60 degrees from
+     vertical and 30 degrees around, so a flat model reads from above at an
+     angle; the radius stays auto so the framing still fits the model.  The
+     element is the page body, and the stylesheet gives it a height at every
+     width. #}
+  <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" camera-orbit="30deg 60deg auto" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,
      because inside a script the Markdown would be JavaScript, not text; Jinja

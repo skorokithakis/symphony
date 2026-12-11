@@ -1,29 +1,49 @@
-/* A measured grid floor under the 3D model viewer (viewer.html).
+/* A measured CAD-style grid floor under the 3D model viewer (viewer.html).
  *
- * <model-viewer> has no floor of its own: shadow-intensity draws a soft shadow
- * on an invisible ground and the model otherwise floats on the panel's light
- * grey.  This script gives it one, built from the model's own dimensions so
- * the cells are real units.
+ * <model-viewer> has no floor of its own, so the model floats on the panel's
+ * light grey.  This script gives it one, built from the model's own
+ * dimensions so the cells are real units: a thin line every cell, a heavier
+ * one every fifth cell, and a floor that fades out towards its edges instead
+ * of ending at a hard border.  There is deliberately no ground shadow; it
+ * drew a dark blurred band across the grid, and the grid is the ground now.
  *
  * The floor is a second, declarative <extra-model> rather than a replacement
- * renderer: it loads into the same scene, the ground shadow falls on it, and
- * the component frames both when asked.  Adding one re-loads the whole scene
- * and fires 'load' again; that second event is the only signal that the grid
- * is in the scene.
+ * renderer: it loads into the same scene and the camera deliberately stays
+ * framed on the model, so the floor runs out past the frame and fades like a
+ * CAD view.  That framing relies on the pinned model-viewer 4.4.0: its
+ * baked-shadow heuristic takes a large, flat, transparent mesh for a ground
+ * shadow and leaves it out of the scene bounds, so the camera stays on the
+ * model.  Do not make the floor opaque, or add anything to the mesh that
+ * gives it height, without replacing that exclusion deliberately.  Adding an
+ * extra model re-loads the whole scene and fires 'load' again; that second
+ * event is the only signal that the grid is in the scene.
  *
  * The geometry is built here, in metres, instead of shipped in static/: the
  * cell size depends on the model, and baking it into the vertices keeps the
- * line width a constant fraction of a cell.  The grid is a nicety, so the
- * whole thing sits in one try/catch: a model that cannot be measured, or a
- * scene that refuses the extra model, still shows exactly as it did before.
+ * line width a constant fraction of a cell.  The fade needs per-vertex alpha,
+ * so every line is split into per-cell quads with a COLOR_0 attribute, which
+ * in turn outgrows 16-bit indices.  The grid is a nicety, so the whole thing
+ * sits in one try/catch: a model that cannot be measured, or a scene that
+ * refuses the extra model, still shows exactly as it did before.
  */
 (function () {
   "use strict";
 
-  // The square's side, as a multiple of the model's footprint.
-  var SQUARE_SIDE = 1.5;
-  // Of a cell.  Thin enough to read as a line at any size.
-  var LINE_WIDTH = 0.04;
+  // How many footprints across the floor is, before rounding up to whole
+  // heavy cells.
+  var EXTENT = 7;
+  // A heavy line every this many cells.
+  var MAJOR_EVERY = 5;
+  // Full line widths, as fractions of a cell.
+  var MINOR_WIDTH = 0.03;
+  var MAJOR_WIDTH = 0.06;
+  // Lines keep full alpha out to this fraction of the half-extent, then fade
+  // to nothing at the edge.
+  var FADE_START = 0.45;
+  // Linear RGB.  The lighter minor grey and the darker heavy grey both read
+  // on the #d9d9e6 ground.
+  var MINOR_COLOUR = [0.45, 0.45, 0.53];
+  var MAJOR_COLOUR = [0.32, 0.32, 0.4];
 
   var viewer = document.querySelector("model-viewer");
   var label = document.querySelector(".vgrid");
@@ -48,41 +68,87 @@
     return "Grid " + decimal(cell) + " m";
   }
 
-  /* Two triangles per line, flat on the floor.  GL lines would be one pixel
-   * wide at every distance, so the lines are quads whose width is a fraction
-   * of the cell.  The two directions are lifted apart by a quarter of that
-   * width: coplanar quads would z-fight into a shimmer at every crossing. */
-  function gridPositions(cell, cells, centre, floor) {
+  function fade(x, z, centre, half) {
+    var radius = Math.max(Math.abs(x - centre.x), Math.abs(z - centre.z)) / half;
+    if (radius <= FADE_START) return 1;
+    return Math.max(0, (1 - radius) / (1 - FADE_START));
+  }
+
+  /* Quads flat on the floor, one pair of triangles per cell of every line.
+   * GL lines would be one pixel wide at every distance, so the lines are
+   * quads whose width is a fraction of the cell.  Splitting each line per
+   * cell is what lets COLOR_0 fade it out towards the edge.  The two tiers
+   * and the two directions are set a hair apart, and the whole stack a hair
+   * below the floor: coplanar quads would z-fight, and a line above the floor
+   * would draw over a model thinner than the lift. */
+  function gridGeometry(cell, cells, centre, floor) {
     var side = cells * cell;
-    var left = centre.x - side / 2;
-    var right = centre.x + side / 2;
-    var back = centre.z - side / 2;
-    var front = centre.z + side / 2;
-    var half = (cell * LINE_WIDTH) / 2;
-    var lift = half / 4;
+    var half = side / 2;
+    var left = centre.x - half;
+    var back = centre.z - half;
+    var minorHalf = (cell * MINOR_WIDTH) / 2;
+    var majorHalf = (cell * MAJOR_WIDTH) / 2;
+    var lift = minorHalf / 4;
+    var sink = cell * 0.001;
 
     var positions = [];
+    var colours = [];
     var indices = [];
 
-    function quad(minX, minZ, maxX, maxZ, height) {
+    function quad(minX, minZ, maxX, maxZ, height, colour) {
       var first = positions.length / 3;
-      positions.push(
-        minX, height, minZ,
-        maxX, height, minZ,
-        maxX, height, maxZ,
-        minX, height, maxZ
-      );
+      var corners = [
+        [minX, minZ],
+        [maxX, minZ],
+        [maxX, maxZ],
+        [minX, maxZ],
+      ];
+      for (var corner = 0; corner < corners.length; corner += 1) {
+        var x = corners[corner][0];
+        var z = corners[corner][1];
+        positions.push(x, height, z);
+        colours.push(
+          colour[0],
+          colour[1],
+          colour[2],
+          fade(x, z, centre, half)
+        );
+      }
       indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
     }
 
-    for (var index = 0; index <= cells; index += 1) {
-      var along = left + index * cell;
-      var across = back + index * cell;
-      quad(along - half, back, along + half, front, floor);
-      quad(left, across - half, right, across + half, floor + lift);
+    for (var line = 0; line <= cells; line += 1) {
+      var major = line % MAJOR_EVERY === 0;
+      var halfWidth = major ? majorHalf : minorHalf;
+      var colour = major ? MAJOR_COLOUR : MINOR_COLOUR;
+      var tier = major ? 2 * lift : 0;
+      var lineX = left + line * cell;
+      var lineZ = back + line * cell;
+      for (var segment = 0; segment < cells; segment += 1) {
+        var startX = left + segment * cell;
+        var startZ = back + segment * cell;
+        // The line at a constant z, varying x.
+        quad(
+          startX,
+          lineZ - halfWidth,
+          startX + cell,
+          lineZ + halfWidth,
+          floor - sink - 3 * lift + tier,
+          colour
+        );
+        // The line at a constant x, varying z, the highest layer.
+        quad(
+          lineX - halfWidth,
+          startZ,
+          lineX + halfWidth,
+          startZ + cell,
+          floor - sink - 2 * lift + tier,
+          colour
+        );
+      }
     }
 
-    return {positions: positions, indices: indices};
+    return {positions: positions, colours: colours, indices: indices};
   }
 
   function glbFile(gltf, binary) {
@@ -115,16 +181,22 @@
   }
 
   function gridGlb(cell, cells, centre, floor) {
-    var geometry = gridPositions(cell, cells, centre, floor);
+    var geometry = gridGeometry(cell, cells, centre, floor);
     var positions = geometry.positions;
+    var colours = geometry.colours;
     var indices = geometry.indices;
     var positionData = new Float32Array(positions);
-    var indexData = new Uint16Array(indices);
+    var colourData = new Float32Array(colours);
+    var indexData = new Uint32Array(indices);
     var binary = new Uint8Array(
-      positionData.byteLength + indexData.byteLength
+      positionData.byteLength + colourData.byteLength + indexData.byteLength
     );
     binary.set(new Uint8Array(positionData.buffer), 0);
-    binary.set(new Uint8Array(indexData.buffer), positionData.byteLength);
+    binary.set(new Uint8Array(colourData.buffer), positionData.byteLength);
+    binary.set(
+      new Uint8Array(indexData.buffer),
+      positionData.byteLength + colourData.byteLength
+    );
 
     var low = [Infinity, Infinity, Infinity];
     var high = [-Infinity, -Infinity, -Infinity];
@@ -141,19 +213,24 @@
       scenes: [{nodes: [0]}],
       nodes: [{mesh: 0}],
       meshes: [
-        {primitives: [{attributes: {POSITION: 0}, indices: 1, material: 0}]}
+        {
+          primitives: [
+            {attributes: {POSITION: 0, COLOR_0: 1}, indices: 2, material: 0}
+          ]
+        }
       ],
       materials: [
         {
           pbrMetallicRoughness: {
-            // Linear values; the rendered grey sits between the model's own
-            // tones and the panel's #d9d9e6 ground.
-            baseColorFactor: [0.45, 0.45, 0.55, 1],
+            // White here; the per-vertex colours carry both the tier grey and
+            // the edge fade, in linear space like every glTF color.
+            baseColorFactor: [1, 1, 1, 1],
             metallicFactor: 0,
             roughnessFactor: 1
           },
           doubleSided: true,
-          extensions: {KHR_materials_unlit: {}}
+          extensions: {KHR_materials_unlit: {}},
+          alphaMode: "BLEND"
         }
       ],
       extensionsUsed: ["KHR_materials_unlit"],
@@ -168,6 +245,12 @@
         {
           buffer: 0,
           byteOffset: positionData.byteLength,
+          byteLength: colourData.byteLength,
+          target: 34962
+        },
+        {
+          buffer: 0,
+          byteOffset: positionData.byteLength + colourData.byteLength,
           byteLength: indexData.byteLength,
           target: 34963
         }
@@ -183,7 +266,13 @@
         },
         {
           bufferView: 1,
-          componentType: 5123,
+          componentType: 5126,
+          count: colours.length / 4,
+          type: "VEC4"
+        },
+        {
+          bufferView: 2,
+          componentType: 5125,
           count: indices.length,
           type: "SCALAR"
         }
@@ -200,16 +289,20 @@
     if (!(footprint > 0) || !isFinite(footprint)) return false;
 
     // The smallest power of ten that is at least a twentieth of the
-    // footprint, so the model covers 2 to 20 cells and the square holds at
-    // most about 30.  Rounding to the nearest power of ten instead allowed up
-    // to about 47 cells, and on a phone that many lines read as noise.  A
-    // power of ten keeps the label round (1 mm, 1 cm, 10 cm, 1 m).
+    // footprint, so the model covers 2 to 20 cells and the label stays a
+    // round number (1 mm, 1 cm, 10 cm, 1 m).  Rounding to the nearest power
+    // of ten instead allowed up to about 47 cells, which read as noise.
     var exponent = Math.ceil(Math.log10(footprint / 20));
     // Below a micrometre the cells are past anything the label can express
     // usefully, so such a model is left without a grid.
     if (exponent < -6) return false;
     var cell = Math.pow(10, exponent);
-    var cells = Math.max(1, Math.ceil((footprint * SQUARE_SIDE) / cell));
+    // The floor is about EXTENT footprints across, rounded up to whole heavy
+    // cells.  An even number of heavy cells puts one on the centre lines, so
+    // the heavy lattice passes through the model.
+    var major = cell * MAJOR_EVERY;
+    var halves = Math.max(1, Math.ceil((footprint * EXTENT) / (2 * major)));
+    var cells = halves * 2 * MAJOR_EVERY;
     var floor = centre.y - dimensions.y / 2;
 
     extra = document.createElement("extra-model");
@@ -229,13 +322,12 @@
       }
       if (phase !== "loading") return;
       // The original model's load has already been handled, so this one is
-      // the re-load the extra-model started: both are in the scene now, and
-      // framing again brings the grid into the camera.  Only now does the
-      // label make a promise about what is on screen.
+      // the re-load the extra-model started: both are in the scene now.  The
+      // camera has already re-framed the model alone (the floor is excluded
+      // from the bounds, see the header); only the label is left to show.
       phase = "done";
       label.textContent = " \u00b7 " + labelText;
       label.hidden = false;
-      viewer.updateFraming();
     } catch (error) {
       // No grid and no label: the page is still a working viewer.
       phase = "done";

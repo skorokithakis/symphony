@@ -539,9 +539,12 @@ class TestViewerRoutes:
         # the file itself.
         assert (
             f'<model-viewer class="vmodel" src="/files/SYM-1/{name}" '
-            'camera-controls touch-action="none" shadow-intensity="1" alt="chair.glb">'
-            in text
+            'camera-controls touch-action="none" camera-orbit="30deg 60deg auto" '
+            'alt="chair.glb">' in text
         )
+        # The ground shadow drew a dark band across the grid; the grid is the
+        # ground now.
+        assert "shadow-intensity" not in text
         assert f"3D model · {len(model)} B" in text
         # The one page that loads a script from a CDN, pinned by version and
         # hash, plus the grid script only this page has.

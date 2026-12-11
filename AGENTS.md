@@ -1394,22 +1394,36 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   element at the `/files/` URL, which the component fetches (a `fetch()`
   ignores the `attachment` disposition, so `.glb` deliberately stays
   `application/octet-stream` and is never added to the inline types). The
-  element fills a `min(60dvh, 640px)` box at every width, `shadow-intensity="1"` draws a soft ground shadow on a light grey box in both themes (the box is
-  light in both on purpose: the shadow is invisible on the dark theme's near-black), `camera-controls`
-  gives orbit and zoom and the component frames the model on load. The grid
-  floor the shadow falls on is `static/model.js`, a module loaded only on the
-  model page and after the component's own module: on the first `load` it
-  reads `getDimensions()` and `getBoundingBoxCenter()`, builds a GLB in
-  JavaScript (flat unlit quads, `KHR_materials_unlit`, doubleSided) and
-  appends it as an `<extra-model>` through a `blob:` URL. The footprint is
+  element fills a `min(60dvh, 640px)` box at every width, `camera-controls`
+  gives orbit and zoom and the component frames the model on load. The box is
+  light grey in both themes on purpose: the grid's greys are chosen to read
+  on it. There is deliberately no `shadow-intensity`: the ground shadow drew
+  a dark blurred band across the grid, and the grid is the ground now. That
+  grid is `static/model.js`, a module loaded only on the model page and after
+  the component's own module: on the first `load` it reads `getDimensions()`
+  and `getBoundingBoxCenter()`, builds a GLB in JavaScript and appends it as
+  an `<extra-model>` through a `blob:` URL. The footprint is
   `max(dimensions.x, dimensions.z)`, the cell is
-  `10^ceil(log10(footprint / 20))` metres (2 to 20 cells across the model), and the square is
-  `ceil(1.5 * footprint / cell)` cells on a side, centred on the bounding
-  box in x/z with its plane at `center.y - dimensions.y / 2`. Adding an extra
+  `10^ceil(log10(footprint / 20))` metres (2 to 20 cells across the model),
+  a heavy line falls every 5 cells, and the floor is
+  `2 * ceil(7 * footprint / (10 * cell))` heavy cells on a side (about 7x the
+  footprint, with an even count so a heavy line passes through the centre).
+  Minor and heavy lines are flat unlit quads (`KHR_materials_unlit`,
+  doubleSided) with different widths and greys; every line is split per cell
+  into a quad carrying a `COLOR_0` VEC4 whose alpha fades to zero at the
+  edge (a square falloff, full alpha out to 45% of the half-extent). That is
+  why the indices are Uint32 (5125) and the material is
+  `alphaMode: "BLEND"`. The camera deliberately stays framed on the model,
+  with the floor running out past the frame and fading: that relies on the
+  pinned 4.4.0's baked-shadow heuristic, which takes a large, flat, transparent
+  mesh for a ground shadow and leaves it out of the scene bounds. Do not make
+  the floor opaque or give the mesh height without replacing that exclusion
+  deliberately. Adding an extra
   model makes the component reload the scene and fire `load` a second time;
   that event reveals the file line's hidden `.vgrid` span (`Grid <n> <unit>`,
-  millimetres below 1 cm, centimetres below 1 m, metres from 1 m up) and
-  calls `updateFraming()` so the camera frames model and grid. The whole
+  millimetres below 1 cm, centimetres below 1 m, metres from 1 m up); the
+  camera has already re-framed the model alone, so no framing call is made.
+  The whole
   thing sits in one try/catch: a grid is a nicety, and a degenerate footprint
   or a refused extra model leaves the page exactly as it was. It needs no new
   policy: the page's existing `blob:` in `img-src` and `connect-src` covers
