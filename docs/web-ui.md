@@ -572,13 +572,16 @@ and tables, and Copy raw copies the Markdown source. A file larger than about
 Download for it.
 
 A `.glb` file opens as an interactive 3D model instead: orbit and zoom it with
-the mouse or a finger, and the viewer frames it when it loads. The model is
-drawn by Google's `model-viewer` web component, loaded from jsDelivr, so the
-page needs internet access; that one page's security policy allows the CDN and
-the blob URLs the component uses for a model's embedded textures, and no other
-page's policy changes. Draco- and KTX2-compressed models do not load, because
-their decoders come from another host the policy does not allow. A model page
-has only a Download link: there is no text to copy and no raw view.
+the mouse or a finger, and the viewer frames it when it loads. A grid floor is
+drawn under the model in its real units, and the file line names the cell size
+(for example `Grid 1 cm`), so you can judge its scale; the model's shadow falls
+on the grid. The model is drawn by Google's `model-viewer` web component,
+loaded from jsDelivr, so the page needs internet access; that one page's
+security policy allows the CDN and the blob URLs the component uses for a
+model's embedded textures, and no other page's policy changes. Draco- and
+KTX2-compressed models do not load, because their decoders come from another
+host the policy does not allow. A model page has only a Download link: there is
+no text to copy and no raw view.
 
 Long lines in a diff or a text file wrap by default. The Wrap button next to Copy
 turns wrapping off, so that each line stays on its own row and the file's panel

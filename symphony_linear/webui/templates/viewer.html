@@ -24,8 +24,13 @@
    response's Content-Security-Policy is widened to allow exactly this one
    origin (see viewer._model_csp).  The integrity hash pins the published
    bytes: a substituted script must fail instead of running with the page's
-   Basic credentials. #}
-{% if page.model %}<script type="module" src="{{ model_viewer_script_url }}" integrity="{{ model_viewer_script_integrity }}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>{% endif %}
+   Basic credentials.
+
+   model.js runs after the component's module has defined the element, and it
+   is loaded only here: the grid floor it adds makes no sense on any other
+   page. #}
+{% if page.model %}<script type="module" src="{{ model_viewer_script_url }}" integrity="{{ model_viewer_script_integrity }}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script type="module" src="{{ static_url('model.js') }}"></script>{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -41,7 +46,7 @@
     {# A model has no text to copy, no raw view and nothing to wrap, so its
        one action, Download, is a link in this line instead of a toolbar row
        holding a single button. #}
-    <p class="vmeta">{{ page.kind_label }} · {{ page.size }}{% if page.model %} · <a href="{{ page.download_url }}">Download</a>{% endif %}</p>
+    <p class="vmeta">{{ page.kind_label }} · {{ page.size }}{% if page.model %}<span class="vgrid" hidden></span> · <a href="{{ page.download_url }}">Download</a>{% endif %}</p>
     {% if not page.model %}
     <div class="vtools">
       {% if not page.too_large %}
@@ -77,10 +82,10 @@
      scrolls from outside the box, which is at most 60% of the screen.  The
      earlier "pan-y" scrolled the page on a vertical drag, so the model could
      only turn sideways.  shadow-intensity draws a soft shadow on an invisible
-     ground under the model, so it does not float; the component has no
-     visible floor, and a grid would mean replacing it with raw three.js.  The
-     element is the page body, and the stylesheet gives it a height at every
-     width. #}
+     ground under the model, so it does not float; model.js adds the measured
+     grid floor the shadow falls on, as an <extra-model> this component
+     loads.  The element is the page body, and the stylesheet gives it a
+     height at every width. #}
   <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" shadow-intensity="1" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,

@@ -352,6 +352,7 @@ class TestViewerRoutes:
         assert "view-wrap" not in text
         assert "viewer--wide" not in text
         assert "viewer.js" not in text
+        assert "model.js" not in text
         assert f"Markdown · {len(document)} B" in text
 
     def test_text_and_diff_are_escaped(self, tmp_path: Path) -> None:
@@ -543,12 +544,16 @@ class TestViewerRoutes:
         )
         assert f"3D model · {len(model)} B" in text
         # The one page that loads a script from a CDN, pinned by version and
-        # hash.
+        # hash, plus the grid script only this page has.
         assert f'src="{MODEL_VIEWER_SCRIPT_URL}"' in text
         assert f'integrity="{MODEL_VIEWER_SCRIPT_INTEGRITY}"' in text
         assert 'crossorigin="anonymous"' in text
         assert 'referrerpolicy="no-referrer"' in text
         assert 'type="module"' in text
+        assert "/static/model.js?v=" in text
+        # The label starts hidden and empty: the script fills and reveals it
+        # once the grid is in the scene.
+        assert '<span class="vgrid" hidden></span>' in text
         # No text to copy, no raw view and no wrapping.
         assert "data-view-copy" not in text
         assert "view-text" not in text

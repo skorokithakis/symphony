@@ -1394,8 +1394,26 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   element at the `/files/` URL, which the component fetches (a `fetch()`
   ignores the `attachment` disposition, so `.glb` deliberately stays
   `application/octet-stream` and is never added to the inline types). The
-  element fills a `min(60dvh, 640px)` box at every width, `shadow-intensity="1"` draws a soft ground shadow on a light grey box in both themes (the component has no visible floor, and the shadow is invisible on the dark theme's near-black), `camera-controls`
-  gives orbit and zoom and the component frames the model on load. That page
+  element fills a `min(60dvh, 640px)` box at every width, `shadow-intensity="1"` draws a soft ground shadow on a light grey box in both themes (the box is
+  light in both on purpose: the shadow is invisible on the dark theme's near-black), `camera-controls`
+  gives orbit and zoom and the component frames the model on load. The grid
+  floor the shadow falls on is `static/model.js`, a module loaded only on the
+  model page and after the component's own module: on the first `load` it
+  reads `getDimensions()` and `getBoundingBoxCenter()`, builds a GLB in
+  JavaScript (flat unlit quads, `KHR_materials_unlit`, doubleSided) and
+  appends it as an `<extra-model>` through a `blob:` URL. The footprint is
+  `max(dimensions.x, dimensions.z)`, the cell is
+  `10^ceil(log10(footprint / 20))` metres (2 to 20 cells across the model), and the square is
+  `ceil(1.5 * footprint / cell)` cells on a side, centred on the bounding
+  box in x/z with its plane at `center.y - dimensions.y / 2`. Adding an extra
+  model makes the component reload the scene and fire `load` a second time;
+  that event reveals the file line's hidden `.vgrid` span (`Grid <n> <unit>`,
+  millimetres below 1 cm, centimetres below 1 m, metres from 1 m up) and
+  calls `updateFraming()` so the camera frames model and grid. The whole
+  thing sits in one try/catch: a grid is a nicety, and a degenerate footprint
+  or a refused extra model leaves the page exactly as it was. It needs no new
+  policy: the page's existing `blob:` in `img-src` and `connect-src` covers
+  the generated GLB, so do not widen `_model_csp` for it. That page
   is the only one whose script comes from a CDN: it loads the pinned
   `@google/model-viewer@4.4.0` from jsDelivr with a pinned SRI hash,
   `crossorigin="anonymous"` and `referrerpolicy="no-referrer"`. Its response
