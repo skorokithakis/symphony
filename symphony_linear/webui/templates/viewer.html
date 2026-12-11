@@ -75,9 +75,12 @@
      makes every drag on the model orbit it, vertical ones included; the page
      scrolls from outside the box, which is at most 60% of the screen.  The
      earlier "pan-y" scrolled the page on a vertical drag, so the model could
-     only turn sideways.  The element is the page body, and the stylesheet gives it a
-     height at every width. #}
-  <div class="vbody"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" alt="{{ page.name }}"></model-viewer></div>
+     only turn sideways.  shadow-intensity draws a soft shadow on an invisible
+     ground under the model, so it does not float; the component has no
+     visible floor, and a grid would mean replacing it with raw three.js.  The
+     element is the page body, and the stylesheet gives it a height at every
+     width. #}
+  <div class="vbody"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" shadow-intensity="1" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,
      because inside a script the Markdown would be JavaScript, not text; Jinja

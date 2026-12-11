@@ -1394,7 +1394,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   element at the `/files/` URL, which the component fetches (a `fetch()`
   ignores the `attachment` disposition, so `.glb` deliberately stays
   `application/octet-stream` and is never added to the inline types). The
-  element fills a `min(60dvh, 640px)` box at every width, `camera-controls`
+  element fills a `min(60dvh, 640px)` box at every width, `shadow-intensity="1"` draws a soft ground shadow (the component has no visible floor), `camera-controls`
   gives orbit and zoom and the component frames the model on load. That page
   is the only one whose script comes from a CDN: it loads the pinned
   `@google/model-viewer@4.4.0` from jsDelivr with a pinned SRI hash,

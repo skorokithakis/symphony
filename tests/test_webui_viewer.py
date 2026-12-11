@@ -538,7 +538,8 @@ class TestViewerRoutes:
         # the file itself.
         assert (
             f'<model-viewer class="vmodel" src="/files/SYM-1/{name}" '
-            'camera-controls touch-action="none" alt="chair.glb">' in text
+            'camera-controls touch-action="none" shadow-intensity="1" alt="chair.glb">'
+            in text
         )
         assert f"3D model · {len(model)} B" in text
         # The one page that loads a script from a CDN, pinned by version and
