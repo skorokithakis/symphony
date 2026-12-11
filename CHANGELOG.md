@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.12.4](https://github.com/skorokithakis/symphony/compare/v0.12.3...v0.12.4) (2026-12-11)
+
+
+### Features
+
+* Add a Parked state to the web UI tracker ([e23e3de](https://github.com/skorokithakis/symphony/commit/e23e3de248b234732a738eb88183ed00cf20685d))
+* Add a Voice mode link to the ticket page ([f4ee9f8](https://github.com/skorokithakis/symphony/commit/f4ee9f86b0743487733218a2e7c4fd2f68474f22))
+* Add an MCP endpoint to the agent API ([369ef1b](https://github.com/skorokithakis/symphony/commit/369ef1bad8ddfc540ba6d5c5285493b36c940704))
+* Add notes on passages of agent replies ([d7b42bc](https://github.com/skorokithakis/symphony/commit/d7b42bc86173c688c4752b1068d35a325f909294))
+* Add unread state, speech clips and dictation keys to the agent API ([2d3a25d](https://github.com/skorokithakis/symphony/commit/2d3a25d131ced3b02449f1ec302d1a750c3de730))
+* Open the project picker from the editor's Project field and filter the Projects page ([f1881c1](https://github.com/skorokithakis/symphony/commit/f1881c10669bc8b8da51dbd6dd3d834acdf1ba10))
+* Outline agent replies and flatten their sections ([1013511](https://github.com/skorokithakis/symphony/commit/101351112a1fbedd23c9244969b63f887c8ddc57))
+* Save a reply note with Ctrl+Enter ([08a6d52](https://github.com/skorokithakis/symphony/commit/08a6d52da6ef53b7fc99762c55b0b759c548661a))
+* Use the logo and wordmark as the OpenGraph image ([35e1a0d](https://github.com/skorokithakis/symphony/commit/35e1a0d49225bcee5ae6a33705235e158a09aac0))
+
+
+### Bug Fixes
+
+* Attach outbox files linked by host path and flag broken local links ([d8a04a2](https://github.com/skorokithakis/symphony/commit/d8a04a28ccdab2603b88d019e547e5bf690796ef))
+* Keep the voice mode ticket when a step fails behind a locked screen ([54f96ac](https://github.com/skorokithakis/symphony/commit/54f96aca1fd5874ea62ef8058fd596f6134ff6fc))
+* Rank shorter project names first in the picker ([9147cb6](https://github.com/skorokithakis/symphony/commit/9147cb64e5432562ac7300304b81e2e8e330e8ff))
+
+
+### Documentation
+
+* Match the OG and Twitter titles to the OG image tagline ([7070ae7](https://github.com/skorokithakis/symphony/commit/7070ae7792df16491e0c8dac97283033da4d7c02))
+* Match the project page title to the OG image tagline ([af287c4](https://github.com/skorokithakis/symphony/commit/af287c4b1e0d937dd3b60db982f091ea45cec9b3))
+
 ## [0.12.3](https://github.com/skorokithakis/symphony/compare/v0.12.2...v0.12.3) (2026-12-06)
 
 
