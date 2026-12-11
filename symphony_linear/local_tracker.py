@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from markdown_it import MarkdownIt
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from symphony_linear.linear import Comment, Issue
@@ -109,8 +110,9 @@ REPLY_FILES_NOTE = (
     "Save files to attach to this reply in {outbox}, creating the directory if "
     "it is missing, using simple file names, and refer to each with a Markdown "
     "link or image whose target is the full path, e.g. "
-    "![chart]({outbox}/chart.png). Other local paths do not work, and outbox "
-    "files are moved when the reply posts. Images show inline and audio files "
+    "![chart]({outbox}/chart.png). Other local paths do not work, repository "
+    "paths included, so copy a repository file into {outbox} to attach it. "
+    "Outbox files are moved when the reply posts. Images show inline and audio files "
     "(such as .mp3) play inline, so use them where they help."
 )
 
@@ -561,19 +563,84 @@ def _link_destination(body: str, start: int) -> tuple[str, int]:
     return parts[0], index
 
 
+#: A destination with a URL scheme (``https:``, ``mailto:``, ``data:``) is not
+#: a path on this host, however much it looks like one.
+_LINK_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+class _VerbatimLinkMarkdownIt(MarkdownIt):
+    """Keep a parsed destination exactly as the reply wrote it.
+
+    markdown-it percent-encodes every destination through ``mdurl``, so a
+    target naming a file with a space or a non-ASCII character would be
+    reported in a form the human cannot match against the reply.  Only the
+    stored value changes: the parsing rules, ``validateLink`` included, are the
+    preset's.
+    """
+
+    def normalizeLink(self, url: str) -> str:
+        return url
+
+
+#: One parser for the whole process, used only to find relative targets.
+#: Parsing keeps no mutable state on the instance, so sharing it between the
+#: posting worker and the web server's handler threads is safe.
+_LINK_MD = _VerbatimLinkMarkdownIt("commonmark", {"html": False, "linkify": False})
+
+
+def _relative_link_targets(body: str) -> list[str]:
+    """Return the distinct relative link and image targets, in order.
+
+    The absolute scan in ``_broken_local_links`` reads the raw text, so it also
+    sees a ``](`` inside a code span or a fenced block, which is how an agent
+    quotes Markdown.  A relative target is therefore found from the parsed
+    inline tokens instead: a code span or fence is one token and produces no
+    link, a reference-style link or image resolves to its definition elsewhere
+    in the reply, and the angle brackets of ``[x](<docs/a.png>)`` are gone by
+    then.  A target that is a ``#`` or ``?`` fragment, or carries a scheme, is
+    not a local path and is left out.
+    """
+    targets: list[str] = []
+    seen: set[str] = set()
+    for token in _LINK_MD.parse(body):
+        for child in token.children or []:
+            if child.type == "link_open":
+                target = child.attrGet("href") or ""
+            elif child.type == "image":
+                target = child.attrGet("src") or ""
+            else:
+                continue
+            if (
+                not target
+                or target.startswith(("/", "#", "?"))
+                or _LINK_SCHEME_RE.match(target)
+            ):
+                continue
+            if target not in seen:
+                seen.add(target)
+                targets.append(target)
+    return targets
+
+
 def _broken_local_links(body: str, link_prefixes: list[str]) -> list[str]:
-    """Return the distinct absolute link targets that are not web UI routes.
+    """Return the distinct local link targets that are not web UI routes.
 
     This runs after the rewrite and reads only the text: the daemon must never
     open a path the agent names, so the answer is the same whether or not the
-    file exists.  A target under an outbox prefix is left to the "missing
-    attachment" line, which names the file rather than the whole path, and a
-    target under ``//`` is protocol-relative and so not a local path.  The
-    first occurrence's order is kept.  Unlike the rewrite, the destination is
-    read with balanced parentheses and without an optional link title, so
-    ``/home/x/chart(1).png`` and ``/home/x/a.png "title"`` are reported as
-    the paths they name; nothing is rewritten here, so the stricter read costs
-    nothing.
+    file exists.  An absolute target (``/`` and not ``//``) is reported unless
+    it is an outbox reference, which the "missing attachment" line names
+    instead, or a web UI route.  A relative target (``docs/x.png``,
+    ``./x.png``, ``../x.png``) is reported too: the ticket page resolves it
+    against its own address, where no repository file is served, so the human
+    would otherwise see a broken image with no explanation.  The absolute ones
+    come from the raw scan below, unchanged, while the relative ones come from
+    the parsed Markdown (``_relative_link_targets``), so an example of Markdown
+    inside a code span or fence is not reported as a missing file.  The first
+    occurrence's order is kept, absolute targets first.  Unlike the rewrite,
+    the absolute destination is read with balanced parentheses and without an
+    optional link title, so ``/home/x/chart(1).png`` and
+    ``/home/x/a.png "title"`` are reported as the paths they name; nothing is
+    rewritten here, so the stricter read costs nothing.
     """
     broken: list[str] = []
     seen: set[str] = set()
@@ -597,6 +664,10 @@ def _broken_local_links(body: str, link_prefixes: list[str]) -> list[str]:
         if target not in seen:
             seen.add(target)
             broken.append(target)
+    for target in _relative_link_targets(body):
+        if target not in seen:
+            seen.add(target)
+            broken.append(target)
     return broken
 
 
@@ -613,9 +684,9 @@ def _with_outbox_notes(
     with its reason, and its references are not reported again as missing.
     Files past the per-reply cap are counted in one line and their references
     are not reported as missing either: they were deferred, not lost.  A link
-    to any other absolute path is reported as not attached: the daemon reads
-    nothing outside the outbox, so without the line the human only sees a
-    broken image.
+    to any other local path, absolute or relative, is reported as not
+    attached: the daemon reads nothing outside the outbox, so without the line
+    the human only sees a broken image.
     """
     lines = [f"- {markdown_link_text(name)}: {reason}" for name, reason in skipped]
     refused = {name for name, _reason in skipped}

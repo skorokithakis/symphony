@@ -1471,12 +1471,23 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   agent controls it and may make it a symlink).  Each skipped file and each
   distinct unresolved name under any of those prefixes gets one plain line
   appended (link text is left as written).
-  Any other link target that starts with `/` (not `//`) and whose first path
-  segment is not a web UI route (`WEB_UI_ROUTE_SEGMENTS`, a deliberate copy of
-  the route table's first segments, since `local_tracker` must not import the
-  web layer) gets one line, `<target>: not attached, only outbox files are`;
-  the daemon never opens such a path to check (that scan alone reads the
-  destination with balanced parentheses and drops a link title).  Only
+  Any other link target that is a local path gets one line,
+  `<target>: not attached, only outbox files are`: an absolute one (`/`, not
+  `//`) unless its first path segment is a web UI route
+  (`WEB_UI_ROUTE_SEGMENTS`, a deliberate copy of the route table's first
+  segments, since `local_tracker` must not import the web layer), and a
+  relative one (`docs/x.png`, `./x.png`, `../x.png`), because the page
+  resolves it against its own address where no repository file is served.  The
+  absolute targets come from the raw `](` scan, which reads the destination
+  with balanced parentheses and drops a link title; the relative ones come from
+  parsing the reply with `markdown_it` (`_relative_link_targets`), so a
+  Markdown example in a code span or a fenced block is not reported, an
+  angle-bracket destination is unwrapped, and a reference-style link or image
+  resolves to its definition.  That parser overrides `normalizeLink` to report
+  the target as the agent wrote it rather than percent-encoded.  A target with
+  a URL scheme (`https:`, `mailto:`), a `//` target and a `#` or `?` target are
+  not local paths and get nothing; the daemon never opens such a path to check.
+  Only
   `_post_final_message` collects: error,
   notice and QA comments never do, and a failed or stopped turn's files wait in
   the outbox for the next final reply.  Do not loosen the pinned descriptor,

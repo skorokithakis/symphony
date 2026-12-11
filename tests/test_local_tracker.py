@@ -1970,7 +1970,7 @@ class TestReplyOutbox:
             ticket.id,
             "![a](/home/x/repo/docs/a.png) and again ![a](/home/x/repo/docs/a.png), "
             "[page](/tickets/SYM-1), [file](/files/SYM-1/x_abc.png), "
-            "[home](/), [bare](/metrics), [rel](docs/a.png), "
+            "[home](/), [bare](/metrics), "
             "[web](https://example.com/a.png) and ![p](//example.com/a.png).",
             "final",
             reply_files=ReplyFiles("/does/not/exist", "/tmp/symphony-outbox"),
@@ -1984,8 +1984,45 @@ class TestReplyOutbox:
             == 1
         )
         assert "**Symphony: attachments not included**" in body
-        # Every other link names a route, a relative path or a URL.
+        # Every other link names a route or a URL.
         assert body.count(": not attached, only outbox files are") == 1
+
+    def test_a_relative_link_is_reported_not_attached(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        # The ticket page resolves a relative target against its own address,
+        # where no repository file is served, so it is as broken as an absolute
+        # one and gets the same line.
+        ticket = tracker.store.create_draft(description="x")
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        outbox = tmp_path / "outbox"
+        outbox.mkdir()
+        (outbox / "chart.png").write_bytes(b"\x89PNG\r\n")
+        tracker.post_comment(
+            ticket.id,
+            "![a](docs/x.png) and again ![a](docs/x.png), "
+            "![b](./x.png), ![c](../x.png), "
+            f"![kept]({outbox}/chart.png), "
+            "[web](https://example.com/a.png), [mail](mailto:a@example.com), "
+            "[top](#anchor), [query](?tab=1), "
+            "[site](<https://example.com/a.png>), [jump](<#anchor>), "
+            "`![inline](docs/inline.png)`\n\n"
+            "```\n![fenced](docs/fenced.png)\n```\n\n"
+            "![ref][ref]\n\n[ref]: docs/ref.png\n",
+            "final",
+            reply_files=ReplyFiles(str(outbox), "/tmp/symphony-outbox"),
+        )
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        body = stored.comments[-1].body
+        for target in ("docs/x.png", "./x.png", "../x.png", "docs/ref.png"):
+            assert body.count(f"- {target}: not attached, only outbox files are") == 1
+        # The collected outbox file, the URLs, the schemes, the fragments, the
+        # queries and the Markdown examples in code add no lines.  The
+        # reference-style image is found through the parsed Markdown, since its
+        # target does not follow the image.
+        assert body.count(": not attached, only outbox files are") == 4
 
     def test_a_symlinked_outbox_target_is_not_an_alias(
         self, tracker: LocalTracker, tmp_path: Path
