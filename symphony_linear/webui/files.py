@@ -49,7 +49,10 @@ _INLINE_CACHE = ("Cache-Control", "private, max-age=3600")
 #: Like the two content-type tables this is an extension allowlist decided from
 #: the stored name, never from the file's bytes.  An HTML or SVG file is
 #: deliberately absent: the viewer renders Markdown as this origin's own page,
-#: and a document type has no business being one of the viewable kinds.
+#: and a document type has no business being one of the viewable kinds.  A GLB
+#: is not a document either; the viewer hands it to ``<model-viewer>``, which
+#: fetches it, so it deliberately stays ``application/octet-stream`` in
+#: ``media_type_and_disposition``.
 _VIEW_KINDS: dict[str, str] = {
     ".md": "markdown",
     ".markdown": "markdown",
@@ -64,6 +67,7 @@ _VIEW_KINDS: dict[str, str] = {
     ".yml": "text",
     ".toml": "text",
     ".csv": "text",
+    ".glb": "model",
 }
 
 
@@ -86,12 +90,12 @@ def media_type_and_disposition(stored_name: str) -> tuple[str, str | None]:
 def view_kind(stored_name: str) -> str | None:
     """Return how the document viewer shows *stored_name*, or ``None``.
 
-    The result is ``"markdown"``, ``"diff"`` or ``"text"``; ``None`` means the
-    viewer refuses the file and it stays a plain download.  This is the one
-    rule for that decision: the viewer's two routes, the file chips and the
-    Markdown link rewrite all ask here, so a chip can never promise a page the
-    viewer would answer 404 for.  The match is case-insensitive, like the two
-    content-type lookups.
+    The result is ``"markdown"``, ``"diff"``, ``"text"`` or ``"model"``;
+    ``None`` means the viewer refuses the file and it stays a plain download.
+    This is the one rule for that decision: the viewer's two routes, the file
+    chips and the Markdown link rewrite all ask here, so a chip can never
+    promise a page the viewer would answer 404 for.  The match is
+    case-insensitive, like the two content-type lookups.
     """
     return _VIEW_KINDS.get(os.path.splitext(stored_name)[1].lower())
 

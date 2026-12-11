@@ -17,10 +17,13 @@ from symphony_linear.local_tracker import LocalFile, LocalTicket
 from symphony_linear.webui.files import chip_for, view_kind
 from symphony_linear.webui.http_types import Request
 from symphony_linear.webui.markdown import render_markdown
+from symphony_linear.webui.server import _CSP
 from symphony_linear.webui.ticket import _file_chips
 from symphony_linear.webui.viewer import (
     MAX_DIFF_LINES,
     MAX_VIEW_BYTES,
+    MODEL_VIEWER_SCRIPT_INTEGRITY,
+    MODEL_VIEWER_SCRIPT_URL,
     diff_lines,
     serve_viewer,
 )
@@ -55,6 +58,8 @@ def test_only_the_listed_extensions_are_viewable() -> None:
         "a.toml": "text",
         "a.csv": "text",
         "a.MD": "markdown",
+        "a.glb": "model",
+        "a.GLB": "model",
         # Never a document the viewer renders as this origin's own page.
         "a.html": None,
         "a.svg": None,
@@ -63,6 +68,7 @@ def test_only_the_listed_extensions_are_viewable() -> None:
         "a.zip": None,
         # A name that is only an extension is a dotfile, like the image rule.
         ".md": None,
+        ".glb": None,
         "a": None,
     }
     for name, expected in kinds.items():
@@ -233,6 +239,66 @@ def test_a_diff_with_too_many_lines_shows_no_body() -> None:
     assert "data-view-copy" not in text
     assert "view-wrap" not in text
     assert "viewer.js" not in text
+
+
+#: The policy ``_server`` builds without dictation or speech, hard-coded here
+#: so the derivation is checked against a literal rather than the server's own
+#: constant.
+_BASE_POLICY = (
+    "default-src 'none'; "
+    "script-src 'self'; "
+    "worker-src 'self'; "
+    "style-src 'self'; "
+    "img-src 'self'; "
+    "media-src 'self'; "
+    "manifest-src 'self'; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "base-uri 'none'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+def test_a_model_page_reads_no_bytes_and_widens_only_its_policy(
+    tmp_path: Path,
+) -> None:
+    # The file may be many megabytes, so the page must stat it and never read
+    # it: the component fetches it from /files/ itself.
+    stored = tmp_path / "abc123-chair.glb"
+    stored.write_bytes(b"glTF" + b"\x00" * 12)
+    store = Mock()
+    store.get.return_value = _ticket("abc123-chair.glb", "chair.glb")
+    store.file_path.return_value = stored
+    store.list_tickets.return_value = []
+    request = Request(
+        app=Mock(
+            store=store,
+            csp=_BASE_POLICY,
+            speech_enabled=False,
+            push_public_key=None,
+        ),
+        method="GET",
+        path="/view/SYM-1/abc123-chair.glb",
+        query={},
+    )
+
+    response = serve_viewer(request)
+
+    store.read_file.assert_not_called()
+    assert response.status == 200
+    # Only the three directives that need it move; the rest of the policy is
+    # the server's, byte for byte.  The page's markup is the server test's
+    # business.
+    assert response.csp is not None
+    assert (
+        response.csp.replace(
+            "script-src 'self' https://cdn.jsdelivr.net;", "script-src 'self';"
+        )
+        .replace("img-src 'self' blob:;", "img-src 'self';")
+        .replace("connect-src 'self' blob:;", "connect-src 'self';")
+        == _BASE_POLICY
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +518,92 @@ class TestViewerRoutes:
         assert plain_body == query_body
         assert raw_status == 200
         assert raw_body == b"# Plan"
+
+    def test_a_glb_opens_as_a_three_d_model(self, tmp_path: Path) -> None:
+        model = b"glTF" + b"\x00" * 12
+        with _server(tmp_path) as (port, tracker):
+            ticket_id = _needs_input_ticket(tracker)
+            name = _upload_bytes(port, ticket_id, "chair.glb", model)
+            status, headers, body = _request(port, "GET", f"/view/SYM-1/{name}")
+            raw_status = _request(port, "GET", f"/raw/SYM-1/{name}")[0]
+            download_status, download_headers, download_body = _request(
+                port, "GET", f"/files/SYM-1/{name}"
+            )
+
+        text = body.decode()
+        assert status == 200
+        # The component fetches the download URL, and the page keeps no copy of
+        # the file itself.
+        assert (
+            f'<model-viewer class="vmodel" src="/files/SYM-1/{name}" '
+            'camera-controls touch-action="pan-y" alt="chair.glb">' in text
+        )
+        assert f"3D model · {len(model)} B" in text
+        # The one page that loads a script from a CDN, pinned by version and
+        # hash.
+        assert f'src="{MODEL_VIEWER_SCRIPT_URL}"' in text
+        assert f'integrity="{MODEL_VIEWER_SCRIPT_INTEGRITY}"' in text
+        assert 'crossorigin="anonymous"' in text
+        assert 'referrerpolicy="no-referrer"' in text
+        assert 'type="module"' in text
+        # No text to copy, no raw view and no wrapping.
+        assert "data-view-copy" not in text
+        assert "view-text" not in text
+        assert "view-wrap" not in text
+        assert ">Raw<" not in text
+        assert "viewer.js" not in text
+        # A model takes the full width, like a diff, rather than the reading
+        # column.
+        assert 'class="viewer viewer--wide"' in text
+        # Only this page's policy allows jsDelivr and blob URLs.
+        policy = headers["Content-Security-Policy"]
+        assert "script-src 'self' https://cdn.jsdelivr.net;" in policy
+        assert "img-src 'self' blob:;" in policy
+        assert "connect-src 'self' blob:;" in policy
+
+        assert raw_status == 404
+        # The binary stays a download: the component's fetch ignores the
+        # attachment disposition, and no browser is asked to render it.
+        assert download_status == 200
+        assert download_body == model
+        assert download_headers["Content-Type"] == "application/octet-stream"
+        assert download_headers["Content-Disposition"].startswith("attachment")
+
+    def test_other_pages_keep_the_unwidened_policy(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker):
+            ticket_id = _needs_input_ticket(tracker)
+            name = _upload_bytes(port, ticket_id, "plan.md", b"# Plan")
+            _status, view_headers, _b = _request(port, "GET", f"/view/SYM-1/{name}")
+            _status, list_headers, _b = _request(port, "GET", "/")
+
+        for headers in (view_headers, list_headers):
+            policy = headers["Content-Security-Policy"]
+            assert policy == _CSP
+            assert "cdn.jsdelivr.net" not in policy
+            assert "blob:" not in policy
+
+    def test_an_unregistered_or_symlinked_glb_is_refused(self, tmp_path: Path) -> None:
+        # The model page stats the file instead of reading it, so its path has
+        # to keep both checks the read path gets: registration on the ticket,
+        # and no symbolic link.  The refusal cases above cover Markdown only
+        # and would not notice either one disappearing here.
+        with _server(tmp_path) as (port, tracker):
+            ticket_id = _needs_input_ticket(tracker)
+            name = _upload_bytes(port, ticket_id, "chair.glb", b"glTF")
+            files = tmp_path / "tickets" / "files" / ticket_id
+            orphan = files / "deadbeef-orphan.glb"
+            orphan.write_bytes(b"glTF")
+            unregistered_status = _request(
+                port, "GET", "/view/SYM-1/deadbeef-orphan.glb"
+            )[0]
+            target = tmp_path / "outside.glb"
+            target.write_bytes(b"glTF")
+            (files / name).unlink()
+            (files / name).symlink_to(target)
+            symlinked_status = _request(port, "GET", f"/view/SYM-1/{name}")[0]
+
+        assert unregistered_status == 404
+        assert symlinked_status == 404
 
 
 class TestLinksToTheViewer:

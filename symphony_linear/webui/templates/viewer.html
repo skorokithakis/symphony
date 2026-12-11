@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% from "_macros.html" import dock, site_footer %}
 
-{# The document viewer: one text upload as a readable page.  It has the home
-   page's rail (wordmark bar and dock) and a centred reading column.
+{# The document viewer: one upload as a readable page, or a 3D model in the
+   model-viewer component.  It has the home page's rail (wordmark bar and dock)
+   and a centred reading column.
 
    Only ``page.html`` is marked safe, and it comes from ``render_markdown``:
    raw HTML in the file is escaped there, and the page never uses
@@ -18,11 +19,20 @@
    sideways with the keyboard once lines are unwrapped and it overflows. #}
 {% block title %}{{ page.name }} · Symphony{% endblock %}
 
+{% block scripts %}
+{# The 3D model page is the only page that loads a script from a CDN, and its
+   response's Content-Security-Policy is widened to allow exactly this one
+   origin (see viewer._model_csp).  The integrity hash pins the published
+   bytes: a substituted script must fail instead of running with the page's
+   Basic credentials. #}
+{% if page.model %}<script type="module" src="{{ model_viewer_script_url }}" integrity="{{ model_viewer_script_integrity }}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>{% endif %}
+{% endblock %}
+
 {% block content %}
 <header class="bar">
   <a class="wordmark" href="/"><img class="wordmark-logo" src="{{ icon_url() }}" alt="" width="24" height="24">Symphony</a>
 </header>
-<main class="viewer{% if page.wrappable %} viewer--wide{% endif %}">
+<main class="viewer{% if page.wrappable or page.model %} viewer--wide{% endif %}">
   <header class="vhead">
     <div class="vhead-top">
       <a class="back" href="/tickets/{{ page.ticket_id }}"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4l-6 6 6 6"></path></svg><span class="back-t">{{ page.ticket_id }} · {{ page.ticket_title }}</span></a>
@@ -30,6 +40,9 @@
     <h1 class="vtitle">{{ page.name }}</h1>
     <p class="vmeta">{{ page.kind_label }} · {{ page.size }}</p>
     <div class="vtools">
+      {# A model has no text to copy, no raw view and nothing to wrap: the
+         component is the whole page body, and the binary stays a download. #}
+      {% if not page.model %}
       {% if not page.too_large %}
       <button class="btn" type="button" data-view-copy="{{ page.copy_kind }}"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg>Copy</button>
       {% if page.source is not none %}<button class="btn" type="button" data-view-copy="source"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg>Copy raw</button>{% endif %}
@@ -40,6 +53,7 @@
       {% if page.wrappable %}<button class="btn" type="button" id="view-wrap" aria-pressed="true" hidden>Wrap</button>{% endif %}
       {% endif %}
       <a class="btn btn--quiet" href="{{ page.raw_url }}">Raw</a>
+      {% endif %}
       <a class="btn btn--quiet" href="{{ page.download_url }}">Download</a>
     </div>
   </header>
@@ -54,6 +68,15 @@
   <div class="vbody">
     <p class="vnote">This file is too large to show here. <a href="{{ page.raw_url }}">Raw</a> · <a href="{{ page.download_url }}">Download</a></p>
   </div>
+  {% elif page.model %}
+  {# The component fetches the GLB from /files/ itself, which ignores the
+     response's attachment disposition.  camera-controls gives orbit and
+     zoom, and the component frames the model on load.  touch-action="pan-y"
+     keeps a vertical drag on the model scrolling the page instead of
+     orbiting it, while a horizontal drag still orbits and a pinch still
+     zooms.  The element is the page body, and the stylesheet gives it a
+     height at every width. #}
+  <div class="vbody"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="pan-y" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,
      because inside a script the Markdown would be JavaScript, not text; Jinja

@@ -112,8 +112,9 @@ REPLY_FILES_NOTE = (
     "link or image whose target is the full path, e.g. "
     "![chart]({outbox}/chart.png). Other local paths do not work, repository "
     "paths included, so copy a repository file into {outbox} to attach it. "
-    "Outbox files are moved when the reply posts. Images show inline and audio files "
-    "(such as .mp3) play inline, so use them where they help."
+    "Outbox files are moved when the reply posts. Images show inline, audio files "
+    "(such as .mp3) play inline and .glb 3D models open in a viewer, so use them "
+    "where they help."
 )
 
 #: The first path segment of every absolute URL the web UI serves.  A reply

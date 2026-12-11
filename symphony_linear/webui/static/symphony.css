@@ -2382,6 +2382,15 @@ dialog.confirm:not([open]) { display: none; }
 .vdiff .del { background: rgb(218 54 51 / 0.16); }
 .vdiff .hunk { color: var(--link); background: var(--sunken); }
 .vdiff .file-header { font-weight: 700; color: var(--ink-2); }
+
+/* A 3D model is its own viewport: the component is as wide as the column and
+   tall enough to orbit in, without the page scrolling inside a panel that
+   scrolls.  It keeps the panel's surface and border so the model's own
+   background does not sit on the page's. */
+.vmodel {
+  display: block; width: 100%; height: min(60dvh, 640px); min-height: 320px;
+  background: var(--sunken); border: 1px solid var(--rule); border-radius: var(--r2);
+}
 /* Unwrapped: one line to a row.  viewer.js sets data-wrap on <main> from
    the Wrap toggle.  The <pre> becomes the scroller, so the toolbar and the
    header above it stay put, and a diff becomes a grid whose one column is

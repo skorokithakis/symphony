@@ -183,12 +183,14 @@ class Response:
         *,
         status: int = 200,
         headers: tuple[tuple[str, str], ...] = (),
+        csp: str | None = None,
     ) -> Response:
         return cls(
             status=status,
             body=text.encode("utf-8"),
             content_type="text/html; charset=utf-8",
             headers=headers,
+            csp=csp,
         )
 
     @classmethod

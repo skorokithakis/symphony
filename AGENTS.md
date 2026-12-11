@@ -1369,11 +1369,13 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   rendered HTML, like an image chip, and the lightbox handler matches only
   `.md img`, so it never hijacks a player. The page's CSP allows audio from
   this origin alone (`media-src 'self'`).
-- **Text documents open in a viewer page, and one rule decides which.**
+- **Text documents and 3D models open in a viewer page, and one rule decides
+  which.**
   `files.view_kind` maps the stored name's extension to `markdown` (`.md`,
-  `.markdown`), `diff` (`.diff`, `.patch`) or `text` (`.txt`, `.log`, `.py`,
-  `.js`, `.json`, `.yaml`, `.yml`, `.toml`, `.csv`); `None` means the file is
-  only ever a download, and HTML and SVG are deliberately not viewable. The
+  `.markdown`), `diff` (`.diff`, `.patch`), `text` (`.txt`, `.log`, `.py`,
+  `.js`, `.json`, `.yaml`, `.yml`, `.toml`, `.csv`) or `model` (`.glb`); `None`
+  means the file is only ever a download, and HTML and SVG are deliberately
+  not viewable. The
   viewer's two routes (`webui/viewer.py`) read through `store.read_file`, so
   they get the same registration and containment checks as `/files/`, and
   they swap their `/view/` or `/raw/` prefix for `/files/` and match the raw
@@ -1387,6 +1389,25 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   gains no folded sections or question cards) and marked safe as the only
   `|safe` value; diff and text as Jinja-escaped `<pre>` content, one
   `<span>` per diff line classed `add`, `del`, `hunk` or `file-header`.
+  A model page reads none of the file's bytes: it stats the
+  containment-checked path for the size line and points a `<model-viewer>`
+  element at the `/files/` URL, which the component fetches (a `fetch()`
+  ignores the `attachment` disposition, so `.glb` deliberately stays
+  `application/octet-stream` and is never added to the inline types). The
+  element fills a `min(60dvh, 640px)` box at every width, `camera-controls`
+  gives orbit and zoom and the component frames the model on load. That page
+  is the only one whose script comes from a CDN: it loads the pinned
+  `@google/model-viewer@4.4.0` from jsDelivr with a pinned SRI hash,
+  `crossorigin="anonymous"` and `referrerpolicy="no-referrer"`. Its response
+  is also the only one with a derived policy: `_model_csp` takes
+  `request.app.csp` and adds `https://cdn.jsdelivr.net` to `script-src` and
+  `blob:` to `img-src` and `connect-src` (three.js decodes a GLB's embedded
+  textures through `createObjectURL`), the same pattern as
+  `push._service_worker_csp`, so every other response's policy is byte for
+  byte unchanged. Accepted limits: the viewing browser needs internet access,
+  and a Draco- or KTX2-compressed GLB fails because its decoder comes from
+  gstatic, which the policy does not allow. A model has no Raw, Copy or Wrap
+  control and no size limit, and `GET /raw/` answers 404 for a `.glb`.
   `GET /raw/<ticket>/<stored-name>` sends the same bytes as
   `text/plain; charset=utf-8` with no size limit. Both answer 404 for a file
   the viewer does not show, and both send `Cache-Control: private, no-store`
