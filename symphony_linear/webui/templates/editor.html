@@ -35,41 +35,8 @@
       <h1 class="ttitle">{{ page.heading }}<span class="ttitle-repo" id="editor-repo-name"{% if not page.repo_name %} hidden{% endif %}> · <a href="#repo">{{ page.repo_name }}</a></span></h1>
     </header>
 
-    <div class="editor-body">
-      {% if page.has_title_field %}
-      <div class="field">
-        <label for="title">Title</label>
-        <input class="input" id="title" name="title" type="text" value="{{ page.title }}"{% if page.errors.get("title") %} aria-invalid="true" aria-describedby="title-err"{% endif %}>
-        {% if page.errors.get("title") %}
-        <p class="field-err" id="title-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["title"] }}</p>
-        {% endif %}
-      </div>
-      {% endif %}
-
-      <div class="field field--grow">
-        <p class="drop">Drop files to attach<small>Any file type, up to 50 MB each</small></p>
-        <label for="description">Ticket text</label>
-        <textarea class="input input--big" id="description" name="description" rows="9" placeholder="Describe the task for one project. Markdown works."{% if not page.ticket_id and not page.errors %} autofocus{% endif %}{% if page.errors.get("description") %} aria-invalid="true" aria-describedby="description-err"{% endif %}>{% if page.description.startswith("\n") %}&#10;{% endif %}{{ page.description }}</textarea>
-        {% if page.errors.get("description") %}
-        <p class="field-err" id="description-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["description"] }}</p>
-        {% endif %}
-        <ul class="files" id="editor-files" data-target="description"{% if not page.files %} hidden{% endif %}>{{ pending_files(page.files, "description") }}</ul>
-        <div class="field-tools">
-          <input class="sr" id="description-file" type="file" multiple tabindex="-1" aria-label="Attach files">
-          <div class="field-actions">
-            {% if dictation_enabled %}
-            <button class="btn btn--quiet dictation-btn" type="button" data-dictation="description" aria-label="Start dictation" aria-pressed="false" hidden>
-              <svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5a2 2 0 00-2 2v4a2 2 0 004 0v-4a2 2 0 00-2-2zM5.5 9a4.5 4.5 0 009 0M10 13.5V17M7.5 17h5"></path></svg>
-              <span class="dictation-label">Dictate</span>
-            </button>
-            {% endif %}
-            <button class="btn btn--quiet" type="button" id="description-attach"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M15 9.5l-5.6 5.6a2.6 2.6 0 01-3.7-3.7l6.2-6.2a1.8 1.8 0 012.5 2.5l-6 6"></path></svg>Attach files</button>
-          </div>
-          <span class="field-note">Paste and drop also work. 50 MB maximum for each file; the agent reads at most 50 MB per message. Attaching needs JavaScript.</span>
-        </div>
-      </div>
-    </div>
-
+    {# The project field comes before the ticket text so that it is above the
+       fold on a phone.  On a wide screen the grid places both by area. #}
     <div class="editor-side">
       <div class="field">
         <div class="field-head">
@@ -117,6 +84,40 @@
         </select>
       </div>
       {% endif %}
+    </div>
+
+    <div class="editor-body">
+      {% if page.has_title_field %}
+      <div class="field">
+        <label for="title">Title</label>
+        <input class="input" id="title" name="title" type="text" value="{{ page.title }}"{% if page.errors.get("title") %} aria-invalid="true" aria-describedby="title-err"{% endif %}>
+        {% if page.errors.get("title") %}
+        <p class="field-err" id="title-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["title"] }}</p>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      <div class="field field--grow">
+        <p class="drop">Drop files to attach<small>Any file type, up to 50 MB each</small></p>
+        <label for="description">Ticket text</label>
+        <textarea class="input input--big" id="description" name="description" rows="9" placeholder="Describe the task for one project. Markdown works."{% if not page.ticket_id and not page.errors %} autofocus{% endif %}{% if page.errors.get("description") %} aria-invalid="true" aria-describedby="description-err"{% endif %}>{% if page.description.startswith("\n") %}&#10;{% endif %}{{ page.description }}</textarea>
+        {% if page.errors.get("description") %}
+        <p class="field-err" id="description-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["description"] }}</p>
+        {% endif %}
+        <ul class="files" id="editor-files" data-target="description"{% if not page.files %} hidden{% endif %}>{{ pending_files(page.files, "description") }}</ul>
+        <div class="field-tools">
+          <input class="sr" id="description-file" type="file" multiple tabindex="-1" aria-label="Attach files">
+          <div class="field-actions">
+            {% if dictation_enabled %}
+            <button class="btn btn--quiet dictation-btn" type="button" data-dictation="description" aria-label="Start dictation" aria-pressed="false" hidden>
+              <svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5a2 2 0 00-2 2v4a2 2 0 004 0v-4a2 2 0 00-2-2zM5.5 9a4.5 4.5 0 009 0M10 13.5V17M7.5 17h5"></path></svg>
+              <span class="dictation-label">Dictate</span>
+            </button>
+            {% endif %}
+            <button class="btn btn--quiet" type="button" id="description-attach"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M15 9.5l-5.6 5.6a2.6 2.6 0 01-3.7-3.7l6.2-6.2a1.8 1.8 0 012.5 2.5l-6 6"></path></svg>Attach files</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="form-actions">
