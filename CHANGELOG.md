@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.13.0](https://github.com/skorokithakis/symphony/compare/v0.12.4...v0.13.0) (2026-12-11)
+
+
+### Features
+
+* Add a soft ground shadow under models in the 3D viewer ([59bc694](https://github.com/skorokithakis/symphony/commit/59bc694c175252fbbaeaf6b16bdfad7199adfe56))
+* Draw a measured grid floor under models in the 3D viewer ([02e2c39](https://github.com/skorokithakis/symphony/commit/02e2c390f356286ef0265371eae7ab17234de45a))
+* Make the 3D viewer's grid floor look like a CAD grid ([8eae9ed](https://github.com/skorokithakis/symphony/commit/8eae9ed2cd6424094f8f763708153d98a16843fd))
+* Move the model field below the ticket text and drop the project from the editor heading ([d26e863](https://github.com/skorokithakis/symphony/commit/d26e863d7aa1d70077aedb4775f7a3ed6e2c18f5))
+* Pass a failed .symphony/setup to the first agent turn instead of blocking the ticket ([f646aec](https://github.com/skorokithakis/symphony/commit/f646aec4038b19f2516e29f59779987d55a888f7))
+* Report relative links in agent replies as not attached ([df3b414](https://github.com/skorokithakis/symphony/commit/df3b414020f86535cd718e6006cae5dd9b841725))
+* Show .glb files as interactive 3D models in the document viewer ([2f363bd](https://github.com/skorokithakis/symphony/commit/2f363bdbc09c3296050c47ab2fb742b82768b39b))
+* Show the project field above the ticket text in the editor on phones ([3a4b116](https://github.com/skorokithakis/symphony/commit/3a4b1167e70110c74f11ddbbb2775354a7667703))
+
+
+### Bug Fixes
+
+* Allow model-viewer's shadow stylesheet on the model page ([e2fbbff](https://github.com/skorokithakis/symphony/commit/e2fbbffd38617e9ba2f2cf4e2e7e77a8531ca68f))
+* Cap the 3D viewer's zoom-out at 150% ([bd58981](https://github.com/skorokithakis/symphony/commit/bd589811c6b5f1e6344094e2f33aab54ac3bd20c))
+* Cap the 3D viewer's zoom-out at 200% ([70a0303](https://github.com/skorokithakis/symphony/commit/70a03031da309fb29be33800be56a2909ebef0cb))
+* Cap the 3D viewer's zoom-out at 250% ([97f421d](https://github.com/skorokithakis/symphony/commit/97f421defbd2b8fd8a120ada1407e37f7a757a35))
+* Keep the hero phone's top row inside the screen's rounded corners ([00aec21](https://github.com/skorokithakis/symphony/commit/00aec21cc52816ded47bf54dc528e553ae9bbfbc))
+* Let a vertical drag rotate the 3D model ([61a33b7](https://github.com/skorokithakis/symphony/commit/61a33b74ec58a411e37cd153d3b95fa2716cdae4))
+* Lighten the 3D viewer's grid and allow zooming further out ([d89e1b4](https://github.com/skorokithakis/symphony/commit/d89e1b47baf645d7b6c7460518356c4181348da8))
+* Make the 3D viewer's ground shadow visible and tidy its header ([b0435ac](https://github.com/skorokithakis/symphony/commit/b0435ac8ec02691320e8fafc54163adc475874d7))
+* Show the secret value while typing it on the secrets page ([6a6cade](https://github.com/skorokithakis/symphony/commit/6a6cade5d915c25a187f3bdda98c797c698800fc))
+
+
+### Documentation
+
+* Show reply notes on the project page and in the README ([ce84630](https://github.com/skorokithakis/symphony/commit/ce84630becc2f5883d8b23629e051b9d79a4344a))
+
 ## [0.12.4](https://github.com/skorokithakis/symphony/compare/v0.12.3...v0.12.4) (2026-12-11)
 
 
