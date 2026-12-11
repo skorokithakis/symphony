@@ -355,7 +355,8 @@ You can comment on a passage of an agent reply. Select text in the reply and a
 **Comment** button appears below the selection, where the phone's own selection
 menu does not cover it. Tap it and an editor opens under the paragraph that
 holds the end of the selection, with one clipped line of the passage above a
-note field. **Add note** turns it into a card in the same place, showing that
+note field. **Add note**, or Ctrl+Enter (Cmd+Enter on a Mac), turns it into a
+card in the same place, and Escape cancels. The card shows that
 line of the passage and the note; tap the card to edit it, or the x to delete
 it. The passage stays highlighted while its note exists. A selection counts
 only inside a reply's own text: you cannot note a human message, a daemon

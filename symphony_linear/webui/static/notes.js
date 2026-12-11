@@ -523,6 +523,18 @@
       if (event.key === "Escape") {
         event.preventDefault();
         closeEditor(true);
+      } else if (
+        event.key === "Enter" &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.isComposing
+      ) {
+        /* The same shortcut sends the composer; here it saves the note and
+         * never sends, because the reply is not finished yet.  An empty
+         * field is a no-op, like the disabled Add note button. */
+        event.preventDefault();
+        if (!add.disabled) {
+          commitEditor();
+        }
       }
     });
     return { el: box, field: field, add: add };
