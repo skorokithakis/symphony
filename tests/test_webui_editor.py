@@ -346,7 +346,7 @@ class TestNewPage:
         assert '<option value="old/repo" selected>old/repo</option>' in text
         assert 'value="new/repo"' not in text
 
-    def test_the_heading_names_the_selected_repository(self, tmp_path: Path) -> None:
+    def test_the_heading_carries_no_repository_name(self, tmp_path: Path) -> None:
         _write_ticket(
             tmp_path,
             "SYM-1",
@@ -356,23 +356,16 @@ class TestNewPage:
         )
 
         with _server(tmp_path) as (port, tracker, _wake):
-            # The heading must show the managed repository's display name, not
-            # the name derived from its URL.
+            # The Project control is the one place the display name appears, so
+            # the managed repository's custom name must reach its label and not
+            # the heading.
             tracker.store.rename_repo("old/repo", "Old stuff")
             _status, text = _get(port, "/new")
 
-        assert '> · <a href="#repo">Old stuff</a></span>' in text
-
-    def test_the_heading_hides_the_repository_without_one(self, tmp_path: Path) -> None:
-        # No tickets and no managed repositories leaves the select on "Add a
-        # repository…", whose empty value has no name to show.
-        with _server(tmp_path) as (port, _tracker, _wake):
-            _status, text = _get(port, "/new")
-
-        assert (
-            '<span class="ttitle-repo" id="editor-repo-name" hidden>'
-            ' · <a href="#repo"></a></span>' in text
-        )
+        assert '<h1 class="ttitle">New ticket</h1>' in text
+        assert 'id="repo-button-label">Old stuff</span>' in text
+        assert "ttitle-repo" not in text
+        assert "editor-repo-name" not in text
 
     def test_the_repository_picker_is_only_on_the_editor(self, tmp_path: Path) -> None:
         _write_ticket(tmp_path, "SYM-1", state=STATE_IN_PROGRESS, title="Running")
@@ -438,7 +431,7 @@ class TestEditPage:
             _status, text = _get(port, f"/tickets/{ticket.id}/edit")
 
         assert '<option value="gone/repo" selected>gone/repo</option>' in text
-        assert '> · <a href="#repo">gone/repo</a></span>' in text
+        assert 'id="repo-button-label">gone/repo</span>' in text
 
     def test_a_started_ticket_redirects_to_its_page(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _wake):

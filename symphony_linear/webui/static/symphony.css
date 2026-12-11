@@ -778,12 +778,6 @@ body.sym { min-height: 100svh; }
   .md .qcard[id] { scroll-margin-top: var(--tap); }
 }
 .ttitle { font-size: var(--t-lg); font-weight: 700; line-height: var(--lh-tight); letter-spacing: -0.01em; text-wrap: balance; }
-/* The editor's selected repository beside the heading.  It is a link to the
-   select below, and it stays out of the way where the select is already under
-   the heading in the left column. */
-.ttitle-repo { color: var(--ink-2); overflow-wrap: anywhere; }
-.ttitle-repo a { color: inherit; text-decoration: none; }
-.ttitle-repo a:hover { color: var(--ink); }
 .trepo { font: 400 var(--t-sm)/1.4 var(--font-mono); color: var(--ink-2); }
 .preview { display: flex; flex-wrap: wrap; gap: 0 var(--s2); font-size: var(--t-sm); }
 .preview a { font-family: var(--font-mono); overflow-wrap: anywhere; }
@@ -1854,6 +1848,13 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
 .editor .thead-top > .state { margin-left: 0; }
 .editor-body, .editor-side { display: flex; flex-direction: column; gap: var(--s5); padding: var(--s2) var(--s4) var(--s5); }
 .editor-body { flex: 1 0 auto; }
+/* The Model field is its own box so that it can follow the ticket text on a
+   phone while the Project field stays above it.  Its top padding is off: the
+   box above it already ends with the field gap, and a second top padding (and,
+   in the wide layout, a second rule) would double the space.  The compound
+   selector outranks the later .editor-side rules, which set both properties
+   again for the wide layout. */
+.editor-side.editor-side--model { padding-top: 0; border-top: 0; }
 .field { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field > label, .field-head > label, .label { font-size: var(--t-sm); font-weight: 600; }
 /* The label's row: the Project field puts the picker's shortcut at the far end
@@ -1988,16 +1989,19 @@ textarea.input--big { flex: 1 0 auto; min-height: 13rem; padding: var(--s3) var(
     display: grid;
     padding-right: var(--s7);
     grid-template-columns: 312px minmax(0, var(--measure));
-    grid-template-rows: auto 1fr auto;
-    grid-template-areas: "thead body" "side body" "side actions";
+    grid-template-rows: auto auto 1fr auto;
+    grid-template-areas: "thead body" "side body" "model body" "model actions";
     column-gap: var(--s8);
   }
   .editor > .thead { grid-area: thead; padding: var(--s6) 0 var(--s4); }
   .editor > .thead .thead-top { row-gap: var(--s2); }
   .editor-body { grid-area: body; padding-top: var(--s6); }
   .editor-side { grid-area: side; padding-top: var(--s3); border-top: 1px solid var(--rule); }
+  /* Back under the Project field, where both lived in one box before the
+     phone order changed: the top rule belongs to the column, not to the
+     Model field. */
+  .editor-side.editor-side--model { grid-area: model; }
   .form-actions { grid-area: actions; }
-  .ttitle-repo { display: none; }
 }
 
 /* confirmation: a native <dialog class="confirm">. A bottom sheet on the phone. */

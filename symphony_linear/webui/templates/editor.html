@@ -28,15 +28,14 @@
         <span class="tid" id="editor-tid">{% if page.ticket_id %}{{ page.ticket_id }}{% endif %}</span>
         <span class="state state--draft">Draft</span>
       </div>
-      {# The repository shares the heading line because phone height is scarce:
-         a separate line under the heading was mocked up and rejected for that
-         reason.  The note that used to say Symphony writes the title was
-         removed for the same reason; people do not look for the missing field. #}
-      <h1 class="ttitle">{{ page.heading }}<span class="ttitle-repo" id="editor-repo-name"{% if not page.repo_name %} hidden{% endif %}> · <a href="#repo">{{ page.repo_name }}</a></span></h1>
+      {# The note that used to say Symphony writes the title was removed to save
+         phone height; people do not look for the missing field. #}
+      <h1 class="ttitle">{{ page.heading }}</h1>
     </header>
 
     {# The project field comes before the ticket text so that it is above the
-       fold on a phone.  On a wide screen the grid places both by area. #}
+       fold on a phone, and the model field after it so that the text keeps the
+       space.  On a wide screen the grid puts both in the header's column. #}
     <div class="editor-side">
       <div class="field">
         <div class="field-head">
@@ -74,16 +73,6 @@
           <p class="field-note">Starting the ticket adds it to the list. <a href="/projects">Manage projects</a>.</p>
         </div>
       </div>
-
-      {% if page.models %}
-      <div class="field">
-        <label for="model">Model</label>
-        <select class="input" id="model" name="model">
-          <option value=""{% if not page.model %} selected{% endif %}>Default</option>
-          {% for alias in page.models %}<option value="{{ alias }}"{% if alias == page.model %} selected{% endif %}>{{ alias }}</option>{% endfor %}
-        </select>
-      </div>
-      {% endif %}
     </div>
 
     <div class="editor-body">
@@ -119,6 +108,18 @@
         </div>
       </div>
     </div>
+
+    {% if page.models %}
+    <div class="editor-side editor-side--model">
+      <div class="field">
+        <label for="model">Model</label>
+        <select class="input" id="model" name="model">
+          <option value=""{% if not page.model %} selected{% endif %}>Default</option>
+          {% for alias in page.models %}<option value="{{ alias }}"{% if alias == page.model %} selected{% endif %}>{{ alias }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    {% endif %}
 
     <div class="form-actions">
       <button class="btn" type="submit" form="discard-request" id="act-discard" data-open-dialog="discard-dialog">Discard</button>

@@ -22,7 +22,6 @@
   var repoButtonLabel = document.getElementById("repo-button-label");
   var repoNewUrl = document.getElementById("repo_new_url");
   var repoNewName = document.getElementById("repo_new_name");
-  var repoHeadingName = document.getElementById("editor-repo-name");
   var tid = document.getElementById("editor-tid");
   var dialog = document.getElementById("discard-dialog");
   var startButton = document.getElementById("act-start");
@@ -77,26 +76,10 @@
     return !payload.title.trim() && !payload.description.trim();
   }
 
-  /* The heading names the chosen repository: on a phone the select sits below
-   * the ticket text, so the heading is the only place that shows it.  The
-   * option's own text is the label, which is what keeps a managed repository's
-   * custom name and the "extra" option for a removed one identical to the
-   * select.  "Add a project…" has an empty value and hides the name. */
-  function updateRepoName() {
-    if (!repoHeadingName || !repo) {
-      return;
-    }
-    var option = repo.options[repo.selectedIndex];
-    var name = repo.value && option ? option.textContent.trim() : "";
-    repoHeadingName.querySelector("a").textContent = name;
-    repoHeadingName.hidden = !name;
-  }
-
-  /* The button that replaces the select shows the selected option's own text,
-   * for the same reason the heading does: a managed repository's custom name
-   * and an "extra" option for a removed one must read exactly as the native
-   * control shows them.  "Add a project…" is a real label here, unlike in the
-   * heading, because it is the control's current value. */
+  /* The button that replaces the select shows the selected option's own text:
+   * a managed repository's custom name and an "extra" option for a removed one
+   * must read exactly as the native control shows them.  "Add a project…" is
+   * a real label here, because it is the control's current value. */
   function updateRepoButton() {
     if (!repoButtonLabel || !repo) {
       return;
@@ -423,7 +406,6 @@
   /* The Ctrl+K picker dispatches a real change event on the same select, so
    * this one listener covers both ways of choosing a repository. */
   if (repo) {
-    repo.addEventListener("change", updateRepoName);
     repo.addEventListener("change", updateRepoButton);
   }
 
@@ -809,13 +791,6 @@
          so it needs no name of its own. */
       if (repoLabel) {
         repoLabel.htmlFor = "repo-button";
-      }
-      /* The heading's project is a link to this control, and on a phone it is
-         the only place that shows the project, so it must not point at the
-         hidden select. */
-      var repoHeadingLink = repoHeadingName && repoHeadingName.querySelector("a");
-      if (repoHeadingLink) {
-        repoHeadingLink.setAttribute("href", "#repo-button");
       }
       /* The server marks the select invalid and names its error message.  The
          button is the control people see and reach, so it carries the same

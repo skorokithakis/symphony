@@ -89,8 +89,8 @@ class EditorPage:
     title: str
     description: str
     repo: str
-    #: The selected repository's display name for the heading, or "" when no
-    #: repository is chosen (the select's "Add a project…" state).
+    #: The selected repository's display name, for the Project button's label,
+    #: or "" when no repository is chosen (the select's "Add a project…" state).
     repo_name: str
     #: The managed repositories sorted by display name, A to Z.
     repos: tuple[RepoOption, ...]
@@ -243,7 +243,7 @@ def _page(
     # The same text the select shows for its selected option: the managed
     # entry's name, or the extra option's name for a repository the list no
     # longer holds.  A typed new URL leaves the select on "Add a project…",
-    # which is the empty value, so the heading shows no name.
+    # which is the empty value, and the button reads the same.
     repo_name = ""
     if repo and not repo_new_url:
         repo_name = next(
