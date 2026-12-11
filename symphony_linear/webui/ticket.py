@@ -306,6 +306,10 @@ class TicketPage:
     #: It rides in a data attribute, escaped by Jinja, rather than in HTML the
     #: view would have to build.  ``"null"`` means nothing is stored.
     reply_answers_json: str = "null"
+    #: The saved notes and their save base as compact JSON, for the page script
+    #: to restore.  It rides in a data attribute, escaped by Jinja, like the
+    #: answers.  ``"null"`` means nothing is stored.
+    reply_notes_json: str = "null"
     pending_files: tuple[FileChip, ...] = ()
     last_comment_id: str = ""
     seen_comment_id: str | None = None
@@ -927,6 +931,9 @@ def page_for(
         reply_answers_json=(
             ticket.reply_answers.model_dump_json() if ticket.reply_answers else "null"
         ),
+        reply_notes_json=(
+            ticket.reply_notes.model_dump_json() if ticket.reply_notes else "null"
+        ),
         pending_files=chips_for(ticket.id, ticket.pending_files),
         last_comment_id=last_comment_id,
         seen_comment_id=ticket.seen_comment_id,
@@ -975,6 +982,11 @@ def snapshot(
     watch, and its page has already dropped the block.  ``reply_anchor`` and
     ``reply_summary`` name the newest agent reply and its stored summary, which
     is the outline label of the entry when one exists.
+
+    ``new_consuming_comment_ids`` names the comments in this delta that
+    consumed the composer.  The page clears its in-memory notes when one is not
+    its own committed Send, because the store has already cleared the notes
+    that Send carried; a Retry or agent-API reply leaves them alone.
     """
     # Header data only: rendering the whole thread here and then throwing it
     # away to render the delta again is the poll's dominant cost.
@@ -1035,6 +1047,9 @@ def snapshot(
             render_macro("entry", entry) for entry in newer_entries
         ),
         "last_comment_id": page.last_comment_id,
+        "new_consuming_comment_ids": [
+            comment.id for comment in newer if comment.consumed_composer
+        ],
         "title": page.title,
         "page_title": page.page_title,
         # The Details row shows the stored model, which a Send can change.

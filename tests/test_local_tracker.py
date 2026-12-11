@@ -27,6 +27,8 @@ from symphony_linear.local_tracker import (
     LocalTracker,
     QuestionAnswer,
     ReplyAnswers,
+    ReplyNote,
+    ReplyNotes,
     SearchSegment,
     image_content_type,
     markdown_link_text,
@@ -1026,6 +1028,121 @@ class TestReplyDraftAndSeenMarker:
         assert stored is not None
         assert stored.reply_answers == newer_answers
         assert stored.reply_draft == "late"
+
+    def test_notes_are_saved_beside_the_draft_and_cleared_only_on_send(
+        self, store: LocalTicketStore
+    ) -> None:
+        ticket = store.create_draft(description="x")
+        store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        agent = store.add_comment(ticket.id, "agent reply", kind="final")
+        notes = ReplyNotes(
+            base_comment_id=agent.id,
+            notes=[
+                ReplyNote(
+                    id="n1",
+                    comment_id=agent.id,
+                    quote="the passage",
+                    text="my note",
+                )
+            ],
+        )
+        store.set_reply_draft(ticket.id, "a note", notes=notes)
+
+        # A text-only save, and a reply that does not consume the composer,
+        # leave the notes alone.
+        store.set_reply_draft(ticket.id, "a longer note")
+        store.add_human_comment_once(
+            ticket.id, "posted elsewhere", token="other", consume_composer=False
+        )
+        kept = store.get(ticket.id)
+        assert kept is not None
+        assert kept.reply_notes == notes
+
+        store.add_human_comment_once(ticket.id, "sent", token="send")
+        stored = store.get(ticket.id)
+        assert stored is not None
+        assert stored.reply_notes is None
+        assert stored.reply_draft == ""
+
+    def test_a_late_notes_save_does_not_restore_consumed_notes(
+        self, store: LocalTicketStore
+    ) -> None:
+        ticket = store.create_draft(description="x")
+        store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        agent = store.add_comment(ticket.id, "agent reply", kind="final")
+        notes = ReplyNotes(
+            base_comment_id=agent.id,
+            notes=[ReplyNote(id="n1", comment_id=agent.id, quote="q", text="t")],
+        )
+        store.set_reply_draft(ticket.id, "", notes=notes)
+
+        # Notes can sit on any reply, so a new agent reply must not make the
+        # page's snapshot stale.
+        newer = store.add_comment(ticket.id, "another reply", kind="final")
+        newer_notes = ReplyNotes(
+            base_comment_id=newer.id,
+            notes=[ReplyNote(id="n2", comment_id=newer.id, quote="q2", text="t2")],
+        )
+        store.set_reply_draft(ticket.id, "", notes=newer_notes)
+        kept = store.get(ticket.id)
+        assert kept is not None
+        assert kept.reply_notes == newer_notes
+
+        # A Send consumes the notes and posts a human comment, which is what
+        # makes a tab still holding them stale.
+        store.add_human_comment_once(ticket.id, "sent", token="tok")
+        store.set_reply_draft(ticket.id, "late", notes=newer_notes)
+
+        stored = store.get(ticket.id)
+        assert stored is not None
+        assert stored.reply_notes is None
+        assert stored.reply_draft == "late"
+
+    def test_a_duplicate_send_clears_only_stale_notes(
+        self, store: LocalTicketStore
+    ) -> None:
+        ticket = store.create_draft(description="x")
+        store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        agent = store.add_comment(ticket.id, "agent reply", kind="final")
+        stale = ReplyNotes(
+            base_comment_id=agent.id,
+            notes=[ReplyNote(id="n1", comment_id=agent.id, quote="q", text="t")],
+        )
+        store.set_reply_draft(ticket.id, "", notes=stale)
+
+        # A non-consuming first accept posts a human comment and leaves the
+        # notes; they are now stale past their base.
+        first = store.add_human_comment_once(
+            ticket.id, "first", token="dup", consume_composer=False
+        )
+        assert first is not None
+        stored = store.get(ticket.id)
+        assert stored is not None
+        assert stored.reply_notes == stale
+
+        # The duplicate Send clears the stale snapshot; a reload must not
+        # bring the notes a Send already consumed back.
+        duplicate = store.add_human_comment_once(
+            ticket.id, "again", token="dup", consume_composer=True
+        )
+        assert duplicate is None
+        stored = store.get(ticket.id)
+        assert stored is not None
+        assert stored.reply_notes is None
+
+        # A snapshot saved after the Send, based on its own comment, is
+        # current and a later duplicate keeps it.
+        newer = ReplyNotes(
+            base_comment_id=first.id,
+            notes=[ReplyNote(id="n2", comment_id=agent.id, quote="q2", text="t2")],
+        )
+        store.set_reply_draft(ticket.id, "", notes=newer)
+        store.add_human_comment_once(
+            ticket.id, "again", token="dup", consume_composer=True
+        )
+        stored = store.get(ticket.id)
+        assert stored is not None
+        assert stored.reply_notes == newer
 
     def test_seen_marker_only_moves_forward(self, store: LocalTicketStore) -> None:
         ticket = store.create_draft(description="x")

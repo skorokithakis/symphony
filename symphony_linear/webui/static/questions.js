@@ -1085,15 +1085,26 @@
 
   /* ---------- Send ---------- */
 
-  /* An answers-only Send must reach ticket.js even though the composer's
-   * textarea is required: formnovalidate applies to this Send only, so the
-   * no-script form keeps its required field. */
+  /* An answers-only or notes-only Send must reach ticket.js even though the
+   * composer's textarea is required: formnovalidate applies to this Send only,
+   * so the no-script form keeps its required field.  The notes are another
+   * file's state (notes.js), so the rule asks it whether it can send rather
+   * than keeping a copy here. */
   function syncFormValidation() {
     var send = document.getElementById("act-send");
     if (send) {
+      var notes = window.SymNotes;
+      var canSendNotes = false;
+      if (notes && typeof notes.canSend === "function") {
+        canSendNotes = notes.canSend();
+      } else if (notes && typeof notes.count === "function") {
+        // A page served during a checkout update can carry the new
+        // questions.js with an older notes.js that only counts saved notes.
+        canSendNotes = notes.count() > 0;
+      }
       send.toggleAttribute(
         "formnovalidate",
-        Boolean(activeEntry) && answeredCount() > 0
+        (Boolean(activeEntry) && answeredCount() > 0) || canSendNotes
       );
     }
   }

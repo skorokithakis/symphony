@@ -52,6 +52,34 @@
         update: function () {},
         queueUpdate: function () {},
       };
+  /* The notes are optional for the same reason: an old page template served
+   * during a checkout update has no notes.js.  Every call below is then a
+   * no-op, which is exactly the page without notes. */
+  var noteCards = window.SymNotes
+    ? window.SymNotes
+    : {
+        refresh: function () {},
+        snapshot: function () {
+          return null;
+        },
+        comment: function () {
+          return "";
+        },
+        count: function () {
+          return 0;
+        },
+        canSend: function () {
+          return false;
+        },
+        clear: function () {},
+        commitOpenEditor: function () {
+          return false;
+        },
+        setLocked: function () {},
+        isEditing: function () {
+          return false;
+        },
+      };
 
   var pollUrl = main.getAttribute("data-api-poll");
   var seenUrl = main.getAttribute("data-api-seen");
@@ -113,6 +141,11 @@
    * lost is retried with the same token; when the server reports the retry as
    * a duplicate, this is the text that actually committed. */
   var sendAttempt = null;
+  /* The comment this page's non-duplicate Send created, whose consuming id a
+   * later poll must not use to clear a note written since.  A duplicate names
+   * no comment, and an id a poll has already rendered needs no skip. */
+  var skipConsumingId = "";
+  var seenConsumingIds = Object.create(null);
   /* Set once the user picks a model, so a poll never overwrites a deliberate
    * choice with the model another tab stored. */
   var modelTouched = false;
@@ -574,10 +607,27 @@
     if (answers) {
       payload.answers = answers;
     }
+    /* Notes travel the same way: null until this page changes one, so a
+     * text-only save never overwrites another tab's snapshot.  The base is
+     * the newest comment this page knows, which the store compares against a
+     * human comment to refuse a tab that missed a Send. */
+    var notes = noteCards.snapshot(lastCommentId);
+    if (notes) {
+      payload.notes = notes;
+    }
     draftDirty = false;
     draftRunning = true;
     draftInFlight = Sym.postJSON(draftUrl, payload)
       .then(function (data) {
+        /* The store refuses a notes snapshot whose base is followed by a human
+         * comment.  The text is still saved, but saying "Saved" over a dropped
+         * snapshot would hide it; the next poll brings the new base, and its
+         * retryDraft saves the notes again. */
+        if (data && data.notes_saved === false) {
+          draftDirty = true;
+          Sym.showNotSaved("saved");
+          return false;
+        }
         Sym.showSaved("saved", data.saved_at);
         if (reply.value !== text) {
           draftDirty = true;
@@ -812,16 +862,36 @@
     if (!button || button.disabled) {
       return;
     }
-    var text = reply.value;
-    var body = questionCards.comment(text);
-    if (!body.trim()) {
-      Sym.showError("Write a reply first.");
-      reply.focus();
-      return;
-    }
     if (uploadBusy) {
       // A second file can still be queued or a remove can still be in flight.
       Sym.showError("Files are still uploading.");
+      return;
+    }
+    /* An open note editor is part of what this Send posts.  Commit it before
+     * the body and the attempt snapshot are built: a new or edited note is
+     * saved, an empty new note is cancelled, and an existing note emptied
+     * keeps the text it had, which is what Cancel does. */
+    noteCards.commitOpenEditor();
+    var text = reply.value;
+    /* Answers first, then the notes in reading order, then what the human
+     * typed.  questions.js's comment(text) appends the text itself, so it is
+     * asked for its blocks alone and the order is assembled here. */
+    var parts = [];
+    var answersBody = questionCards.comment("");
+    if (answersBody.trim()) {
+      parts.push(answersBody);
+    }
+    var notesBody = noteCards.comment();
+    if (notesBody.trim()) {
+      parts.push(notesBody);
+    }
+    if (text.trim()) {
+      parts.push(text);
+    }
+    var body = parts.join("\n\n");
+    if (!body.trim()) {
+      Sym.showError("Write a reply first.");
+      reply.focus();
       return;
     }
     sending = true;
@@ -830,8 +900,10 @@
       uploader.setLocked(true);
     }
     // The cards whose answers are in this body must not change mid-send: an
-    // edit made now would be discarded when the commit retires them.
+    // edit made now would be discarded when the commit retires them.  Notes
+    // follow the same rule.
     questionCards.setLocked(true);
+    noteCards.setLocked(true);
     applyBusyState();
     window.clearTimeout(draftTimer);
     draftDirty = false;
@@ -899,6 +971,20 @@
           // them from the finally for the next visit.
           draftDirty = true;
         }
+        /* A committed Send consumed the notes, original or duplicate alike,
+         * and the store cleared the stored copy in the same transaction.
+         * Clearing here leaves nothing for the poll that brings this Send's
+         * comment to clear, and marks the notes unchanged so no empty
+         * snapshot is written. */
+        noteCards.clear();
+        if (
+          data &&
+          !data.duplicate &&
+          data.comment_id &&
+          !seenConsumingIds[data.comment_id]
+        ) {
+          skipConsumingId = data.comment_id;
+        }
         if (pendingList) {
           pendingList.innerHTML = "";
           pendingList.hidden = true;
@@ -927,6 +1013,7 @@
           uploader.setLocked(false);
         }
         questionCards.setLocked(false);
+        noteCards.setLocked(false);
         applyBusyState();
         if (draftDirty) {
           saveDraft();
@@ -1357,6 +1444,31 @@
     } else if (!lastCommentId && data.last_comment_id) {
       lastCommentId = data.last_comment_id;
     }
+    /* A comment in this delta that consumed the composer cleared the stored
+     * notes in the same transaction.  This page's own Send already cleared its
+     * copy, so exactly that comment's id is skipped; another tab's Send still
+     * clears.  Ids are remembered so a comment a poll rendered before the Send
+     * response arrived is recognised as its own. */
+    var consuming = data.new_consuming_comment_ids || [];
+    consuming.forEach(function (commentId) {
+      if (commentId) {
+        seenConsumingIds[commentId] = true;
+      }
+    });
+    if (skipConsumingId) {
+      var own = consuming.indexOf(skipConsumingId);
+      if (own !== -1) {
+        consuming = consuming.slice(0, own).concat(consuming.slice(own + 1));
+        skipConsumingId = "";
+      }
+    }
+    if (consuming.length) {
+      noteCards.clear();
+    }
+    // A poll can append a reply the notes' stored comment ids name, so the
+    // cards are placed again; an anchored note whose DOM has not changed is
+    // left where it is.
+    noteCards.refresh();
     /* The summary of the newest agent reply is generated after the reply is
      * posted, so the entry was rendered with the first line of its text as
      * its label.  The poll carries the summary once it exists, and it replaces
@@ -1558,6 +1670,23 @@
     outline.update();
   };
   questionCards.refresh();
+  /* A note change is a draft change too.  questions.js's form validation is
+   * re-run because it is what makes a notes-only Send bypass the required
+   * textarea. */
+  noteCards.onChange = function () {
+    scheduleDraft();
+    questionCards.refresh();
+    outline.update();
+  };
+  /* An editor with text makes a notes-only Send possible before any note is
+   * saved, so the form validation must follow it as it opens, changes and
+   * closes. */
+  noteCards.onEditing = function () {
+    questionCards.refresh();
+  };
+  /* Cards are placed and their sections opened before the opening scroll, so
+   * the page settles at the right place. */
+  noteCards.refresh();
   // The server already marked the initial newest error alert; this also
   // normalizes a page whose flag is false.
   syncRetry();
@@ -1584,6 +1713,7 @@
       !uploadBusy &&
       !Sym.dictation.active &&
       !speechActive() &&
+      !noteCards.isEditing() &&
       !textFieldFocused() &&
       !(uploader && uploader.hasRetryableFailure())
     );

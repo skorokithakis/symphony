@@ -29,6 +29,7 @@ from symphony_linear.local_tracker import (
     LocalFile,
     LocalTicket,
     ReplyAnswers,
+    ReplyNotes,
     image_content_type,
 )
 from symphony_linear.tracker import TrackerError, TrackerNotFoundError
@@ -295,13 +296,16 @@ def api_ticket(request: Request) -> Response:
 
 
 def api_draft_text(request: Request) -> Response:
-    """Save the reply composer's text and card answers.
+    """Save the reply composer's text, card answers and notes.
 
-    Last save wins; there is no merge.  An absent ``answers`` key leaves the
-    stored answers alone, so the text-only autosave keeps working; a present
-    key is the page's whole snapshot, including an empty one, which is how
-    clearing the last answer is stored.  The answers are validated only for
-    shape and size: the page owns their meaning.
+    Last save wins; there is no merge.  An absent ``answers`` or ``notes`` key
+    leaves that stored snapshot alone, so the text-only autosave keeps
+    working; a present key is the page's whole snapshot, including an empty
+    one, which is how clearing the last answer or note is stored.  Both are
+    validated only for shape and size: the page owns their meaning.  The notes
+    snapshot is additionally refused by the store when a human comment newer
+    than its base exists, which is what stops a stale tab from restoring notes
+    a Send consumed.
     """
     ticket = _ticket(request)
     if ticket is None:
@@ -322,8 +326,24 @@ def api_draft_text(request: Request) -> Response:
             return _error("Bad request.", status=400)
         if len(answers.model_dump_json()) > _MAX_DRAFT_CHARS:
             return _error("The draft is too long.", status=413)
-    updated = request.app.store.set_reply_draft(ticket.id, text, answers)
-    return _json({"saved_at": updated.reply_draft_saved_at})
+    notes: ReplyNotes | None = None
+    if "notes" in payload:
+        try:
+            notes = ReplyNotes.model_validate(payload["notes"])
+        except ValidationError:
+            return _error("Bad request.", status=400)
+        if len(notes.model_dump_json()) > _MAX_DRAFT_CHARS:
+            return _error("The draft is too long.", status=413)
+    updated = request.app.store.set_reply_draft(ticket.id, text, answers, notes)
+    response: dict[str, object] = {"saved_at": updated.reply_draft_saved_at}
+    if notes is not None:
+        # The store refuses the snapshot, and keeps the stored list, when a
+        # human comment newer than its base exists.  The returned ticket is the
+        # state written inside that same transaction, so an equal snapshot
+        # means it was accepted.  An equal but refused snapshot needs no
+        # retry: the stored list already says what the page sent.
+        response["notes_saved"] = updated.reply_notes == notes
+    return _json(response)
 
 
 def api_seen(request: Request) -> Response:
@@ -386,11 +406,14 @@ def api_reply(request: Request) -> Response:
     # attempt's text is the one on the ticket, which may differ from this
     # request's body (a retry after a lost response, with edits in between).
     # The page uses that to decide whether clearing the textarea is safe.
-    # The accepted token is rotated for the same reason.
+    # The accepted token is rotated for the same reason.  `comment_id` is the
+    # comment this original attempt created; a duplicate names nothing, because
+    # its first attempt's comment belongs to a response this page may never see.
     return _json(
         {
             "token": secrets.token_urlsafe(24),
             "duplicate": comment is None,
+            "comment_id": comment.id if comment is not None else "",
         }
     )
 

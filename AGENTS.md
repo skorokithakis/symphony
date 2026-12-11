@@ -1601,6 +1601,65 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the card's **Next** button when it has one, otherwise blurring, which closes
   an Other or pencil input), Shift+Enter keeps only the free-text textarea's
   newline, and Ctrl/Meta+Enter is swallowed so it neither sends nor inserts.
+- **Notes on a passage of an agent reply are stored beside the draft too, and
+  assembled in the browser at Send after the answers.** `LocalTicket.reply_notes`
+  is a `ReplyNotes` model: `base_comment_id`, the newest comment the page had
+  when it saved, and `notes`, one `ReplyNote` per note (`id` minted by the page
+  so a reload restores the same card, the `comment_id` of the reply the passage
+  came from, `quote` as plain selected text, `text`, and `occurrence`, the
+  match of a repeated quote the note was written on). Notes belong to no
+  single reply, so a newer agent reply does not make them stale; the guard is a
+  human comment newer than `base_comment_id`, which refuses the whole snapshot
+  and keeps the stored list, because a consuming Send posts exactly such a
+  comment and a tab that missed it must not restore what the Send carried. The
+  poll also names the comments in its delta that consumed the composer
+  (`LocalComment.consumed_composer`), and the page clears its in-memory notes
+  and closes an open editor for one; a Retry or agent-API reply never consumes,
+  so it is never named and never clears notes. That clear drops the local copy
+  without marking it changed, so a later autosave never writes an empty
+  snapshot. A Send clears `reply_notes` with `reply_draft` and `reply_answers`,
+  and a duplicate Send also clears stored notes stale past their
+  `base_comment_id` (a human comment follows it), using the same predicate as
+  the draft guard, so a snapshot a Send already consumed cannot reappear on
+  reload; a newer snapshot based on the Send's own comment is kept.
+  The draft endpoint writes the snapshot only when the `notes` key is present:
+  absent leaves the stored list alone, so the text-only autosave and an older
+  client keep working, and present replaces it whole, an empty list included,
+  with the same 400 for a bad shape and 413 for oversize as the answers. Its
+  response carries `notes_saved`, false when the store refused the snapshot, so
+  the page shows its unsaved state instead of "Saved". The page gets it
+  as escaped JSON in `data-reply-notes`, and `static/notes.js` owns the notes
+  themselves, the floating Comment button, the inline editor, and re-anchoring:
+  it captures the quote by walking the selection with the same visible-text
+  filter it re-anchors by, so a drag across a section preview, a question card,
+  another note or a closed section's body is refused rather than quoted. It
+  finds the quote in the reply's rendered body with whitespace collapsed, at
+  the stored `occurrence` (falling back to the first match), and a miss leaves
+  the card at the end of that reply; the section that holds the anchored card's
+  block (the end of the selection) opens. The passage is painted with the CSS
+  Custom Highlight API, so the rendered Markdown is never touched and a
+  browser without the API shows no highlight. `ticket.js` resolves
+  `window.SymNotes` once into a do-nothing fallback like `Sym.outline`, because
+  a checkout update serves the old template with the new script; it takes the
+  snapshot for the autosave only after a note change on this page, appends the
+  notes' blocks after the answers' and before the typed text (each quote line
+  prefixed `> `, a blank line, then the note, with `*` in the quote replaced by
+  U+2217 by the bot-footer rule), and enables a notes-only Send through
+  `questions.js`'s `formnovalidate` (which asks `SymNotes.canSend()`, so an
+  editor with text counts before it is saved). It commits an open note editor
+  before building the body and locks the notes for the Send. A committed Send
+  clears every note, like the answers, and clears the store's copy in the same
+  transaction; a non-duplicate response names the new comment's id, and exactly
+  that id is skipped if a later poll reports it (an id a poll already rendered
+  arms no skip, and a duplicate arms none), so another tab's Send still clears.
+  A note written in that window saves under the stale base, is refused, and the
+  poll that brings the Send's own comment retries it under the new base.
+  A retry whose first attempt actually committed therefore loses a note edited
+  between the attempts, the same consequence the answers accept. The draft
+  response's `notes_saved` is how the page tells a refusal from a save: it
+  shows the unsaved state, and `Sym.flushDraft` returns false for it so leaving
+  the page does not act as if it saved. An open editor blocks the auto-reload.
+  The notes models ignore unknown keys, like every ticket model.
 - **The web UI server is wired in `cli.py`, not the orchestrator.**
   `cli.main` builds `WebUIServer` from the `LocalTracker`'s store and the
   shared `StateManager`, starts it just before `orchestrator.run()`, and stops

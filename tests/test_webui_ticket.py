@@ -310,6 +310,26 @@ class TestTicketPage:
         # Notices have no stored body of their own, so they get no control.
         assert text.count('aria-label="Copy the Markdown"') == 3
 
+    def test_the_note_script_and_composer_count_load_with_the_composer(
+        self, tmp_path: Path
+    ) -> None:
+        # notes.js must run before ticket.js, which asks SymNotes for the
+        # snapshot it autosaves and the blocks it sends.  The count line is
+        # only on a page with a composer, because a note can only be written
+        # while a reply can be sent.
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            page = _page(port, ticket.id)
+            tracker.store.set_state(ticket.id, STATE_DONE)
+            finished = _page(port, ticket.id)
+
+        script = re.compile(r'<script src="/static/notes\.js\?v=\d+" defer></script>')
+        assert script.search(page) is not None
+        assert page.index("notes.js") < page.index("ticket.js")
+        assert '<p class="note-count" id="note-count" hidden></p>' in page
+        assert script.search(finished) is not None
+        assert 'id="note-count"' not in finished
+
     def test_draft_redirects_to_the_editor(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = tracker.store.create_draft(description="draft")

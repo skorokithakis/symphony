@@ -340,7 +340,7 @@ stays unanswered, and clearing an answer keeps it cleared. Answers belong to
 that agent reply and are ignored once a newer reply arrives or a human message
 follows it.
 Send posts one comment: each answered question as a quote, then its answers,
-then whatever you wrote in the reply box. The box may be empty when at least one
+then any [reply notes](#reply-notes), then whatever you wrote in the reply box. The box may be empty when at least one
 question is answered. Sending clears both the answers and the reply text, and
 the cards become static again until the agent replies.
 
@@ -348,6 +348,38 @@ The request is one fixed sentence at the end of every message the daemon sends
 to the agent. It is not configurable, and it is sent only by the web UI
 backend. An agent can still ignore it; the reply is then ordinary prose, as
 before.
+
+## Reply notes
+
+You can comment on a passage of an agent reply. Select text in the reply and a
+**Comment** button appears below the selection, where the phone's own selection
+menu does not cover it. Tap it and an editor opens under the paragraph that
+holds the end of the selection, with one clipped line of the passage above a
+note field. **Add note** turns it into a card in the same place, showing that
+line of the passage and the note; tap the card to edit it, or the x to delete
+it. The passage stays highlighted while its note exists. A selection counts
+only inside a reply's own text: you cannot note a human message, a daemon
+notice, a section preview, a question card or the composer, and dragging across
+one of those quotes only the reply text it crosses; a drag that passes through
+a closed section's body is ignored.
+
+Notes are saved with the reply draft on the server, so a reload or another
+device sees them. They may sit on any reply and survive a newer one. When the
+page loads, and whenever a poll brings new replies, it finds each passage again
+in the rendered reply; when the same words appear more than once it restores
+the occurrence you selected, a closed section that holds a note opens, and a
+passage it cannot find leaves the card at the end of that reply. Browsers
+without the CSS Custom Highlight API show the cards and skip the highlight.
+
+While you have notes, a line above the composer says how many will be sent.
+Send works with only notes and no text, and it includes a note you were still
+editing. It posts one comment: your question answers first, then each note in
+reading order as its passage quoted line by line followed by the note, then the
+text you typed. Sending clears the notes with the draft. A tab that had notes
+open when another tab sent them drops its copy when the poll shows that Send,
+so notes a Send carried never come back. If a Send's response is lost and you
+retry, the notes clear even when the retry turns out to be a duplicate, because
+the first attempt may have sent them; a note edited since is lost.
 
 ## Projects
 

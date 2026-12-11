@@ -8,6 +8,7 @@ POST, "last save wins" for the two autosaves, and the append-only poll.
 
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from symphony_linear.local_tracker import (
     STATE_QA,
     LocalTracker,
     ReplyAnswers,
+    ReplyNotes,
 )
 from symphony_linear.presence import TicketPresence
 from symphony_linear.state import TicketStatus
@@ -75,6 +77,14 @@ def _home(port: int) -> str:
     status, _headers, body = _request(port, "GET", "/")
     assert status == 200
     return body.decode()
+
+
+def _reply_notes_from_page(page: str) -> Any:
+    """Return the ``data-reply-notes`` snapshot as the browser would parse it."""
+    marker = 'data-reply-notes="'
+    start = page.index(marker) + len(marker)
+    raw = page[start : page.index('"', start)]
+    return json.loads(html.unescape(raw))
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +244,27 @@ class TestTicketPoll:
         assert "second, human" in data["entries_html"]
         assert "first reply" not in data["entries_html"]
         assert data["last_comment_id"] == second.id
+
+    def test_the_poll_names_only_the_comments_that_consumed_the_composer(
+        self, tmp_path: Path
+    ) -> None:
+        # The page clears its notes for one of these unless it posted the
+        # comment itself.  Retry and the agent API leave the composer alone, so
+        # naming them would silently discard notes they never touched.
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            agent = tracker.post_comment(ticket.id, "a reply", "final")
+            sent = tracker.store.add_human_comment_once(
+                ticket.id, "sent", token="send-token", consume_composer=True
+            )
+            tracker.store.add_human_comment_once(
+                ticket.id, "Retry.", token="retry-token", consume_composer=False
+            )
+            assert sent is not None
+
+            data = _get_json(port, f"/api/tickets/{ticket.id}?after={agent.id}")
+
+        assert data["new_consuming_comment_ids"] == [sent.id]
 
     def test_the_anchor_selects_the_delta(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
@@ -666,6 +697,143 @@ class TestReplyDraftApi:
         assert stored.reply_answers is None
         assert stored.reply_draft == ""
 
+    def test_the_reply_notes_are_saved_with_the_draft_and_kept_when_absent(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            agent = tracker.store.add_comment(ticket.id, "agent reply", kind="final")
+            snapshot = {
+                "base_comment_id": agent.id,
+                "notes": [
+                    {
+                        "id": "n1",
+                        "comment_id": agent.id,
+                        "quote": "the passage",
+                        "text": "my note",
+                        "occurrence": 2,
+                    }
+                ],
+            }
+            path = f"/api/tickets/{ticket.id}/draft"
+
+            with_notes, saved_payload = _post_json(
+                port, path, {"text": "a note", "notes": snapshot}
+            )
+            saved = tracker.store.get(ticket.id)
+
+            without_notes, _payload = _post_json(port, path, {"text": "a longer note"})
+            kept = tracker.store.get(ticket.id)
+
+            cleared, _payload = _post_json(
+                port,
+                path,
+                {"text": "a longer note", "notes": {"base_comment_id": agent.id}},
+            )
+            after = tracker.store.get(ticket.id)
+
+            page = _request(port, "GET", f"/tickets/{ticket.id}")[2].decode()
+
+        assert with_notes == 200
+        assert saved_payload["notes_saved"] is True
+        assert saved is not None
+        assert saved.reply_notes is not None
+        assert saved.reply_notes == ReplyNotes.model_validate(snapshot)
+        assert saved.reply_notes.notes[0].occurrence == 2
+        # The text-only autosave must not wipe the notes beside it.
+        assert without_notes == 200
+        assert kept is not None
+        assert kept.reply_draft == "a longer note"
+        assert kept.reply_notes == saved.reply_notes
+        # A present snapshot replaces the stored list, an empty one included.
+        assert cleared == 200
+        assert after is not None
+        assert after.reply_notes == ReplyNotes(base_comment_id=agent.id)
+        # The page restores the snapshot from the escaped JSON attribute.
+        assert _reply_notes_from_page(page) == {
+            "base_comment_id": agent.id,
+            "notes": [],
+        }
+
+    def test_a_refused_notes_snapshot_is_reported_to_the_page(
+        self, tmp_path: Path
+    ) -> None:
+        # The text still saves, so a 200 alone would let the page say "Saved"
+        # over notes the store dropped.  The page uses this flag to show the
+        # unsaved state instead.
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            agent = tracker.store.add_comment(ticket.id, "agent reply", kind="final")
+            snapshot = {
+                "base_comment_id": agent.id,
+                "notes": [
+                    {"id": "n1", "comment_id": agent.id, "quote": "q", "text": "t"}
+                ],
+            }
+            path = f"/api/tickets/{ticket.id}/draft"
+            first, _payload = _post_json(port, path, {"text": "", "notes": snapshot})
+
+            # Another tab's Send posts a comment and clears the notes; this
+            # page's snapshot still names the old base, so it is refused.
+            tracker.store.add_human_comment_once(
+                ticket.id, "sent", token="send-token", consume_composer=True
+            )
+            refused, refused_payload = _post_json(
+                port, path, {"text": "still typing", "notes": snapshot}
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert first == refused == 200
+        assert refused_payload["notes_saved"] is False
+        assert stored is not None
+        assert stored.reply_notes is None
+        assert stored.reply_draft == "still typing"
+
+    def test_malformed_notes_are_rejected(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            path = f"/api/tickets/{ticket.id}/draft"
+            malformed: list[dict[str, Any]] = [
+                {"notes": {"notes": [{"quote": "q"}]}},
+                {"notes": {"base_comment_id": "c-agent", "notes": "none"}},
+                {
+                    "notes": {
+                        "base_comment_id": "c-agent",
+                        "notes": [
+                            {"id": "n1", "comment_id": "c-agent", "occurrence": -1}
+                        ],
+                    }
+                },
+            ]
+            statuses = [
+                _post_json(port, path, {"text": "note", **payload})[0]
+                for payload in malformed
+            ]
+            oversized, _payload = _post_json(
+                port,
+                path,
+                {
+                    "text": "note",
+                    "notes": {
+                        "notes": [
+                            {
+                                "id": "n1",
+                                "comment_id": "c-agent",
+                                "quote": "q",
+                                "text": "x" * 200_001,
+                            }
+                        ]
+                    },
+                },
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert statuses == [400, 400, 400]
+        assert oversized == 413
+        assert stored is not None
+        assert stored.reply_notes is None
+        assert stored.reply_draft == ""
+
     def test_sending_clears_the_draft_and_rotates_the_token(
         self, tmp_path: Path
     ) -> None:
@@ -688,6 +856,8 @@ class TestReplyDraftApi:
         assert old_token in stored.accepted_send_tokens
         assert payload["token"] != old_token
         assert payload["duplicate"] is False
+        # The page skips exactly this comment's consuming id in its polls.
+        assert payload["comment_id"] == stored.comments[0].id
         wake.assert_called_once()
 
     def test_a_reused_token_does_not_post_twice(self, tmp_path: Path) -> None:
@@ -709,6 +879,8 @@ class TestReplyDraftApi:
         # textarea on the strength of that response.
         assert second["duplicate"] is True
         assert second["token"] != first["token"]
+        # A duplicate names no comment, so the page arms no skip.
+        assert second["comment_id"] == ""
         assert stored is not None
         assert [c.body for c in stored.comments] == ["hello"]
 

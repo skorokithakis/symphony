@@ -3,7 +3,7 @@
 
 {% block title %}{{ page.ticket.id }} · {{ page.title }} · Symphony{% endblock %}
 
-{% block scripts %}<script src="{{ static_url('lists.js') }}" defer></script><script src="{{ static_url('upload.js') }}" defer></script><script src="{{ static_url('questions.js') }}" defer></script><script src="{{ static_url('outline.js') }}" defer></script><script src="{{ static_url('ticket.js') }}" defer></script>{% if dictation_enabled %}<script src="{{ static_url('dictation.js') }}" defer></script>{% endif %}{% if speech_enabled %}<script src="{{ static_url('speech.js') }}" defer></script>{% endif %}{% endblock %}
+{% block scripts %}<script src="{{ static_url('lists.js') }}" defer></script><script src="{{ static_url('upload.js') }}" defer></script><script src="{{ static_url('questions.js') }}" defer></script><script src="{{ static_url('notes.js') }}" defer></script><script src="{{ static_url('outline.js') }}" defer></script><script src="{{ static_url('ticket.js') }}" defer></script>{% if dictation_enabled %}<script src="{{ static_url('dictation.js') }}" defer></script>{% endif %}{% if speech_enabled %}<script src="{{ static_url('speech.js') }}" defer></script>{% endif %}{% endblock %}
 
 {% block content %}
 <header class="bar">
@@ -20,7 +20,8 @@
       data-api-draft="/api/tickets/{{ page.ticket.id }}/draft"
       data-api-upload="/api/tickets/{{ page.ticket.id }}/files"
       data-retry-flag="{{ 1 if page.retry else 0 }}"
-      data-reply-answers="{{ page.reply_answers_json }}">
+      data-reply-answers="{{ page.reply_answers_json }}"
+      data-reply-notes="{{ page.reply_notes_json }}">
   <header class="thead">
     <div class="thead-top">
       <a class="back" href="/" aria-label="Back to tickets"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4l-6 6 6 6"></path></svg><span class="back-t">Tickets</span>{{ needs_input_dot(needs_input_count) }}</a>
@@ -93,6 +94,7 @@
     <input type="hidden" name="token" value="{{ page.token }}">
     <input type="hidden" name="retry_token" value="{{ page.retry_token }}">
     <ul class="files" id="pending-files" data-target="reply"{% if not page.pending_files %} hidden{% endif %}>{{ pending_files(page.pending_files, "reply") }}</ul>
+    <p class="note-count" id="note-count" hidden></p>
     <label class="sr" for="reply">Reply</label>
     <textarea id="reply" name="body" rows="3" required placeholder="Write a reply. You can also write notes while the agent works.">{% if page.reply_draft.startswith("\n") %}&#10;{% endif %}{{ page.reply_draft }}</textarea>
     <div class="composer-foot">

@@ -1245,6 +1245,72 @@ body.sym { min-height: 100svh; }
   .md .qcard-mark .qcard-num { display: block; }
   .md .qcard-opt.is-picked .qcard-mark { color: var(--on-accent); }
 }
+/* Notes on a passage of an agent reply.  The passage is painted with the CSS
+   Custom Highlight API, which leaves the rendered Markdown untouched; a
+   browser without the API shows no highlight and everything else still works.
+   The card sits under the block that holds the end of the selection, so it
+   reads as an annotation of that paragraph at every width. */
+::highlight(symphony-note) {
+  background-color: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.note-card, .note-editor {
+  display: flex; flex-direction: column; gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--rule); border-left: 3px solid var(--accent);
+  border-radius: var(--r2); background: var(--surface); box-shadow: var(--shadow-1);
+  font-size: var(--t-sm); line-height: 1.45;
+}
+.note-card { cursor: pointer; }
+.note-card:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* A Send in flight locks the notes it is about to post, like the cards and
+   the uploader: the dimming says an edit now would not be in the body. */
+.note-card.is-locked, .note-editor.is-locked { opacity: 0.7; }
+.note-head { display: flex; align-items: center; gap: var(--s2); min-height: 24px; }
+.note-who {
+  appearance: none; margin: 0; padding: 0; border: 0; background: none;
+  font: 700 var(--t-xs)/1.4 var(--font-text); color: var(--ink-2);
+  cursor: pointer;
+}
+.note-who:hover { color: var(--ink); }
+.note-who:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.note-del { width: 32px; min-height: 32px; height: 32px; margin-left: auto; color: var(--ink-3); }
+.note-del:hover { color: var(--danger); }
+/* One line of the passage: the card already shows the whole note, and the
+   quote only has to say what it is about. */
+.note-quote {
+  color: var(--ink-3); border-left: 2px solid var(--rule-2); padding-left: var(--s2);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.note-text { white-space: pre-wrap; overflow-wrap: break-word; }
+.note-editor { cursor: default; }
+/* An editor can sit at the very end of the thread, where the sticky composer
+   leaves no room to scroll it into view; the extra scroll space exists only
+   while one is open.  The previous/next message arrows float over the same
+   strip, so they are hidden rather than covering the editor's buttons. */
+.ticket:has(.note-editor) .thread { padding-bottom: 50vh; }
+.ticket:has(.note-editor) .thread-nav { display: none; }
+.note-editor textarea {
+  width: 100%; min-height: calc(var(--tap) + 1.4em); padding: var(--s2);
+  border: 1px solid var(--rule-2); border-radius: var(--r1);
+  background: var(--paper); color: var(--ink);
+  font: var(--t-md)/1.45 var(--font-text); resize: vertical;
+}
+.note-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
+/* The Comment pill floats below the end of the selection, where the phone's
+   own selection menu (above the selection) cannot cover it.  ticket.js sets
+   its fixed position, since only it can know where the selection ended. */
+.note-btn {
+  position: fixed; z-index: 4;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 36px; padding: 0 var(--s3);
+  border: 0; border-radius: var(--r-round);
+  background: var(--ink); color: var(--paper); box-shadow: var(--shadow-2);
+  font: 600 var(--t-sm)/1 var(--font-text); cursor: pointer;
+}
+.note-btn[hidden] { display: none; }
+.note-btn:active { transform: scale(0.97); }
+.note-count { font: 400 var(--t-xs)/1.4 var(--font-mono); color: var(--ink-3); }
+
 /* Markdown images stay inside the reading column.  Their own dimensions
    decide the rest, so an image smaller than the column is not upscaled; the
    lightbox in app.js opens the full-size source. */
