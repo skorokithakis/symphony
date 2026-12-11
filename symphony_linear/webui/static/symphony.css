@@ -2353,14 +2353,19 @@ dialog.confirm:not([open]) { display: none; }
 /* The ticket this file belongs to is the only way back, so its label shows
    on the phone too, where the ticket page hides its own behind an icon. */
 .vhead-top .back-t { display: inline; }
+/* A long ticket title wraps here, so the link grows with it instead of
+   keeping the one-line tap height and spilling into the file name below. */
+.vhead-top .back { height: auto; min-height: var(--tap); padding-block: 6px; line-height: 1.35; }
 .vtitle {
   font: 700 var(--t-lg)/var(--lh-tight) var(--font-mono);
   overflow-wrap: anywhere;
 }
 .vmeta { font-size: var(--t-sm); color: var(--ink-2); }
+.vmeta a { color: var(--link); }
 .vtools { display: flex; flex-wrap: wrap; gap: var(--s1); margin-top: var(--s2); }
 .vtools .btn { gap: var(--s1); padding-inline: 12px; }
 .vbody { padding-top: var(--s5); }
+.vbody--model { padding-top: var(--s4); }
 .vnote { font-size: var(--t-md); color: var(--ink-2); }
 
 /* Plain text and diffs: wrapped, never sideways-scrolling, because a long
@@ -2391,9 +2396,13 @@ dialog.confirm:not([open]) { display: none; }
    tall enough to orbit in, without the page scrolling inside a panel that
    scrolls.  It keeps the panel's surface and border so the model's own
    background does not sit on the page's. */
+/* The ground is light grey in both themes on purpose: the component's ground
+   shadow (shadow-intensity) is dark, and on the dark theme's near-black
+   --sunken it could not be seen at all.  A bright box on a dark page was
+   accepted as the price of a visible ground. */
 .vmodel {
   display: block; width: 100%; height: min(60dvh, 640px); min-height: 320px;
-  background: var(--sunken); border: 1px solid var(--rule); border-radius: var(--r2);
+  background: #d9d9e6; border: 1px solid var(--rule); border-radius: var(--r2);
 }
 /* Unwrapped: one line to a row.  viewer.js sets data-wrap on <main> from
    the Wrap toggle.  The <pre> becomes the scroller, so the toolbar and the

@@ -38,11 +38,12 @@
       <a class="back" href="/tickets/{{ page.ticket_id }}"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4l-6 6 6 6"></path></svg><span class="back-t">{{ page.ticket_id }} · {{ page.ticket_title }}</span></a>
     </div>
     <h1 class="vtitle">{{ page.name }}</h1>
-    <p class="vmeta">{{ page.kind_label }} · {{ page.size }}</p>
+    {# A model has no text to copy, no raw view and nothing to wrap, so its
+       one action, Download, is a link in this line instead of a toolbar row
+       holding a single button. #}
+    <p class="vmeta">{{ page.kind_label }} · {{ page.size }}{% if page.model %} · <a href="{{ page.download_url }}">Download</a>{% endif %}</p>
+    {% if not page.model %}
     <div class="vtools">
-      {# A model has no text to copy, no raw view and nothing to wrap: the
-         component is the whole page body, and the binary stays a download. #}
-      {% if not page.model %}
       {% if not page.too_large %}
       <button class="btn" type="button" data-view-copy="{{ page.copy_kind }}"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg>Copy</button>
       {% if page.source is not none %}<button class="btn" type="button" data-view-copy="source"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg>Copy raw</button>{% endif %}
@@ -53,9 +54,9 @@
       {% if page.wrappable %}<button class="btn" type="button" id="view-wrap" aria-pressed="true" hidden>Wrap</button>{% endif %}
       {% endif %}
       <a class="btn btn--quiet" href="{{ page.raw_url }}">Raw</a>
-      {% endif %}
       <a class="btn btn--quiet" href="{{ page.download_url }}">Download</a>
     </div>
+    {% endif %}
   </header>
   {# The Wrap toggle's script.  It is loaded here, without defer, only on the
      pages that have the toggle: a synchronous script that follows the
@@ -80,7 +81,7 @@
      visible floor, and a grid would mean replacing it with raw three.js.  The
      element is the page body, and the stylesheet gives it a height at every
      width. #}
-  <div class="vbody"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" shadow-intensity="1" alt="{{ page.name }}"></model-viewer></div>
+  <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" shadow-intensity="1" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,
      because inside a script the Markdown would be JavaScript, not text; Jinja
