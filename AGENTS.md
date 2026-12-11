@@ -1400,9 +1400,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `@google/model-viewer@4.4.0` from jsDelivr with a pinned SRI hash,
   `crossorigin="anonymous"` and `referrerpolicy="no-referrer"`. Its response
   is also the only one with a derived policy: `_model_csp` takes
-  `request.app.csp` and adds `https://cdn.jsdelivr.net` to `script-src` and
-  `blob:` to `img-src` and `connect-src` (three.js decodes a GLB's embedded
-  textures through `createObjectURL`), the same pattern as
+  `request.app.csp` and adds `https://cdn.jsdelivr.net` to `script-src`, the
+  sha256 of the component's one shadow `<style>` block to `style-src`
+  (without it the model draws outside its empty box; recompute it with the SRI
+  hash on any version change), and `blob:` to `img-src` and `connect-src`
+  (three.js decodes a GLB's embedded textures through `createObjectURL`), the
+  same pattern as
   `push._service_worker_csp`, so every other response's policy is byte for
   byte unchanged. Accepted limits: the viewing browser needs internet access,
   and a Draco- or KTX2-compressed GLB fails because its decoder comes from

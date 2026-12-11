@@ -55,14 +55,24 @@ MODEL_VIEWER_SCRIPT_INTEGRITY = (
     "sha384-wjsPzEO+lXOf7d9csIDfAQpPt2OKuUU3m0K9qsdKIuzX4N8czSF6hdh23eAbZa3p"
 )
 
-#: The three directives the model page widens.  ``script-src`` gains the CDN,
+#: The directives the model page widens.  ``script-src`` gains the CDN,
+#: ``style-src`` the component's stylesheet hash (see below),
 #: and three.js decodes a GLB's embedded textures and fetches its side data
 #: through ``blob:`` URLs, which ``img-src`` and ``connect-src`` must allow.
 #: The rest of the policy is the server's own, so every other response keeps it
 #: byte for byte (the same pattern as ``push._service_worker_csp``).
 _MODEL_SCRIPT_SRC = "script-src 'self';"
+_MODEL_STYLE_SRC = "style-src 'self';"
 _MODEL_IMG_SRC = "img-src 'self';"
 _MODEL_CONNECT_SRC = "connect-src 'self'"
+
+#: The component keeps its layout rules (its own size, and the canvas held
+#: inside it) in one inline ``<style>`` block in its shadow template, which
+#: ``style-src 'self'`` blocks: the model then draws outside its empty box.
+#: This is the sha256 of that block's text in the pinned 4.4.0 build, so it
+#: must be recomputed together with ``MODEL_VIEWER_SCRIPT_INTEGRITY``.  A hash
+#: rather than ``'unsafe-inline'`` keeps every other inline style blocked.
+MODEL_VIEWER_STYLE_HASH = "'sha256-PXtZZkJMMyc18o/DN1ZEFOJ2qEGq95IQbVaJFMOXOb0='"
 
 #: The most diff lines the page renders.  Every line is one element with
 #: its own background, and a patch of a vendored dependency or a lock file can
@@ -254,8 +264,9 @@ def _stored_size(request: Request, ticket_id: str, stored_name: str) -> int | No
 def _model_csp(base: str) -> str:
     """Return the server's policy with the model viewer's sources allowed.
 
-    The page loads the component from jsDelivr and three.js decodes the GLB's
-    embedded textures through ``blob:`` URLs.  Only the three directives that
+    The page loads the component from jsDelivr, the component's shadow
+    stylesheet is allowed by its hash, and three.js decodes the GLB's
+    embedded textures through ``blob:`` URLs.  Only the four directives that
     need widening are touched; the rest of the policy, and every other
     response, stays byte for byte identical.
     """
@@ -263,6 +274,7 @@ def _model_csp(base: str) -> str:
         base.replace(
             _MODEL_SCRIPT_SRC, "script-src 'self' https://cdn.jsdelivr.net;", 1
         )
+        .replace(_MODEL_STYLE_SRC, f"style-src 'self' {MODEL_VIEWER_STYLE_HASH};", 1)
         .replace(_MODEL_IMG_SRC, "img-src 'self' blob:;", 1)
         .replace(_MODEL_CONNECT_SRC, "connect-src 'self' blob:", 1)
     )

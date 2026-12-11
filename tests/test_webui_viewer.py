@@ -23,6 +23,7 @@ from symphony_linear.webui.viewer import (
     MAX_DIFF_LINES,
     MAX_VIEW_BYTES,
     MODEL_VIEWER_SCRIPT_INTEGRITY,
+    MODEL_VIEWER_STYLE_HASH,
     MODEL_VIEWER_SCRIPT_URL,
     diff_lines,
     serve_viewer,
@@ -287,7 +288,7 @@ def test_a_model_page_reads_no_bytes_and_widens_only_its_policy(
 
     store.read_file.assert_not_called()
     assert response.status == 200
-    # Only the three directives that need it move; the rest of the policy is
+    # Only the four directives that need it move; the rest of the policy is
     # the server's, byte for byte.  The page's markup is the server test's
     # business.
     assert response.csp is not None
@@ -295,6 +296,7 @@ def test_a_model_page_reads_no_bytes_and_widens_only_its_policy(
         response.csp.replace(
             "script-src 'self' https://cdn.jsdelivr.net;", "script-src 'self';"
         )
+        .replace(f"style-src 'self' {MODEL_VIEWER_STYLE_HASH};", "style-src 'self';")
         .replace("img-src 'self' blob:;", "img-src 'self';")
         .replace("connect-src 'self' blob:;", "connect-src 'self';")
         == _BASE_POLICY
