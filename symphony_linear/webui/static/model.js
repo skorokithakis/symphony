@@ -42,8 +42,8 @@
   var FADE_START = 0.45;
   // Linear RGB.  The lighter minor grey and the darker heavy grey both read
   // on the #d9d9e6 ground.
-  var MINOR_COLOUR = [0.45, 0.45, 0.53];
-  var MAJOR_COLOUR = [0.32, 0.32, 0.4];
+  var MINOR_COLOUR = [0.6, 0.6, 0.68];
+  var MAJOR_COLOUR = [0.45, 0.45, 0.53];
 
   var viewer = document.querySelector("model-viewer");
   var label = document.querySelector(".vgrid");
