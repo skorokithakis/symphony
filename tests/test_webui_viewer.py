@@ -540,7 +540,7 @@ class TestViewerRoutes:
         assert (
             f'<model-viewer class="vmodel" src="/files/SYM-1/{name}" '
             'camera-controls touch-action="none" camera-orbit="30deg 60deg 130%" '
-            'max-camera-orbit="auto auto 250%" '
+            'max-camera-orbit="auto auto 150%" '
             'alt="chair.glb">' in text
         )
         # The ground shadow drew a dark band across the grid; the grid is the

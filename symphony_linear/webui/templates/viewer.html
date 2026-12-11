@@ -88,11 +88,11 @@
      vertical and 30 degrees around, so a flat model reads from above at an
      angle.  The radius starts at 130% of the fitted one, because the tight
      default framing felt cramped.  max-camera-orbit caps zooming out at
-     250%: the component's own limit is about 105%, which felt cramped, and
-     400% went too far.  The
+     150%: the component's own limit is about 105%, which felt cramped, and
+     250% and 400% went too far.  The
      element is the page body, and the stylesheet gives it a height at every
      width. #}
-  <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" camera-orbit="30deg 60deg 130%" max-camera-orbit="auto auto 250%" alt="{{ page.name }}"></model-viewer></div>
+  <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" camera-orbit="30deg 60deg 130%" max-camera-orbit="auto auto 150%" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,
      because inside a script the Markdown would be JavaScript, not text; Jinja
