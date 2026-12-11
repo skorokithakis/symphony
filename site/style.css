@@ -410,9 +410,17 @@ h2 {
   animation-play-state: paused;
 }
 
+/* The screenshots start at the page's first row, but the screen's rounded
+   corners would cut off its ends (the back arrow and the state tag). A strip
+   above the screenshot stands in for a status bar. content-box makes the
+   aspect ratio apply to the screenshot area alone, so the strip adds height
+   instead of cropping the bottom of every frame. */
 .screen {
+  --status-bar: 24px;
   position: relative;
   overflow: hidden;
+  box-sizing: content-box;
+  padding-top: var(--status-bar);
   aspect-ratio: 780 / 1688;
   border-radius: 37px;
   background: var(--screen);
@@ -421,10 +429,10 @@ h2 {
 
 .frame {
   position: absolute;
-  inset: 0;
+  inset: var(--status-bar) 0 0;
   display: block;
   width: 100%;
-  height: 100%;
+  height: calc(100% - var(--status-bar));
   object-fit: cover;
   opacity: 0;
 }
