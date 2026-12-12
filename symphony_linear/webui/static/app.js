@@ -703,38 +703,130 @@
   var lightbox = document.getElementById("lightbox");
   if (lightbox) {
     var lightboxImage = lightbox.querySelector("img");
+    // The element the dialog was last opened from, so the arrows can step to
+    // its neighbour.  It is the resolved candidate, not the raw click target:
+    // a thumbnail click lands on the <img> inside the button, which is not
+    // itself in the list.
+    var lightboxOrigin = null;
+    /* What one element shows in the dialog, or null if it opens nothing.  The
+       click handler and the arrow keys share this one rule, or they would drift
+       apart about which images are in the set.  `element` is the candidate
+       itself: an image inside a [data-lightbox] button resolves to the button,
+       which is what a list of candidates holds. */
+    function lightboxTarget(element) {
+      var trigger = element.closest("[data-lightbox]");
+      if (trigger) {
+        return {
+          element: trigger,
+          source: trigger.getAttribute("data-lightbox") || "",
+          alt: trigger.getAttribute("aria-label") || "",
+        };
+      }
+      if (!element.matches(".md img")) {
+        return null;
+      }
+      // Agent Markdown can hold an image URL the parser refuses (a port over
+      // 65535, say).  The arrows scan every image on the page, so a throw here
+      // would stop navigation between all the valid ones.
+      var resolved;
+      try {
+        resolved = new URL(
+          element.getAttribute("src") || "",
+          window.location.href
+        );
+      } catch (error) {
+        return null;
+      }
+      if (resolved.origin !== window.location.origin) {
+        return null;
+      }
+      return {
+        element: element,
+        source: resolved.href,
+        alt: element.getAttribute("alt") || "",
+      };
+    }
+    /* Every image the dialog can show, in document order, read at the moment
+       it is wanted: the poll appends entries while the dialog is open, so a
+       list cached at open time would miss them.  An image nested in a trigger
+       resolves to that trigger, and the identity check drops it, so the same
+       picture is never two stops.  Images in collapsed sections are found
+       too, because nothing here looks at layout. */
+    function lightboxEntries() {
+      var found = [];
+      var nodes = document.querySelectorAll("[data-lightbox], .md img");
+      for (var i = 0; i < nodes.length; i++) {
+        var target = lightboxTarget(nodes[i]);
+        if (target && target.element === nodes[i]) {
+          found.push(target);
+        }
+      }
+      return found;
+    }
+    function setLightboxImage(target) {
+      if (lightboxImage) {
+        lightboxImage.src = target.source;
+        lightboxImage.alt = target.alt;
+      }
+    }
     document.addEventListener("click", function (event) {
       if (event.target === lightbox) {
         lightbox.close();
         return;
       }
-      var trigger = event.target.closest("[data-lightbox]");
-      var source;
-      var alt;
-      if (trigger) {
-        source = trigger.getAttribute("data-lightbox") || "";
-        alt = trigger.getAttribute("aria-label") || "";
-      } else if (event.target.matches(".md img")) {
-        var resolved = new URL(
-          event.target.getAttribute("src") || "",
-          window.location.href
-        );
-        if (resolved.origin !== window.location.origin) {
-          return;
-        }
-        source = resolved.href;
-        alt = event.target.getAttribute("alt") || "";
-        event.preventDefault();
-      } else {
+      var target = lightboxTarget(event.target);
+      if (!target) {
         return;
       }
-      if (lightboxImage) {
-        lightboxImage.src = source;
-        lightboxImage.alt = alt;
+      // A Markdown image is often wrapped in a link, so its click must not
+      // navigate as well; a thumbnail button has nothing to navigate.
+      if (!event.target.closest("[data-lightbox]")) {
+        event.preventDefault();
       }
+      lightboxOrigin = target.element;
+      setLightboxImage(target);
       if (typeof lightbox.showModal === "function") {
         lightbox.showModal();
       }
+    });
+    /* Arrows step through the images without wrapping at either end.  The
+       handler is on the document and gated on the dialog being open, rather
+       than on the dialog itself, because a browser that leaves focus on the
+       body after showModal() would never deliver the key to the dialog.
+       app.js's page shortcuts stay out of dialogs as they always have.
+       Alt+Left and Alt+Right are browser history, which is why a modified
+       arrow is left alone. */
+    document.addEventListener("keydown", function (event) {
+      if (!lightbox.open) {
+        return;
+      }
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+        return;
+      }
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      var entries = lightboxEntries();
+      var index = -1;
+      for (var i = 0; i < entries.length; i++) {
+        if (entries[i].element === lightboxOrigin) {
+          index = i;
+          break;
+        }
+      }
+      // The poll can replace the entry the dialog was opened from (live steps
+      // are rebuilt every few seconds), and then nothing says where in the
+      // list to count from.
+      if (index === -1) {
+        return;
+      }
+      var next = entries[index + (event.key === "ArrowLeft" ? -1 : 1)];
+      if (!next) {
+        return;
+      }
+      event.preventDefault();
+      lightboxOrigin = next.element;
+      setLightboxImage(next);
     });
   }
 
