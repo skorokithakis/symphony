@@ -43,11 +43,14 @@ from symphony_linear.opencode import (
     OpenCodeTimeout,
 )
 from symphony_linear.orchestrator import (
+    MAX_INSTALLATION_INSTRUCTIONS_BYTES,
     SECRETS_FILE_NOTE,
+    InstallationInstructionsError,
     Orchestrator,
     _ActiveServe,
     _IGNORED_COMMENT_BODY,
     _format_comments_message,
+    _read_installation_instructions,
     _tidy_setup_failure,
     _agent_callables,
 )
@@ -520,6 +523,21 @@ class TestPostFinalMessageRetry:
 
 
 # ---------------------------------------------------------------------------
+# Installation instructions
+# ---------------------------------------------------------------------------
+
+
+class TestInstallationInstructions:
+    def test_read_error_is_reported_as_installation_error(self, tmp_path: Path) -> None:
+        (tmp_path / "AGENTS.md").write_text("hi", encoding="utf-8")
+        with mock.patch(
+            "symphony_linear.orchestrator.os.fstat", side_effect=OSError("boom")
+        ):
+            with pytest.raises(InstallationInstructionsError, match="Cannot read"):
+                _read_installation_instructions(str(tmp_path))
+
+
+# ---------------------------------------------------------------------------
 # New ticket pipeline
 # ---------------------------------------------------------------------------
 
@@ -627,6 +645,86 @@ class TestNewTicketPipeline:
         post_calls = linear.calls.get("post_comment", [])
         assert any("missing toolchain" in body for _, body in post_calls)
         assert not any("Symphony error" in body for _, body in post_calls)
+
+    def test_installation_instructions_appear_in_first_prompt(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        orchestrator._workspace.mkdir(parents=True, exist_ok=True)
+        (orchestrator._workspace / "AGENTS.md").write_text(
+            "Use British spelling.\n\nRun the tests before committing.\n",
+            encoding="utf-8",
+        )
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            orchestrator._new_ticket_pipeline(issue)
+
+        prompt = mock_run_initial.call_args.kwargs["prompt"]
+        assert "Use British spelling." in prompt
+        assert "Run the tests before committing." in prompt
+        instructions_at = prompt.index("## Instructions for this installation")
+        assert prompt.index("private keys") < instructions_at
+        assert instructions_at < prompt.index("# Test ticket")
+
+    @pytest.mark.parametrize(
+        ("contents", "reason"),
+        [
+            (b"x" * (MAX_INSTALLATION_INSTRUCTIONS_BYTES + 1), "larger than"),
+            (b"\xff\xfe", "not valid UTF-8"),
+            (b"Use this\x00and that", "NUL byte"),
+        ],
+        ids=["oversize", "invalid-utf8", "nul-byte"],
+    )
+    def test_bad_installation_instructions_fail_the_start(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        contents: bytes,
+        reason: str,
+    ) -> None:
+        orchestrator._workspace.mkdir(parents=True, exist_ok=True)
+        (orchestrator._workspace / "AGENTS.md").write_bytes(contents)
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            orchestrator._new_ticket_pipeline(issue)
+
+        mock_run_initial.assert_not_called()
+        error_bodies = [
+            body
+            for _tid, body in linear.calls.get("post_comment", [])
+            if "**Symphony error**" in body
+        ]
+        assert len(error_bodies) == 1
+        assert "AGENTS.md" in error_bodies[0]
+        assert reason in error_bodies[0]
+
+        ts = orchestrator._state.get("ticket-1")
+        assert ts is not None
+        assert ts.status == TicketStatus.failed
+        assert ts.setup_error is not None
 
     def test_prepare_stops_this_tickets_qa_serve_before_cloning(
         self, orchestrator: Orchestrator, linear: FakeLinearClient

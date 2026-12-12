@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -247,8 +248,88 @@ def _tidy_setup_failure(error: str) -> str:
     return "…" + cleaned[-_SETUP_FAILURE_MAX_CHARS:]
 
 
-def _build_initial_prompt(title: str, description: str | None) -> str:
+# The text becomes part of the agent's argv, whose length the kernel bounds, so
+# a large file is refused instead of passed on.  A workspace-level instructions
+# file is a few paragraphs, not a document.
+MAX_INSTALLATION_INSTRUCTIONS_BYTES = 32 * 1024
+
+
+class InstallationInstructionsError(Exception):
+    """Raised when the workspace's AGENTS.md exists but cannot be used."""
+
+
+def _read_installation_instructions(workspace_root: str) -> str | None:
+    """Read the optional per-installation AGENTS.md from the workspace root.
+
+    ``None`` means there is no file (or it holds only whitespace), and the
+    initial prompt then stays byte-identical.  The read happens on the host
+    once per initial pipeline run: the sandbox masks the workspace root, so
+    the agent cannot read the file itself, and repeating it on every turn
+    would cost context for no benefit.  Nothing is cached, so an edit applies
+    to the next new ticket without a restart.
+
+    A descriptor read is used because the path is not in an agent-writable
+    checkout but a FIFO there would still block the worker; a non-regular file
+    is refused like any other unreadable input.
+    """
+    path = os.path.join(workspace_root, "AGENTS.md")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise InstallationInstructionsError(f"Cannot open {path}: {exc}.") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise InstallationInstructionsError(f"{path} is not a regular file.")
+        if info.st_size > MAX_INSTALLATION_INSTRUCTIONS_BYTES:
+            raise InstallationInstructionsError(
+                f"{path} is larger than {MAX_INSTALLATION_INSTRUCTIONS_BYTES} bytes."
+            )
+        chunks: list[bytes] = []
+        remaining = MAX_INSTALLATION_INSTRUCTIONS_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError as exc:
+        raise InstallationInstructionsError(f"Cannot read {path}: {exc}.") from exc
+    finally:
+        os.close(fd)
+
+    data = b"".join(chunks)
+    if len(data) > MAX_INSTALLATION_INSTRUCTIONS_BYTES:
+        raise InstallationInstructionsError(
+            f"{path} is larger than {MAX_INSTALLATION_INSTRUCTIONS_BYTES} bytes."
+        )
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InstallationInstructionsError(
+            f"{path} is not valid UTF-8: {exc}."
+        ) from exc
+    if "\x00" in text:
+        raise InstallationInstructionsError(
+            f"{path} contains a NUL byte, which cannot be passed to the agent."
+        )
+    return text.strip() or None
+
+
+def _build_initial_prompt(
+    title: str,
+    description: str | None,
+    installation_instructions: str | None = None,
+) -> str:
     desc = description.strip() if description else "(no description)"
+    instructions = ""
+    if installation_instructions is not None:
+        instructions = (
+            "## Instructions for this installation\n\n"
+            f"{installation_instructions}\n\n---\n\n"
+        )
     return (
         "You're working on a Linear ticket. Anything you say will be posted as a "
         "comment on the ticket. The human will reply by commenting on the ticket, "
@@ -260,7 +341,7 @@ def _build_initial_prompt(title: str, description: str | None) -> str:
         "readable. Unless the ticket actually calls for it, don't read files "
         "that usually hold secrets — credential and token files, environment "
         "files, shell history, and private keys.\n\n---\n\n"
-        f"# {title}\n\n{desc}"
+        f"{instructions}# {title}\n\n{desc}"
     )
 
 
@@ -2848,6 +2929,21 @@ class Orchestrator:
             str(self._workspace),
         )
         try:
+            installation_instructions = _read_installation_instructions(
+                str(self._workspace)
+            )
+        except InstallationInstructionsError as exc:
+            logger.error("Installation instructions failed for %s: %s", tid, exc)
+            self._transition_failed_to_needs_input(tid)
+            err_comment = self._post_comment_safe(
+                tid,
+                "**Symphony error**: Cannot read the installation instructions:\n"
+                f"```\n{exc}\n```",
+                return_comment=True,
+            )
+            self._save_setup_error(tid, issue, str(exc), err_comment)
+            return
+        try:
             secrets_file = ensure_secrets_file(
                 repo_url,
                 ticket_state.ticket_identifier,
@@ -2903,7 +2999,9 @@ class Orchestrator:
                 self._state.upsert(ticket_state)
                 self._state.save()
 
-        prompt = _build_initial_prompt(issue.title, rewritten_description)
+        prompt = _build_initial_prompt(
+            issue.title, rewritten_description, installation_instructions
+        )
         if prepared.setup_failure is not None:
             prompt += (
                 f"\n\n---\n\n{_build_setup_failure_section(prepared.setup_failure)}"
