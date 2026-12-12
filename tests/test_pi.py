@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 from pathlib import Path
 from unittest.mock import patch
 
@@ -239,6 +240,78 @@ class TestSignalCancellation:
                 )
 
         assert excinfo.value.session_id == expected_session
+
+
+class TestModelReport:
+    """pi reports the provider and model of the last assistant message."""
+
+    def test_a_real_pi_turn_reports_provider_and_model(self) -> None:
+        stream = _fixture_text(PI_SUCCESS_FIXTURE_PATH)
+        reported: list[str] = []
+        with patch(
+            "symphony_linear.pi.agent_runner.run",
+            return_value=(0, stream, "", None, False),
+        ):
+            run_initial(
+                workspace_path="/workspace",
+                tmp_path="/workspace/tmp",
+                prompt="Reply with exactly: OK",
+                timeout_seconds=60,
+                idle_timeout_seconds=30,
+                on_subprocess=lambda process: None,
+                on_model=reported.append,
+            )
+
+        assert reported == ["openai-codex/gpt-5.6-sol"]
+
+    def test_a_failed_turn_reports_no_model(self) -> None:
+        reported: list[str] = []
+        with patch(
+            "symphony_linear.pi.agent_runner.run",
+            return_value=(0, _error_fixture_text(), "", None, False),
+        ):
+            with pytest.raises(PiError):
+                run_initial(
+                    workspace_path="/workspace",
+                    tmp_path="/workspace/tmp",
+                    prompt="hi",
+                    timeout_seconds=60,
+                    idle_timeout_seconds=30,
+                    on_subprocess=lambda process: None,
+                    on_model=reported.append,
+                )
+
+        assert reported == []
+
+    def test_a_stream_without_a_model_is_one_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        stream = "\n".join(
+            [
+                json.dumps({"type": "session", "id": "session-1"}),
+                json.dumps({"type": "turn_end", "message": {"role": "assistant"}}),
+            ]
+        )
+        reported: list[str] = []
+        with (
+            patch(
+                "symphony_linear.pi.agent_runner.run",
+                return_value=(0, stream, "", None, False),
+            ),
+            caplog.at_level(logging.WARNING),
+        ):
+            run_initial(
+                workspace_path="/workspace",
+                tmp_path="/workspace/tmp",
+                prompt="hi",
+                timeout_seconds=60,
+                idle_timeout_seconds=30,
+                on_subprocess=lambda process: None,
+                on_model=reported.append,
+            )
+
+        assert reported == []
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
 
 
 class TestExceptionAliases:

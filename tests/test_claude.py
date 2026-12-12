@@ -583,3 +583,117 @@ class TestStepReporting:
             ),
             AgentStep(kind="text", text="DONE"),
         ]
+
+
+class TestModelReport:
+    """Claude Code names the model on its init event and its assistant messages."""
+
+    def test_the_init_event_names_the_model(self) -> None:
+        reported: list[str] = []
+        with patch(
+            "symphony_linear.claude.agent_runner.run",
+            return_value=(0, _fixture_text(), "", None, False),
+        ):
+            _run_initial(on_model=reported.append)
+
+        assert reported == ["claude-opus-5-5"]
+
+    def test_the_newest_top_level_assistant_message_wins(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "system",
+                        "subtype": "init",
+                        "model": "claude-opus-5-5",
+                        "session_id": SESSION_ID,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "parent_tool_use_id": None,
+                        "message": {
+                            "model": "claude-sonnet-5",
+                            "content": [{"type": "text", "text": "main"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "parent_tool_use_id": "toolu_1",
+                        "message": {
+                            "model": "claude-haiku-4-5",
+                            "content": [{"type": "text", "text": "subagent"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": False,
+                        "result": "main",
+                        "session_id": SESSION_ID,
+                    }
+                ),
+            ]
+        )
+        reported: list[str] = []
+        with patch(
+            "symphony_linear.claude.agent_runner.run",
+            return_value=(0, stream, "", None, False),
+        ):
+            _run_initial(on_model=reported.append)
+
+        assert reported == ["claude-sonnet-5"]
+
+    def test_the_init_event_is_the_fallback_without_an_assistant_model(self) -> None:
+        stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "system",
+                        "subtype": "init",
+                        "model": "claude-opus-5-5",
+                        "session_id": SESSION_ID,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "parent_tool_use_id": None,
+                        "message": {"content": [{"type": "text", "text": "main"}]},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": False,
+                        "result": "main",
+                        "session_id": SESSION_ID,
+                    }
+                ),
+            ]
+        )
+        reported: list[str] = []
+        with patch(
+            "symphony_linear.claude.agent_runner.run",
+            return_value=(0, stream, "", None, False),
+        ):
+            _run_initial(on_model=reported.append)
+
+        assert reported == ["claude-opus-5-5"]
+
+    def test_a_failed_turn_reports_no_model(self) -> None:
+        reported: list[str] = []
+        with patch(
+            "symphony_linear.claude.agent_runner.run",
+            return_value=(0, _error_fixture_text(), "", None, False),
+        ):
+            with pytest.raises(ClaudeError):
+                _run_initial(on_model=reported.append)
+
+        assert reported == []

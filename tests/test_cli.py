@@ -1005,7 +1005,12 @@ class TestWorkspaceStorage:
             imported = {
                 row[0] for row in connection.execute("SELECT name FROM legacy_imports")
             }
-        assert imported == {"state.json", "tickets", "webpush.json"}
+        assert imported == {
+            "state.json",
+            "tickets",
+            "reply_comment_fields",
+            "webpush.json",
+        }
         assert (tmp_path / "tickets").is_dir()
         assert not (tmp_path / "state.json").exists()
         assert not (tmp_path / "webpush.json").exists()
@@ -1125,7 +1130,12 @@ class TestWorkspaceStorage:
                 "SELECT value FROM state_meta WHERE key = 'provisioned_label_name'"
             ).fetchone()[0]
 
-        assert imported == {"state.json", "tickets", "webpush.json"}
+        assert imported == {
+            "state.json",
+            "tickets",
+            "reply_comment_fields",
+            "webpush.json",
+        }
         assert json.loads(ticket_payload)["title"] == "Legacy"
         assert label == "Agent"
         # The source documents are an operator's record and are never rewritten.
@@ -1221,7 +1231,12 @@ class TestWorkspaceStorage:
             )
             assert {
                 row[0] for row in connection.execute("SELECT name FROM legacy_imports")
-            } == {"state.json", "tickets", "webpush.json"}
+            } == {
+                "state.json",
+                "tickets",
+                "reply_comment_fields",
+                "webpush.json",
+            }
 
     def test_an_invalid_legacy_file_stops_startup_before_services(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

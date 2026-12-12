@@ -1,0 +1,48 @@
+{
+ "data": [
+  {
+   "id": "msg_5",
+   "time": {"created": 1797108335659},
+   "type": "model-switched",
+   "model": {"id": "other-model", "providerID": "other", "variant": "default"}
+  },
+  {
+   "id": "msg_4",
+   "time": {"created": 1797108335659},
+   "type": "idle",
+   "outcome": "succeeded"
+  },
+  {
+   "id": "msg_3",
+   "time": {"created": 1797108334870},
+   "type": "assistant",
+   "model": {
+    "id": "claude-opus-5-5",
+    "providerID": "anthropic",
+    "variant": "medium"
+   },
+   "content": [{"type": "text", "text": "ok"}],
+   "finish": "stop"
+  },
+  {
+   "id": "msg_2",
+   "time": {"created": 1797108334832},
+   "text": "Reply with the single word ok",
+   "files": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_1",
+   "time": {"created": 1797108322362},
+   "type": "assistant",
+   "model": {
+    "id": "deepseek-v4-pro",
+    "providerID": "deepseek",
+    "variant": "default"
+   },
+   "content": [{"type": "text", "text": "older"}],
+   "finish": "stop"
+  }
+ ],
+ "cursor": {"previous": "fixture-previous", "next": "fixture-next"}
+}

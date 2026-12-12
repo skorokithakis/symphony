@@ -32,6 +32,7 @@ from symphony_linear.tracker import (
     AttachmentDownloadError,
     AttachmentTooLargeError,
     ReplyFiles,
+    ReplyMetadata,
     TrackerError,
     TransitionTarget,
     normalise_content_type,
@@ -154,6 +155,10 @@ class GitHubTracker:
     Query logic lives here (not in ``GitHubClient``) because it depends on
     per-project state that is only known after startup resolution.
     """
+
+    #: A GitHub comment has nowhere to store the reply's structured values, so
+    #: the orchestrator leaves them out and the footer text stays alone.
+    stores_reply_metadata = False
 
     def __init__(self, client: GitHubClient, config: GitHubTrackerConfig) -> None:
         self._client = client
@@ -924,11 +929,14 @@ class GitHubTracker:
         kind: str,
         *,
         reply_files: ReplyFiles | None = None,
+        reply_metadata: ReplyMetadata | None = None,
     ) -> Comment:
         """Post a new comment on issue *id* and return it."""
-        # reply_files is accepted only to satisfy the protocol: a GitHub
-        # comment has no file store to attach from, and the orchestrator never
-        # passes one when reply_files_note returns None.
+        # reply_files and reply_metadata are accepted only to satisfy the
+        # protocol: a GitHub comment has no file store or structured reply
+        # values, and the orchestrator never passes either one when the
+        # backend says it cannot store it.  The second parameter must stay for
+        # mypy to accept this class as a Tracker.
         body_with_footer = body + f"\n\n*Symphony · {kind}*"
         mutation = """\
         mutation($input: AddCommentInput!) {

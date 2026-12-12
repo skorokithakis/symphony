@@ -893,6 +893,63 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   at all — Projects v2 has no project labels (`ProjectV2` has no `labels`
   field and does not implement `Labelable`), and its issue labels are
   per-repository while a project spans repos.
+  The override alone is what the final comment's `model:` segment names; the
+  value sent to the harness is a separate variable. A harness session keeps
+  its last `--model` and has no call that clears it, so
+  `TicketState.model_override` records that a turn on the ticket started with
+  an override: both pipelines set it before the harness starts (a killed turn
+  may already have pinned the session), and a new-session turn with no
+  override clears it. A session snapshot carries the mark on
+  `SessionRecord.model_override` and the rehydrating pipeline copies it back,
+  so a restored session still sends the learned default. The daemon learns the
+  agent's own default only from a
+  successful initial turn that reported a model with no override, storing it
+  with the configured agent name as `StateStore.learned_default`, one JSON
+  `state_meta` value holding the model and the agent (no schema change), and
+  replacing any earlier value. A resume with no override and the mark set
+  sends it, but only while the stored agent still matches the configured one;
+  otherwise it sends nothing and logs one INFO line. A resume with no override
+  and no mark sends nothing, because that session already follows the agent's
+  configuration. A no-override initial turn logs nothing about models, and a
+  failed or cancelled turn neither learns nor sends.
+- **Every adapter reports the model each turn really ran on, through
+  `on_model`.** The optional keyword callback on `run_initial`/`run_resume`
+  is called at most once, after a successful turn only (never after a
+  failure, timeout or cancellation), with one string in exactly the form the
+  same harness accepts back as `--model`; the orchestrator uses it to learn
+  the agent default above and to store the reply's used model. pi and OMP
+  take the last assistant message's `provider` and `model` from the stream
+  and report `provider/id`; neither reports a thinking level, so neither
+  adds the `:<level>` suffix pi's `--model` also takes. Claude Code reports
+  the newest top-level assistant message's `message.model`, because that is
+  what really ran when a fallback model took over mid-turn, and falls back to
+  the `system`/`init` model only when no assistant message names one; subagent
+  events are ignored. OpenCode's
+  stream has no model, so a successful turn makes one extra sandboxed
+  `opencode api --standalone GET /api/session/<id>/message` (same mounts and
+  hide paths as the turn; `--standalone` is the same security requirement),
+  reads the first page, which is newest first (its cursor is descending),
+  and reports `provider/id` plus `#variant`, which a real resume accepted
+  back including `#default`. A failed report must never fail the finished
+  turn: a missing model, a non-zero exit, the 30-second deadline and unusable
+  JSON each mean one warning and no callback. Do not change the return
+  tuples, and do not add a real-harness test.
+- **A stored agent reply carries its token count and models as fields, not in
+  its footer.** `LocalComment` has `context_tokens`, `requested_model` (the
+  override, `None` on Default) and `used_model` (what the adapter reported for
+  the turn). The orchestrator still composes the footer kind exactly as before
+  on every backend; only when `Tracker.stores_reply_metadata` is True (the
+  built-in tracker alone) does `_post_final_message` also build a
+  `ReplyMetadata` and `LocalTracker.post_comment` store it. The ticket page's
+  header count, model dot, Context row and Last ran on row read those fields,
+  never a kind string. Old comments are converted once at startup
+  by `local_tracker.reply_fields_conversion()`, a `LegacyImport` added to
+  `cli._prepare_database` after the ticket import (web UI config only) and to
+  the store's own import call, so the marker guarantees the conversion ran
+  before any read. The parsing rules live in that conversion alone; it leaves
+  `kind` and body untouched and sets no `used_model`. The footer text,
+  `is_bot_comment` and `/api/v1`'s `kind` stay exactly as they were, and a
+  failed conversion rolls the joint import back and stops startup.
 - **The web UI is a third tracker backend, not an addition to Linear or
   GitHub.** `AppConfig._exactly_one_tracker` allows exactly one of `linear`,
   `github`, `webui`, and `cli._create_tracker` builds a `LocalTracker` for the

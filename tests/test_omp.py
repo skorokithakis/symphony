@@ -404,6 +404,28 @@ class TestExitValidation:
         assert OMPCancelled is agent_runner.AgentCancelled
 
 
+class TestModelReport:
+    """OMP reports the provider and model of the last assistant message."""
+
+    def test_a_captured_turn_reports_provider_and_model(self) -> None:
+        reported: list[str] = []
+        with patch(
+            "symphony_linear.omp.agent_runner.run",
+            return_value=(0, _fixture_text(), "", None, False),
+        ):
+            run_initial(
+                workspace_path="/workspace",
+                tmp_path="/workspace/tmp",
+                prompt="Say exactly: hello",
+                timeout_seconds=60,
+                idle_timeout_seconds=30,
+                on_subprocess=lambda process: None,
+                on_model=reported.append,
+            )
+
+        assert reported == ["anthropic/claude-opus-5"]
+
+
 def _run_initial() -> tuple[str, str, int | None]:
     """Run a representative initial OMP turn through the mocked runner."""
     return run_initial(

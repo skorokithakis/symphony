@@ -175,6 +175,30 @@ Missing keys default to 0 (including the ``cache`` sub-dict).  If no
 ``step_finish`` event appeared in the stream, the context token count is
 ``None``.  Only the last ``step_finish`` event is used; sub-agent events
 are not distinguished.
+
+-------------------------------------------------------------------------------
+Model report
+-------------------------------------------------------------------------------
+
+The stream does not name the model, so after a successful turn the adapter
+asks the CLI: ``opencode api --standalone GET
+/api/session/<session id>/message``, in the sandbox and with the mounts the
+turn had.  ``--standalone`` is as load-bearing here as it is for the turn:
+without it the call reaches the user's background server over localhost TCP,
+outside bwrap.
+
+The response is ``{"data": [...], "cursor": {...}}``.  A real turn's first
+page came back newest first (the opaque cursor decodes to
+``"order":"desc"``), so the first ``assistant`` entry is the last message the
+primary agent produced.  Its ``model`` object is ``{providerID, id,
+variant}``; ``model-switched`` entries carry one too, which is why only
+``assistant`` entries count.  The reported string is ``providerID/id`` plus
+``#variant`` when a variant is present, which is exactly the ``--model
+provider/model#variant`` form the CLI documents.  A real resume accepted both
+``anthropic/claude-opus-5-5#medium`` and ``anthropic/claude-opus-5-5#default``
+back unchanged, so ``default`` is kept rather than dropped; a real turn with
+no ``--model`` reported ``variant: "medium"`` because the agent configures
+one.
 """
 
 from __future__ import annotations
@@ -187,7 +211,7 @@ from pathlib import Path
 from typing import Callable
 
 from symphony_linear import agent_runner
-from symphony_linear.sandbox import SECRETS_ENV_VAR
+from symphony_linear.sandbox import SECRETS_ENV_VAR, run_in_sandbox
 from symphony_linear.turn_activity import AgentStep, report_step, tool_step_summary
 
 logger = logging.getLogger(__name__)
@@ -225,6 +249,12 @@ _BACKGROUND_WAIT_GRACE_SECONDS = 120.0
 # it readable rather than pasting the whole script.
 _MAX_JOB_TITLE_LENGTH = 200
 
+# Reporting the model costs a second sandboxed process after the turn already
+# finished, so it must never hold a ticket open for long.  Measured against
+# OpenCode 2.5.1, the call returns in about two seconds; the deadline is
+# generous enough for a loaded machine and short enough to be harmless.
+_MODEL_LOOKUP_TIMEOUT_SECONDS = 30.0
+
 # ---------------------------------------------------------------------------
 # Typed exception aliases
 # ---------------------------------------------------------------------------
@@ -248,6 +278,7 @@ def run_initial(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -280,6 +311,11 @@ def run_initial(
         on_step: Optional callback invoked from the stdout drain thread with
             each step parsed out of the event stream.  The web UI uses it to
             show what the running turn is doing.
+        on_model: Optional callback invoked once with the model the turn ran
+            on, in the form ``--model`` accepts it back, after a successful
+            turn only.  Reading it needs one extra sandboxed
+            ``opencode api`` call; a failed read logs one warning and reports
+            nothing.
         hide_paths: Paths to conceal inside the sandbox.  Defaults to empty
             list (no extra hiding).
         extra_rw_paths: Additional host paths to bind read-write inside the
@@ -332,6 +368,7 @@ def run_initial(
         on_subprocess=on_subprocess,
         on_output=on_output,
         on_step=on_step,
+        on_model=on_model,
         hide_paths=hide_paths or [],
         extra_rw_paths=extra_rw_paths or [],
         attachments_path=attachments_path,
@@ -351,6 +388,7 @@ def run_resume(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -383,6 +421,9 @@ def run_resume(
             on every chunk from stdout or stderr.
         on_step: Optional callback invoked from the stdout drain thread with
             each step parsed out of the event stream.
+        on_model: Optional callback invoked once with the model the turn ran
+            on, in the form ``--model`` accepts it back, after a successful
+            turn only.  See :func:`run_initial`.
         hide_paths: Paths to conceal inside the sandbox.  Defaults to empty
             list (no extra hiding).
         extra_rw_paths: Additional host paths to bind read-write inside the
@@ -443,6 +484,7 @@ def run_resume(
         on_subprocess=on_subprocess,
         on_output=on_output,
         on_step=on_step,
+        on_model=on_model,
         hide_paths=hide_paths or [],
         extra_rw_paths=extra_rw_paths or [],
         attachments_path=attachments_path,
@@ -612,6 +654,7 @@ def _execute(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -745,7 +788,135 @@ def _execute(
             f"{final_message}\n\n{stopped_line}" if final_message else stopped_line
         )
 
+    if on_model is not None:
+        # A finished turn must not be turned into a failure by its own report,
+        # so a missing answer is one warning and no callback.
+        reported_model = _session_model(
+            session_id,
+            workspace_path=workspace_path,
+            tmp_path=tmp_path,
+            env=env,
+            hide_paths=hide_paths or [],
+            extra_rw_paths=extra_rw_paths or [],
+            attachments_path=attachments_path,
+            dir_map=dir_map,
+            on_subprocess=on_subprocess,
+        )
+        if reported_model is None:
+            logger.warning(
+                "Could not read the model OpenCode used for session %s",
+                session_id,
+            )
+        else:
+            on_model(reported_model)
+
     return session_id, final_message, context_tokens
+
+
+def _session_model(
+    session_id: str,
+    *,
+    workspace_path: str,
+    tmp_path: str,
+    env: dict[str, str],
+    hide_paths: list[str],
+    extra_rw_paths: list[str],
+    attachments_path: str | None,
+    dir_map: list[tuple[str, str]] | None,
+    on_subprocess: Callable[[subprocess.Popen[bytes]], None],
+) -> str | None:
+    """Return the model OpenCode recorded for *session_id*, or None.
+
+    This runs after a finished turn, so a refused launch (``OSError``), a
+    non-zero exit, the fixed deadline and output that is not the expected JSON
+    all read as None: a finished turn must not fail because its own report
+    failed.  Nothing else is caught, because a defect here should surface
+    rather than silently lose the report forever.
+
+    The process is registered through *on_subprocess* like the turn's own, so
+    a cancelled ticket kills this lookup too and the kill just makes the
+    report a failed one.
+    """
+    try:
+        proc = run_in_sandbox(
+            cmd=[
+                "opencode",
+                "api",
+                # SECURITY: like the turn, the request must reach a server this
+                # process started inside the sandbox, not the user's background
+                # server on localhost.
+                "--standalone",
+                "GET",
+                f"/api/session/{session_id}/message",
+            ],
+            workspace_path=workspace_path,
+            tmp_path=tmp_path,
+            hide_paths=hide_paths,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            extra_rw_paths=extra_rw_paths,
+            attachments_path=attachments_path,
+            dir_map=dir_map,
+        )
+    except OSError:
+        return None
+
+    on_subprocess(proc)
+
+    try:
+        stdout_bytes, _ = proc.communicate(timeout=_MODEL_LOOKUP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        # A killed bwrap can leave a grandchild holding the pipes open, so the
+        # reap is bounded too: the report is already lost either way.
+        proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return None
+    if proc.returncode != 0:
+        return None
+    return _parse_session_model(stdout_bytes.decode(errors="replace"))
+
+
+def _parse_session_model(payload: str) -> str | None:
+    """Return the newest assistant message's model in ``--model`` form.
+
+    The response's first page is newest first (see the module docstring), so
+    the first ``assistant`` entry is the message this turn ended on.  A
+    ``model-switched`` entry also carries a ``model`` object, which is why the
+    type is checked.
+    """
+    try:
+        response = json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(response, dict):
+        return None
+    messages = response.get("data")
+    if not isinstance(messages, list):
+        return None
+
+    for message in messages:
+        if not isinstance(message, dict) or message.get("type") != "assistant":
+            continue
+        model = message.get("model")
+        if not isinstance(model, dict):
+            return None
+        provider = model.get("providerID")
+        identifier = model.get("id")
+        if not isinstance(provider, str) or not provider:
+            return None
+        if not isinstance(identifier, str) or not identifier:
+            return None
+        variant = model.get("variant")
+        if isinstance(variant, str) and variant:
+            return f"{provider}/{identifier}#{variant}"
+        return f"{provider}/{identifier}"
+
+    return None
 
 
 def _extract_error_messages(events: list[dict]) -> list[str]:

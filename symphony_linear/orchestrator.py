@@ -31,6 +31,7 @@ from symphony_linear.sandbox import is_sandboxed, is_strict_ancestor
 from symphony_linear.state import SessionRecord, StateManager, TicketState, TicketStatus
 from symphony_linear.tracker import (
     ReplyFiles,
+    ReplyMetadata,
     Tracker,
     TrackerError,
     TrackerNotFoundError,
@@ -1224,6 +1225,7 @@ class Orchestrator:
                                 agent=ticket_state.agent or "opencode",
                                 workspace_path=ticket_state.workspace_path,
                                 last_seen_comment_id=ticket_state.last_seen_comment_id,
+                                model_override=ticket_state.model_override,
                             )
                             self._state.set_session(tid, record)
                         self._state.remove(tid)
@@ -1280,6 +1282,7 @@ class Orchestrator:
                         agent=ticket_state.agent or "opencode",
                         workspace_path=ticket_state.workspace_path,
                         last_seen_comment_id=ticket_state.last_seen_comment_id,
+                        model_override=ticket_state.model_override,
                     )
                     self._state.set_session(tid, record)
 
@@ -2709,6 +2712,10 @@ class Orchestrator:
         # its project as a project-wide default.  Nothing is persisted:
         # changing or removing either label takes effect on the next turn.
         model = model_for_issue(issue, self._config.models)
+        # *model* stays the override, the only thing the comment footer may
+        # name.  The harness gets its own name because a resume can send the
+        # learned default instead.
+        harness_model = model
 
         prepared = self._prepare_workspace(
             issue, recovering=recovering, tolerate_setup_failure=True
@@ -2776,6 +2783,10 @@ class Orchestrator:
             ticket_state.session_id = session_record.session_id
             ticket_state.agent = self._config.agent
             ticket_state.last_seen_comment_id = session_record.last_seen_comment_id
+            # The snapshot may predate a fresh session: a restored one is still
+            # pinned by whatever override its recorded turn carried, so the mark
+            # must come back with it or the next Default resume sends nothing.
+            ticket_state.model_override = session_record.model_override
             ticket_state.status = TicketStatus.needs_input
             ticket_state.updated_at = _iso_now()
             with self._state_lock:
@@ -2927,6 +2938,11 @@ class Orchestrator:
 
         # --- Run agent (B3: pass hide_paths) ---
         ticket_state.status = TicketStatus.working
+        # An initial turn starts a new session, so an override pins that
+        # session from now on and no override leaves it following the agent's
+        # own configuration.  The mark is persisted before the harness starts
+        # because a turn killed early may already have stored the model.
+        ticket_state.model_override = model is not None
         # Agent takes a turn — re-arm the dirty-workspace guard.
         ticket_state.cleanup_refused_state = None
         if not recovering:
@@ -2953,6 +2969,10 @@ class Orchestrator:
             ticket_state.turn_timeout_seconds or self._config.turn_timeout_seconds
         )
 
+        # The adapter reports the model at most once, after a successful turn.
+        # The list is the local that carries it to the learning step below and
+        # keeps it available at the final post, which stores it with the reply.
+        reported_models: list[str] = []
         try:
             agent_run_initial, _ = _agent_callables(self._config.agent)
             # Computed before record_turn so a WorkspaceError from the hide
@@ -2975,6 +2995,7 @@ class Orchestrator:
                     # run outside the adapter and never report output.
                     on_output=on_output,
                     on_step=on_step,
+                    on_model=reported_models.append,
                     hide_paths=hide_paths,
                     extra_rw_paths=self._config.sandbox.extra_rw_paths,
                     attachments_path=host_attachments_dir,
@@ -2982,7 +3003,7 @@ class Orchestrator:
                     secrets_file=secrets_file,
                     tmp_path=tmp_path,
                     files=files,
-                    model=model,
+                    model=harness_model,
                 )
         except AgentTimeout as exc:
             logger.error("Agent turn timed out for %s", tid)
@@ -3034,11 +3055,32 @@ class Orchestrator:
             return
 
         if self._is_cancelled(tid):
+            # The harness finished the turn, but the ticket was cancelled while
+            # it ran and the session id has not reached the ticket state yet.
+            # Keep it, so the next human reply resumes this session instead of
+            # starting over; the model lookup makes this window much longer
+            # than it used to be.
+            self._salvage_cancelled_session(tid, session_id)
             return
+
+        # Learn only from a new session that ran with no override: it followed
+        # the agent's own configuration, so the model it reports is that
+        # default.  Resumes are excluded because one can report the previous
+        # override instead, which would teach the wrong model.  A cancelled
+        # turn learns nothing, even though its harness finished.
+        if model is None and reported_models:
+            with self._state_lock:
+                self._state.set_learned_default(
+                    model=reported_models[0], agent=self._config.agent
+                )
 
         # Fix 2: guard before edit_comment — a cancelled agent must not write to Linear.
         if self._is_cancelled(tid):
             logger.info("Ticket %s cancelled before metadata edit — skipping", tid)
+            # A cancel can also land between the check above and this one,
+            # while the learned default is saved, and the session id is still
+            # not on the ticket state at this point.
+            self._salvage_cancelled_session(tid, session_id)
             return
 
         # --- Edit metadata comment ---
@@ -3062,7 +3104,12 @@ class Orchestrator:
 
         # --- Post final message ---
         last_comment = self._post_final_message(
-            tid, final_message, _context_tokens, model, reply_files=reply_files
+            tid,
+            final_message,
+            _context_tokens,
+            model,
+            used_model=reported_models[0] if reported_models else None,
+            reply_files=reply_files,
         )
         if last_comment is None:
             return  # state saved as failed inside _post_final_message
@@ -3286,8 +3333,42 @@ class Orchestrator:
         if self._is_cancelled(tid):
             return
 
+        # The footer may only name a real override, so *model* is left alone
+        # and the harness gets its own name.  A ticket whose session was pinned
+        # by an earlier override keeps that model when a later flagless turn
+        # would otherwise run on it: the learned default is what the agent
+        # itself would have chosen.  With no mark the ticket is already
+        # following the agent's configuration, so nothing is sent.
+        harness_model = model
+        if model is None and ticket_state.model_override:
+            learned_default = self._state.learned_default
+            if (
+                learned_default is not None
+                and learned_default.agent == self._config.agent
+            ):
+                harness_model = learned_default.model
+                logger.info(
+                    "Sending the learned default model %s to %s for %s",
+                    harness_model,
+                    self._config.agent,
+                    tid,
+                )
+            else:
+                logger.info(
+                    "Ticket %s has an override mark but no usable learned "
+                    "default for %s; sending no model",
+                    tid,
+                    self._config.agent,
+                )
+
         with self._state_lock:
             ticket_state.status = TicketStatus.working
+            # A resume that carries an override pins the session from now on;
+            # persist that before the harness starts, because a killed turn may
+            # already have stored the model.  A resume with no override leaves
+            # the mark alone: it does not unpin anything.
+            if model is not None:
+                ticket_state.model_override = True
             # Agent takes a turn — re-arm the dirty-workspace guard.
             ticket_state.cleanup_refused_state = None
             if replay_message is None:
@@ -3322,6 +3403,10 @@ class Orchestrator:
             ticket_state.turn_timeout_seconds or self._config.turn_timeout_seconds
         )
 
+        # The adapter reports the model at most once, after a successful turn.
+        # The list is the local that keeps it available at the final post,
+        # which stores it with the reply.
+        reported_models: list[str] = []
         try:
             _, agent_run_resume = _agent_callables(self._config.agent)
             # Computed before record_turn so a WorkspaceError from the hide
@@ -3345,6 +3430,7 @@ class Orchestrator:
                     )[1],
                     on_output=on_output,
                     on_step=on_step,
+                    on_model=reported_models.append,
                     hide_paths=hide_paths,
                     extra_rw_paths=self._config.sandbox.extra_rw_paths,
                     attachments_path=host_attachments_dir,
@@ -3352,7 +3438,7 @@ class Orchestrator:
                     secrets_file=secrets_file,
                     tmp_path=tmp_path,
                     files=files_attach,
-                    model=model,
+                    model=harness_model,
                 )
         except AgentTimeout as exc:
             logger.error("Agent resume timed out for %s", tid)
@@ -3406,7 +3492,12 @@ class Orchestrator:
             return
 
         last_comment = self._post_final_message(
-            tid, final_message, _context_tokens, model, reply_files=reply_files
+            tid,
+            final_message,
+            _context_tokens,
+            model,
+            used_model=reported_models[0] if reported_models else None,
+            reply_files=reply_files,
         )
         if last_comment is None:
             return
@@ -3617,6 +3708,7 @@ class Orchestrator:
         context_tokens: int | None = None,
         model: str | None = None,
         *,
+        used_model: str | None = None,
         reply_files: ReplyFiles | None = None,
     ) -> Comment | None:
         if self._is_cancelled(tid):
@@ -3630,15 +3722,41 @@ class Orchestrator:
             # Middle dot (U+00B7) separator, the same one the footer already
             # uses — keeps is_bot_comment detection working.
             kind += f" · model: {model}"
-        post = (
-            (lambda: self._tracker.post_comment(tid, body, kind))
-            if reply_files is None
-            else (
-                lambda: self._tracker.post_comment(
+        # The footer above stays the only thing a human sees, and it stays
+        # exactly the same on every backend.  Backends with a comment record
+        # also get the same facts as data, so no reader has to parse it.
+        reply_metadata = (
+            ReplyMetadata(
+                context_tokens=context_tokens,
+                requested_model=model,
+                used_model=used_model,
+            )
+            if self._tracker.stores_reply_metadata
+            else None
+        )
+
+        def post() -> Comment:
+            # A backend whose call carried no extra keyword must keep carrying
+            # none: Linear and GitHub have never received these, and their
+            # posted comment must stay byte for byte what it was.
+            if reply_metadata is None:
+                if reply_files is None:
+                    return self._tracker.post_comment(tid, body, kind)
+                return self._tracker.post_comment(
                     tid, body, kind, reply_files=reply_files
                 )
+            if reply_files is None:
+                return self._tracker.post_comment(
+                    tid, body, kind, reply_metadata=reply_metadata
+                )
+            return self._tracker.post_comment(
+                tid,
+                body,
+                kind,
+                reply_files=reply_files,
+                reply_metadata=reply_metadata,
             )
-        )
+
         try:
             return self._retry_transient(
                 tid,

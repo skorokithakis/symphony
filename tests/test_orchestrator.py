@@ -442,6 +442,28 @@ class TestPostFinalMessageRetry:
         assert linear.calls["post_comment"][0][1].startswith("The answer")
         mock_sleep.assert_called_once_with(2.0)
 
+    def test_a_backend_that_stores_nothing_gets_the_plain_call(
+        self, orchestrator: Orchestrator
+    ) -> None:
+        posts = mock.Mock(
+            return_value=Comment(
+                id="c1", body="posted", createdAt="2025-01-01T00:00:00Z"
+            )
+        )
+        with mock.patch.object(orchestrator._tracker, "post_comment", posts):
+            comment = orchestrator._post_final_message(
+                "ticket-1", "The answer", 37_074, "provider/asked"
+            )
+
+        assert comment is not None
+        # Linear's contract is the plain three-argument call: no reply-files
+        # keyword and no structured-metadata keyword at all.
+        posts.assert_called_once_with(
+            "ticket-1",
+            "The answer",
+            "context: 37,074 tokens · model: provider/asked",
+        )
+
     def test_exhausted_retries_fail_without_comment_and_move_to_needs_input(
         self, orchestrator: Orchestrator, linear: FakeLinearClient
     ) -> None:
@@ -1491,6 +1513,149 @@ class TestNewTicketPipeline:
         assert ts.branch == ""  # auto_branch=False override preserved
         assert ts.status == TicketStatus.failed
 
+    def test_a_no_override_initial_turn_learns_the_default_and_clears_the_mark(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        orchestrator._state.upsert(
+            TicketState(
+                ticket_id="ticket-1",
+                ticket_identifier="TEAM-1",
+                repo_url="https://github.com/org/repo.git",
+                workspace_path="/tmp/ws/TEAM-1",
+                branch="feature/test",
+                model_override=True,
+            )
+        )
+        marks_when_started: list[bool] = []
+
+        def report_model(**kwargs: Any) -> tuple[str, str, None]:
+            current = orchestrator._state.get("ticket-1")
+            marks_when_started.append(current is not None and current.model_override)
+            kwargs["on_model"]("anthropic/claude-opus-5-5")
+            return ("ses-abc", "Done!", None)
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            mock_run_initial.side_effect = report_model
+            orchestrator._new_ticket_pipeline(issue)
+
+        assert marks_when_started == [False]
+        learned = orchestrator._state.learned_default
+        assert learned is not None
+        assert learned.model == "anthropic/claude-opus-5-5"
+        assert learned.agent == "opencode"
+        ts = orchestrator._state.get("ticket-1")
+        assert ts is not None
+        assert ts.model_override is False
+
+    def test_an_override_initial_turn_marks_the_ticket_before_the_turn(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        orchestrator._config.models["strong"] = "anthropic/claude-opus-5"
+        marks_when_started: list[bool] = []
+
+        def observe_mark(**kwargs: Any) -> tuple[str, str, None]:
+            current = orchestrator._state.get("ticket-1")
+            marks_when_started.append(current is not None and current.model_override)
+            return ("ses-abc", "Done!", None)
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+        ):
+            self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            mock_run_initial.side_effect = observe_mark
+            orchestrator._new_ticket_pipeline(
+                _make_issue(labels=["Agent", "Model: strong"])
+            )
+
+        assert marks_when_started == [True]
+        ts = orchestrator._state.get("ticket-1")
+        assert ts is not None
+        assert ts.model_override is True
+        assert orchestrator._state.learned_default is None
+
+    def test_a_cancel_after_the_turn_keeps_the_session_and_learns_nothing(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        """A cancel between the harness returning and the session write must
+        salvage the session id, and the finished turn must not teach a model."""
+
+        def run_and_cancel(**kwargs: Any) -> tuple[str, str, None]:
+            kwargs["on_model"]("anthropic/claude-opus-5-5")
+            orchestrator._cancel_ticket("ticket-1")
+            return ("ses-finished", "Done!", None)
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            mock_run_initial.side_effect = run_and_cancel
+            orchestrator._new_ticket_pipeline(issue)
+
+        ts = orchestrator._state.get("ticket-1")
+        assert ts is not None
+        assert ts.session_id == "ses-finished"
+        assert ts.agent == "opencode"
+        assert orchestrator._state.learned_default is None
+
+    @pytest.mark.parametrize(
+        "error",
+        [OpenCodeError("boom"), OpenCodeCancelled("killed")],
+        ids=["failed", "cancelled"],
+    )
+    def test_a_failed_or_cancelled_initial_turn_stores_no_default(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        error: Exception,
+    ) -> None:
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            mock_run_initial.side_effect = error
+            orchestrator._new_ticket_pipeline(issue)
+
+        assert orchestrator._state.learned_default is None
+
 
 # ---------------------------------------------------------------------------
 # Project config integration in new-ticket pipeline
@@ -2372,6 +2537,176 @@ class TestResumePipeline:
         # The turn itself completed normally.
         assert any("Done!" in b for b in posted)
 
+    # --- The learned default on a ticket that had an override ---
+
+    def test_a_marked_ticket_without_an_override_sends_the_learned_default(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        ts = self._make_ts(model_override=True)
+        orchestrator._state.upsert(ts)
+        orchestrator._state.set_learned_default(
+            model="anthropic/claude-opus-5-5", agent="opencode"
+        )
+        linear.set_response("list_comments_since", [_make_comment("c1", "Go")])
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume",
+                return_value=("Done!", None),
+            ) as resume,
+            caplog.at_level(logging.INFO),
+        ):
+            orchestrator._resume_pipeline(ts)
+
+        assert resume.call_args.kwargs["model"] == "anthropic/claude-opus-5-5"
+        # Rule 6: the learned default is sent, never named in the footer.
+        posted = [body for _tid, body in linear.calls.get("post_comment", [])]
+        final = [body for body in posted if "Done!" in body]
+        assert len(final) == 1
+        assert "model:" not in final[0]
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.INFO
+        ]
+        assert sum("Sending the learned default model" in m for m in messages) == 1
+
+    def test_an_agent_mismatch_sends_no_model_and_says_so(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        ts = self._make_ts(model_override=True)
+        orchestrator._state.upsert(ts)
+        orchestrator._state.set_learned_default(
+            model="deepseek/deepseek-v4-pro", agent="omp"
+        )
+        linear.set_response("list_comments_since", [_make_comment("c1", "Go")])
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume",
+                return_value=("Done!", None),
+            ) as resume,
+            caplog.at_level(logging.INFO),
+        ):
+            orchestrator._resume_pipeline(ts)
+
+        assert resume.call_args.kwargs["model"] is None
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.INFO
+        ]
+        assert sum("no usable learned default" in m for m in messages) == 1
+
+    def test_an_unmarked_ticket_sends_no_model_even_with_a_learned_default(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        ts = self._make_ts()
+        orchestrator._state.upsert(ts)
+        orchestrator._state.set_learned_default(
+            model="anthropic/claude-opus-5-5", agent="opencode"
+        )
+        linear.set_response("list_comments_since", [_make_comment("c1", "Go")])
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume",
+                return_value=("Done!", None),
+            ) as resume,
+        ):
+            orchestrator._resume_pipeline(ts)
+
+        assert resume.call_args.kwargs["model"] is None
+
+    def test_an_override_resume_marks_the_ticket_before_the_turn(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        ts = self._make_ts()
+        orchestrator._state.upsert(ts)
+        linear.set_response("list_comments_since", [_make_comment("c1", "Go")])
+        marks_when_started: list[bool] = []
+
+        def observe_mark(**kwargs: Any) -> tuple[str, None]:
+            current = orchestrator._state.get("ticket-1")
+            marks_when_started.append(current is not None and current.model_override)
+            return ("Done!", None)
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume",
+                side_effect=observe_mark,
+            ),
+        ):
+            orchestrator._resume_pipeline(ts, "openai/gpt-5-mini")
+
+        assert marks_when_started == [True]
+        posted = [body for _tid, body in linear.calls.get("post_comment", [])]
+        final = [body for body in posted if "Done!" in body]
+        assert len(final) == 1
+        assert "model: openai/gpt-5-mini" in final[0]
+
+    def test_a_fresh_initial_turn_after_a_discarded_session_clears_the_mark(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        ts = self._make_ts(agent="omp", model_override=True)
+        orchestrator._state.upsert(ts)
+        orchestrator._state.set_session(
+            "ticket-1", SessionRecord(session_id="ses-old", agent="omp")
+        )
+        linear.set_response("list_comments_since", [_make_comment("c1", "Fix please")])
+        linear.set_response("get_issue", _make_issue(description="Fix the bug"))
+        linear.set_response(
+            "get_project",
+            Project(
+                id="proj-1",
+                name="Test",
+                links=[
+                    ProjectLink(label="Repo", url="https://github.com/org/repo.git")
+                ],
+            ),
+        )
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.clone_workspace",
+                return_value="/tmp/ws/TEAM-1",
+            ),
+            mock.patch("symphony_linear.orchestrator.finalize_workspace"),
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_initial",
+                return_value=("new-session", "Done.", None),
+            ),
+            mock.patch("symphony_linear.orchestrator.run_resume") as mock_resume,
+        ):
+            orchestrator._resume_pipeline(ts)
+
+        mock_resume.assert_not_called()
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.model_override is False
+
 
 # ---------------------------------------------------------------------------
 # Shared pipeline behaviour
@@ -2498,6 +2833,31 @@ class TestPipelineTwins:
             if "Done!" in body
         ]
         assert final_bodies == [f"Done!\n\n*Symphony · {footer}*"]
+
+    @pytest.mark.parametrize("pipeline", ["initial", "resume"])
+    def test_the_reported_model_reaches_the_final_post(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        pipeline: Literal["initial", "resume"],
+    ) -> None:
+        def report(**kwargs: Any) -> tuple[Any, ...]:
+            kwargs["on_model"]("provider/real")
+            if pipeline == "initial":
+                return ("ses-abc", "Done!", 37_074)
+            return ("Done!", 37_074)
+
+        runs: dict[str, Any] = {f"{pipeline}_run": {"side_effect": report}}
+        with mock.patch.object(
+            orchestrator,
+            "_post_final_message",
+            wraps=orchestrator._post_final_message,
+        ) as post:
+            self._run_pipeline(orchestrator, linear, pipeline, **runs)
+
+        # The harness's reported model travels beside the requested override;
+        # the footer (asserted elsewhere) still names only the override.
+        assert post.call_args.kwargs["used_model"] == "provider/real"
 
     @pytest.mark.parametrize("pipeline", ["initial", "resume"])
     @pytest.mark.parametrize(
@@ -4476,6 +4836,89 @@ class TestTick:
         assert sr.session_id == "ses-abc"
         assert sr.agent == "opencode"
         assert sr.last_seen_comment_id == "cmt-42"
+
+    def test_a_restored_session_keeps_the_override_mark(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        tmp_path: Path,
+    ) -> None:
+        """A snapshot carries the override mark, so a restored ticket still
+        sends the learned default when a later turn has no override."""
+        ws_root = tmp_path / "workspaces"
+        ws_dir = ws_root / "TEAM-1" / "repo"
+        ws_dir.mkdir(parents=True)
+        (ws_dir / "sentinel").write_text("x")
+        orchestrator._state.set_learned_default(
+            model="anthropic/claude-opus-5-5", agent="opencode"
+        )
+        self._add_state(
+            orchestrator,
+            workspace_path=str(ws_dir),
+            session_id="ses-pinned",
+            model_override=True,
+        )
+        linear.set_response("list_triggered_issues", [])
+        linear.set_response("get_issue", _make_issue(labels=[]))
+
+        orchestrator._tick()
+        time.sleep(0.2)
+
+        snapshot = orchestrator._state.get_session("ticket-1")
+        assert snapshot is not None
+        assert snapshot.session_id == "ses-pinned"
+        assert snapshot.model_override is True
+
+        # Re-trigger after a restart: a fresh orchestrator has no stale cancel
+        # flag, and the new-ticket pipeline restores the session snapshot rather
+        # than starting a fresh one.
+        restarted = Orchestrator(
+            config=orchestrator._config,
+            state=orchestrator._state,
+            tracker=orchestrator._tracker,
+            workspace=orchestrator._workspace,
+        )
+        linear.set_response(
+            "get_project",
+            Project(
+                id="proj-1",
+                name="Test",
+                links=[
+                    ProjectLink(label="Repo", url="https://github.com/org/repo.git")
+                ],
+            ),
+        )
+        linear.set_response("get_issue", _make_issue(description="Fix"))
+        linear.set_response("list_comments_since", [])
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.clone_workspace",
+                return_value=str(ws_dir),
+            ),
+            mock.patch("symphony_linear.orchestrator.finalize_workspace"),
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch("symphony_linear.orchestrator.run_initial") as initial,
+        ):
+            restarted._new_ticket_pipeline(_make_issue())
+        initial.assert_not_called()
+
+        restored = orchestrator._state.get("ticket-1")
+        assert restored is not None
+        assert restored.session_id == "ses-pinned"
+        assert restored.model_override is True
+
+        # With no Model override the resume still sends the learned default,
+        # because the restored session is the one the override pinned.
+        linear.set_response("list_comments_since", [_make_comment("c1", "Go")])
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+        ) as resume:
+            restarted._resume_pipeline(restored)
+
+        assert resume.call_args.kwargs["model"] == "anthropic/claude-opus-5-5"
 
     def test_cleanup_no_session_does_not_snapshot(
         self,

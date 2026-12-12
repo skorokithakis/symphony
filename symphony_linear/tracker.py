@@ -224,6 +224,23 @@ class ReplyFiles:
     link_prefix: str
 
 
+@dataclass(frozen=True)
+class ReplyMetadata:
+    """Structured values a backend may store beside an agent reply.
+
+    They are the same facts the footer's ``kind`` string spells out, but as
+    data, so a reader never has to parse presentation text.  ``requested_model``
+    is the override the ticket asked for (``None`` on Default) and
+    ``used_model`` is the model the harness reported for the turn, if any.
+    Only the built-in backend stores them; the other backends have nowhere to
+    put them.
+    """
+
+    context_tokens: int | None
+    requested_model: str | None
+    used_model: str | None
+
+
 # ---------------------------------------------------------------------------
 # Tracker protocol
 # ---------------------------------------------------------------------------
@@ -236,6 +253,11 @@ class Tracker(Protocol):
     The orchestrator only references this protocol; it never imports
     backend-specific types such as ``LinearClient``.
     """
+
+    #: True when ``post_comment`` stores :class:`ReplyMetadata` on the comment.
+    #: Only the built-in backend has a comment record to put it in, so the
+    #: orchestrator builds and passes one only when this is True.
+    stores_reply_metadata: bool
 
     def list_triggered_issues(self) -> list[Issue]:
         """Return all currently triggered issues.
@@ -271,6 +293,7 @@ class Tracker(Protocol):
         kind: str,
         *,
         reply_files: ReplyFiles | None = None,
+        reply_metadata: ReplyMetadata | None = None,
     ) -> Comment:
         """Post a new comment on issue *id* with the given Markdown *body*.
 
@@ -282,6 +305,11 @@ class Tracker(Protocol):
         attachments from.  The orchestrator passes it only when
         :attr:`reply_files_note` is not ``None``, so backends that do not
         support reply attachments never receive one.
+
+        *reply_metadata* carries the reply's structured token count and
+        models.  The orchestrator passes it only when
+        :attr:`stores_reply_metadata` is True, and the backend stores it
+        beside the kind string without changing the footer or the body.
         """
         ...
 

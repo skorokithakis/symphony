@@ -51,6 +51,7 @@ from symphony_linear.state import StateManager
 from symphony_linear.tracker import (
     AttachmentDownloadError,
     ReplyFiles,
+    ReplyMetadata,
     TrackerError,
     TrackerNotFoundError,
     TransitionTarget,
@@ -1042,6 +1043,11 @@ class LocalComment(BaseModel):
     API post a reply from outside the composer and leave all three alone.  The
     ticket page uses it in the poll to clear notes another tab's Send carried,
     without clearing them for a comment that never touched them.
+
+    ``context_tokens``, ``requested_model`` and ``used_model`` are the reply's
+    structured values, kept beside the footer ``kind`` so no reader parses
+    that presentation text.  They are all ``None`` for a human comment, for a
+    notice, and until a stored agent reply has been converted once.
     """
 
     id: str
@@ -1052,6 +1058,15 @@ class LocalComment(BaseModel):
     consumed_composer: bool = False
     created_at: str = Field(default_factory=_iso_now)
     files: list[LocalFile] = Field(default_factory=list)
+    #: The turn's context-window size, as the footer's ``context:`` segment
+    #: used to say.  ``None`` for a plain ``final`` reply.
+    context_tokens: int | None = None
+    #: The model override the ticket asked for, ``None`` on Default.  This is
+    #: what the reply header's model dot names.
+    requested_model: str | None = None
+    #: The model the harness reported for the turn, which can differ from
+    #: ``requested_model`` when an agent fallback took over.
+    used_model: str | None = None
 
 
 class QuestionAnswer(BaseModel):
@@ -1413,6 +1428,80 @@ def _import_legacy(connection: sqlite3.Connection, directory: Path) -> None:
     )
 
 
+#: The permanent marker for the one-time conversion of stored agent replies
+#: from their footer kind string to the comment's structured fields.  Like the
+#: legacy import marker, changing what the conversion means needs a new name.
+REPLY_FIELDS_CONVERSION_NAME = "reply_comment_fields"
+
+
+def reply_fields_conversion() -> LegacyImport:
+    """Return the one-time conversion of stored reply kinds into fields.
+
+    Before the token count and models became comment fields, readers parsed
+    them out of the footer's presentation text.  That parsing must not survive
+    in the readers, so every stored agent reply is converted once, in the same
+    transaction as the legacy import and after it.  The marker is permanent; a
+    failure rolls the whole transaction back and stops startup.
+    """
+    return LegacyImport(REPLY_FIELDS_CONVERSION_NAME, _convert_reply_fields)
+
+
+def _convert_reply_fields(connection: sqlite3.Connection) -> None:
+    """Fill ``context_tokens`` and ``requested_model`` from each reply's kind.
+
+    The payload is edited as JSON instead of being re-serialised from the
+    model, so a field written by a newer daemon and nested inside a comment
+    survives the one-time rewrite.  ``kind`` and ``body`` are never touched,
+    and ``used_model`` stays absent because no kind ever named it.
+    """
+    rows = list(connection.execute("SELECT ticket_id, payload FROM local_tickets"))
+    for row in rows:
+        payload = json.loads(row["payload"])
+        comments = payload.get("comments", [])
+        changed = False
+        for comment in comments:
+            kind = comment.get("kind")
+            if not isinstance(kind, str) or not is_agent_kind(kind):
+                continue
+            context_tokens, requested_model = _kind_reply_fields(kind)
+            if context_tokens is not None and "context_tokens" not in comment:
+                comment["context_tokens"] = context_tokens
+                changed = True
+            if requested_model is not None and "requested_model" not in comment:
+                comment["requested_model"] = requested_model
+                changed = True
+        if changed:
+            connection.execute(
+                "UPDATE local_tickets SET payload = ? WHERE ticket_id = ?",
+                (json.dumps(payload, ensure_ascii=False), row["ticket_id"]),
+            )
+
+
+def _kind_reply_fields(kind: str) -> tuple[int | None, str | None]:
+    """Return the token count and requested model a footer kind string carries.
+
+    This is the only code that reads a kind string for these values; every
+    reader uses the stored fields.  Kinds are ``final`` or ``context: N
+    tokens``, optionally followed by `` · model: <id>``, and the middle dot
+    (U+00B7) separates the segments.  A count that is not a number raises,
+    which rolls the import back and stops startup rather than storing a wrong
+    figure.
+    """
+    segments = kind.split(" · ")
+    context_tokens: int | None = None
+    first = segments[0].strip()
+    if first.startswith("context: "):
+        count = first[len("context: ") :].removesuffix(" tokens")
+        context_tokens = int(count.replace(",", ""))
+    requested_model: str | None = None
+    for segment in segments[1:]:
+        segment = segment.strip()
+        if segment.startswith("model: "):
+            requested_model = segment[len("model: ") :] or None
+            break
+    return context_tokens, requested_model
+
+
 def _read_legacy_tickets(directory: Path) -> dict[str, tuple[str, LocalTicket]]:
     """Return each legacy ticket file's text and parsed model, by id.
 
@@ -1612,9 +1701,10 @@ class LocalTicketStore:
 
     A *database* may be supplied by the cutover so every store shares one
     connection pool and one migration transaction.  Either way the store asks
-    :meth:`WorkspaceDatabase.import_legacy` for its legacy files, through the
-    same permanent marker: after the joint import the call is a no-op, and a
-    test or standalone construction still migrates on its own.
+    :meth:`WorkspaceDatabase.import_legacy` for its legacy files and the
+    one-time reply-field conversion, through the same permanent markers: after
+    the joint import the calls are no-ops, and a test or standalone
+    construction still migrates and converts on its own.
 
     Public mutators raise ``TrackerNotFoundError`` for an unknown ticket and
     ``ValueError`` when an operation is invalid for the ticket's state.
@@ -1639,7 +1729,9 @@ class LocalTicketStore:
             if database is not None
             else WorkspaceDatabase(database_path(directory.parent))
         )
-        self._database.import_legacy([legacy_import(directory)])
+        self._database.import_legacy(
+            [legacy_import(directory), reply_fields_conversion()]
+        )
         self._load()
 
     # ------------------------------------------------------------------
@@ -2514,12 +2606,19 @@ class LocalTicketStore:
             return token in self._require(ticket_id).accepted_send_tokens
 
     def add_comment(
-        self, ticket_id: str, body: str, *, kind: str | None = None
+        self,
+        ticket_id: str,
+        body: str,
+        *,
+        kind: str | None = None,
+        reply_metadata: ReplyMetadata | None = None,
     ) -> LocalComment:
         """Append a comment with the given pre-composed *body*.
 
         *kind* is stored alongside the body for the UI; the caller is
         responsible for appending the bot footer when *kind* is not ``None``.
+        *reply_metadata* fills the reply's structured fields when the caller
+        has them; it is ``None`` for everything else.
         """
         with self._lock:
             ticket = self._require(ticket_id)
@@ -2528,6 +2627,13 @@ class LocalTicketStore:
                 body=body,
                 kind=kind,
                 created_at=_iso_now(),
+                context_tokens=(
+                    reply_metadata.context_tokens if reply_metadata else None
+                ),
+                requested_model=(
+                    reply_metadata.requested_model if reply_metadata else None
+                ),
+                used_model=reply_metadata.used_model if reply_metadata else None,
             )
             updated = ticket.model_copy(
                 update={
@@ -2547,6 +2653,7 @@ class LocalTicketStore:
         kind: str | None,
         outbox_dir: str,
         link_prefix: str,
+        reply_metadata: ReplyMetadata | None = None,
     ) -> LocalComment:
         """Append an agent reply, attaching the files left in *outbox_dir*.
 
@@ -2589,6 +2696,13 @@ class LocalTicketStore:
                 kind=kind,
                 created_at=_iso_now(),
                 files=[item.record for item in collected],
+                context_tokens=(
+                    reply_metadata.context_tokens if reply_metadata else None
+                ),
+                requested_model=(
+                    reply_metadata.requested_model if reply_metadata else None
+                ),
+                used_model=reply_metadata.used_model if reply_metadata else None,
             )
             try:
                 with self._lock:
@@ -3092,6 +3206,11 @@ class LocalTracker:
     moving a ticket to ``Done`` or ``Parked`` un-triggers it.
     """
 
+    #: A stored comment has fields for the reply's token count and models, so
+    #: the orchestrator hands them over instead of leaving them only in the
+    #: footer's presentation text.
+    stores_reply_metadata = True
+
     def __init__(
         self,
         workspace: Path,
@@ -3171,10 +3290,14 @@ class LocalTracker:
         kind: str,
         *,
         reply_files: ReplyFiles | None = None,
+        reply_metadata: ReplyMetadata | None = None,
     ) -> Comment:
         if reply_files is None:
             comment = self.store.add_comment(
-                id, body + _BOT_FOOTER.format(kind=kind), kind=kind
+                id,
+                body + _BOT_FOOTER.format(kind=kind),
+                kind=kind,
+                reply_metadata=reply_metadata,
             )
         else:
             comment = self.store.add_outbox_comment(
@@ -3183,6 +3306,7 @@ class LocalTracker:
                 kind=kind,
                 outbox_dir=reply_files.host_dir,
                 link_prefix=reply_files.link_prefix,
+                reply_metadata=reply_metadata,
             )
         # Only agent replies get a summary: an error, a workspace notice or a
         # QA notice has nothing to summarise for the human, and the home page

@@ -196,7 +196,8 @@ lists the sections of its reply. For the newest reply, a section that holds a
 question says whether you have answered it. Click an item or a section to go
 there; a closed section opens. While the agent works, the last item repeats the
 working line. **Details**, under the outline, opens the ticket's id, branch,
-model, context size, workspace path and session id.
+stored model, the model the newest agent reply really ran on, its context size,
+workspace path and session id.
 
 In a narrower window and on a phone there is no column and no outline. The
 state, title, project and Details sit above the conversation and scroll away
@@ -253,11 +254,19 @@ top-level `models:` map (the same control the editor has, and it is absent when
 no aliases are configured). The choice is sent with Send and with Retry and
 stored on the ticket, so it applies from the next turn; changing it does not
 interrupt a turn that is already running, and like Send it is unavailable while
-the agent works. The Details panel shows the model currently stored on the
-ticket, and under it the context size of the newest agent reply (for example
-`37,074 tokens`). The row shows `—` while there is no agent reply and when the
-newest agent reply carries no count; it never falls back to an older reply's
-figure.
+the agent works. Choosing **Default** returns the ticket to no override; if it
+had started a turn on an override, the next turn sends the learned agent
+default explicitly instead of leaving the session on the old model (see
+[Models](#models)). The Details panel shows the model currently stored on the
+ticket, under it **Last ran on**, the model the newest agent reply really ran
+on, and under that the context size of the newest agent reply (for example
+`37,074 tokens`). **Last ran on** shows `—` when that reply reported no model
+or there is no reply, and the context row shows `—` when the newest reply
+carries no count; neither falls back to an older reply's figure. The exact
+context count is also the hover text of the count beside an agent reply's
+header, and there it names the real model too (`37,074 tokens of context ·
+anthropic/claude-opus-5`), because a phone cannot hover and the Details row is
+its path to it.
 
 ## Questions
 
@@ -531,10 +540,14 @@ map. Add, change or remove them on the [Settings page](#settings). What you
 pick is stored on the ticket and presented to the orchestrator
 as a `Model: <alias>` label, so the usual model resolution applies (see
 [Model override](configuration.md#model-override)). Choosing "Default" uses the agent's own
-default. The reply composer offers the same dropdown on a started ticket, so
-the model can be changed with a Send or a Retry; see [Reply
-composer](#reply-composer). The stored model only affects turns that start
-after the change.
+default. A harness session keeps the model of the last override, so the daemon
+learns the agent's own default from a successful new ticket that ran on
+Default and sends that value explicitly when a previously overridden ticket
+returns to Default; the rules and their limits are under [Model
+override](configuration.md#model-override). The reply composer offers the same
+dropdown on a started ticket, so the model can be changed with a Send or a
+Retry; see [Reply composer](#reply-composer). The stored model only affects
+turns that start after the change.
 
 ## Attachments
 

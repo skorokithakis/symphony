@@ -19,6 +19,7 @@ from urllib.parse import urlencode
 import pytest
 
 from symphony_linear.db import WorkspaceDatabase, database_path
+from symphony_linear.linear import Comment
 from symphony_linear.local_tracker import (
     STATE_DONE,
     STATE_IN_PROGRESS,
@@ -33,10 +34,10 @@ from symphony_linear.local_tracker import (
 )
 from symphony_linear.presence import TicketPresence
 from symphony_linear.state import StateManager, TicketStatus, load_state
-from symphony_linear.tracker import TransitionTarget
+from symphony_linear.tracker import ReplyMetadata, TransitionTarget
 from symphony_linear.turn_activity import TurnActivity
 from symphony_linear.webui.server import WebUIServer
-from symphony_linear.webui.ticket import _kind_meta, entry_for
+from symphony_linear.webui.ticket import _reply_meta, entry_for
 from tests.test_webui_server import (
     _config,
     _origin,
@@ -93,6 +94,33 @@ def _ticket(
     )
     store.set_state(ticket.id, state)
     return ticket
+
+
+def _reply(
+    tracker: LocalTracker,
+    ticket_id: str,
+    body: str,
+    *,
+    context_tokens: int | None = None,
+    requested_model: str | None = None,
+    used_model: str | None = None,
+) -> Comment:
+    """Post an agent reply the way the daemon now does: fields and footer."""
+    kind = (
+        f"context: {context_tokens:,} tokens" if context_tokens is not None else "final"
+    )
+    if requested_model:
+        kind += f" · model: {requested_model}"
+    return tracker.post_comment(
+        ticket_id,
+        body,
+        kind,
+        reply_metadata=ReplyMetadata(
+            context_tokens=context_tokens,
+            requested_model=requested_model,
+            used_model=used_model,
+        ),
+    )
 
 
 def _post(
@@ -185,10 +213,13 @@ class TestTicketPage:
                 "workspace",
             )
             tracker.store.add_human_comment(ticket.id, "A human reply")
-            tracker.post_comment(
+            _reply(
+                tracker,
                 ticket.id,
                 "# Summary\n\nThe reply body.",
-                "context: 37,074 tokens · model: sonnet-4.5",
+                context_tokens=37_074,
+                requested_model="sonnet-4.5",
+                used_model="anthropic/claude-sonnet-4-5",
             )
             tracker.post_comment(
                 ticket.id,
@@ -227,12 +258,17 @@ class TestTicketPage:
         # Agent reply: sectioned Markdown plus the tokens and model metadata.
         assert "entry--agent" in text
         assert '<details class="sec">' in text
-        # The header abbreviates the count; the exact one is the hover text.
+        # The header abbreviates the count; the exact one is the hover text,
+        # with the model the harness reported for the turn.
         assert ">37k tok<" in text
-        assert 'title="37,074 tokens of context"' in text
+        assert 'title="37,074 tokens of context · anthropic/claude-sonnet-4-5"' in text
         assert "sonnet-4.5" in text
         assert "Open all" in text
         assert "Close all" in text
+        # The Details panel carries the real model too, which is the only path
+        # to it on a phone.
+        assert "<dt>Last ran on</dt>" in text
+        assert '<dd id="ticket-last-ran-on">anthropic/claude-sonnet-4-5</dd>' in text
 
         # Error and warning alerts, and the notice variants.
         assert "alert--error" in text
@@ -266,9 +302,33 @@ class TestTicketPage:
     def test_the_context_label_is_short_and_keeps_the_exact_hover(
         self, tokens: int, label: str
     ) -> None:
-        (item,) = _kind_meta(f"context: {tokens:,} tokens")
+        comment = LocalComment(
+            id="c1",
+            body="reply",
+            kind="context: 0 tokens",
+            context_tokens=tokens,
+        )
+        (item,) = _reply_meta(comment)
         assert item.text == label
         assert item.title == f"{tokens:,} tokens of context"
+
+    def test_the_hover_names_the_model_the_turn_used(self) -> None:
+        comment = LocalComment(
+            id="c1",
+            body="reply",
+            kind="context: 1,234 tokens",
+            context_tokens=1_234,
+            used_model="anthropic/claude-opus-5",
+        )
+
+        (item,) = _reply_meta(comment)
+
+        assert item.title == ("1,234 tokens of context · anthropic/claude-opus-5")
+
+    def test_a_reply_without_a_stored_count_has_no_header_metadata(self) -> None:
+        comment = LocalComment(id="c1", body="reply", kind="final")
+
+        assert _reply_meta(comment) == ()
 
     @pytest.mark.parametrize(
         ("body", "expected_text", "folded"),
@@ -665,10 +725,12 @@ class TestModelDot:
     ) -> None:
         with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store)
-            tracker.post_comment(
+            _reply(
+                tracker,
                 ticket.id,
                 "Done.",
-                "context: 1,200 tokens · model: anthropic/claude-opus-5",
+                context_tokens=1_200,
+                requested_model="anthropic/claude-opus-5",
             )
             text = _page(port, ticket.id)
 
@@ -685,10 +747,12 @@ class TestModelDot:
     ) -> None:
         with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store)
-            tracker.post_comment(
+            _reply(
+                tracker,
                 ticket.id,
                 "Done.",
-                "context: 900 tokens · model: anthropic/claude-opus-9",
+                context_tokens=900,
+                requested_model="anthropic/claude-opus-9",
             )
             text = _page(port, ticket.id)
 
@@ -700,7 +764,7 @@ class TestModelDot:
     def test_a_reply_without_a_model_segment_gets_no_dot(self, tmp_path: Path) -> None:
         with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store)
-            tracker.post_comment(ticket.id, "Done.", "context: 900 tokens")
+            _reply(tracker, ticket.id, "Done.", context_tokens=900)
             text = _page(port, ticket.id)
 
         # Without a model segment the reply header has no dot, and the
@@ -718,12 +782,20 @@ class TestModelDot:
         }
         with _server(tmp_path, models=models) as (port, tracker, _state, _wake):
             shared = _ticket(tracker.store)
-            tracker.post_comment(
-                shared.id, "One.", "context: 900 tokens · model: provider/same"
+            _reply(
+                tracker,
+                shared.id,
+                "One.",
+                context_tokens=900,
+                requested_model="provider/same",
             )
             last = _ticket(tracker.store)
-            tracker.post_comment(
-                last.id, "Two.", "context: 900 tokens · model: provider/model-3"
+            _reply(
+                tracker,
+                last.id,
+                "Two.",
+                context_tokens=900,
+                requested_model="provider/model-3",
             )
             shared_text = _page(port, shared.id)
             last_text = _page(port, last.id)
@@ -736,11 +808,13 @@ class TestModelDot:
     def test_polled_entries_carry_the_same_dot(self, tmp_path: Path) -> None:
         with _server(tmp_path, models=_MODELS) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store)
-            first = tracker.post_comment(ticket.id, "One.", "context: 900 tokens")
-            second = tracker.post_comment(
+            first = _reply(tracker, ticket.id, "One.", context_tokens=900)
+            second = _reply(
+                tracker,
                 ticket.id,
                 "Two.",
-                "context: 900 tokens · model: anthropic/claude-sonnet-4-5",
+                context_tokens=900,
+                requested_model="anthropic/claude-sonnet-4-5",
             )
 
             status, _headers, body = _request(
@@ -764,10 +838,14 @@ class TestContextRow:
     ) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store)
-            tracker.post_comment(ticket.id, "One.", "context: 1,000 tokens")
+            _reply(tracker, ticket.id, "One.", context_tokens=1_000)
             initial = _page(port, ticket.id)
-            tracker.post_comment(
-                ticket.id, "Two.", "context: 37,074 tokens · model: some/id"
+            _reply(
+                tracker,
+                ticket.id,
+                "Two.",
+                context_tokens=37_074,
+                requested_model="some/id",
             )
             status, _headers, body = _request(port, "GET", f"/api/tickets/{ticket.id}")
 
@@ -782,7 +860,7 @@ class TestContextRow:
     ) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store)
-            tracker.post_comment(ticket.id, "One.", "context: 900 tokens")
+            _reply(tracker, ticket.id, "One.", context_tokens=900)
             # Comments that are not agent replies are not a newer reply, so the
             # count must still be read from the reply above them.
             tracker.store.add_comment(ticket.id, "A human reply.")
@@ -797,6 +875,49 @@ class TestContextRow:
         assert status == 200
         assert json.loads(body)["context"] == "900 tokens"
         assert '<dd id="ticket-context">—</dd>' in text
+        assert '<dd id="ticket-last-ran-on">—</dd>' in text
+
+
+class TestLastRanOn:
+    """The Details Last ran on row shows the newest agent reply's real model."""
+
+    def test_the_row_shows_the_newest_reply_and_updates_in_the_poll(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            _reply(
+                tracker,
+                ticket.id,
+                "One.",
+                context_tokens=1_000,
+                used_model="anthropic/claude-haiku-4-5",
+            )
+            initial = _page(port, ticket.id)
+            _reply(
+                tracker,
+                ticket.id,
+                "Two.",
+                context_tokens=2_000,
+                used_model="anthropic/claude-opus-5",
+            )
+            status, _headers, body = _request(port, "GET", f"/api/tickets/{ticket.id}")
+
+        assert '<dd id="ticket-last-ran-on">anthropic/claude-haiku-4-5</dd>' in initial
+        assert status == 200
+        assert json.loads(body)["last_ran_on"] == "anthropic/claude-opus-5"
+
+    def test_the_row_is_an_em_dash_until_a_reply_reports_a_model(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            empty = _page(port, ticket.id)
+            tracker.post_comment(ticket.id, "One.", "final")
+            plain_reply = _page(port, ticket.id)
+
+        assert '<dd id="ticket-last-ran-on">—</dd>' in empty
+        assert '<dd id="ticket-last-ran-on">—</dd>' in plain_reply
 
 
 # ---------------------------------------------------------------------------

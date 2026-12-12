@@ -22,6 +22,7 @@ from symphony_linear.db import (
     database_path,
 )
 from symphony_linear.local_tracker import (
+    REPLY_FIELDS_CONVERSION_NAME,
     STATE_DONE,
     STATE_DRAFT,
     STATE_IN_PROGRESS,
@@ -40,12 +41,14 @@ from symphony_linear.local_tracker import (
     image_content_type,
     legacy_import,
     markdown_link_text,
+    reply_fields_conversion,
     stored_file_name,
 )
 from symphony_linear.presence import ACTIVE_WINDOW_SECONDS, TicketPresence
 from symphony_linear.tracker import (
     AttachmentDownloadError,
     ReplyFiles,
+    ReplyMetadata,
     TrackerError,
     TrackerNotFoundError,
     TransitionTarget,
@@ -734,6 +737,136 @@ class TestLegacyImport:
 
 
 # ---------------------------------------------------------------------------
+# One-time reply-field conversion
+# ---------------------------------------------------------------------------
+
+
+class TestReplyFieldsConversion:
+    """Stored reply kinds are converted to comment fields exactly once."""
+
+    @staticmethod
+    def _write_ticket(tickets: Path, comments: list[dict[str, object]]) -> None:
+        tickets.mkdir(exist_ok=True)
+        payload = _legacy_ticket_payload(comments=comments)
+        (tickets / "SYM-3.json").write_text(json.dumps(payload))
+
+    def test_all_four_kind_forms_become_fields(self, tmp_path: Path) -> None:
+        tickets = tmp_path / "tickets"
+        self._write_ticket(
+            tickets,
+            [
+                {"id": "c1", "body": "plain", "kind": "final"},
+                {"id": "c2", "body": "model", "kind": "final · model: provider/x"},
+                {"id": "c3", "body": "count", "kind": "context: 37,074 tokens"},
+                {
+                    "id": "c4",
+                    "body": "both",
+                    "kind": "context: 5 tokens · model: provider/y",
+                },
+                {"id": "c5", "body": "human context: 1 tokens", "kind": None},
+                {"id": "c6", "body": "notice", "kind": "error"},
+            ],
+        )
+
+        store = LocalTicketStore(tickets)
+
+        ticket = store.get("SYM-3")
+        assert ticket is not None
+        fields = [
+            (
+                comment.id,
+                comment.context_tokens,
+                comment.requested_model,
+                comment.used_model,
+            )
+            for comment in ticket.comments
+        ]
+        assert fields == [
+            ("c1", None, None, None),
+            ("c2", None, "provider/x", None),
+            ("c3", 37_074, None, None),
+            ("c4", 5, "provider/y", None),
+            # A human comment and a notice never carry reply fields, even when
+            # their body or kind happens to look like a final reply.
+            ("c5", None, None, None),
+            ("c6", None, None, None),
+        ]
+        # The conversion fills fields only: kind and body are untouched.
+        assert [comment.kind for comment in ticket.comments] == [
+            "final",
+            "final · model: provider/x",
+            "context: 37,074 tokens",
+            "context: 5 tokens · model: provider/y",
+            None,
+            "error",
+        ]
+        assert [comment.body for comment in ticket.comments] == [
+            "plain",
+            "model",
+            "count",
+            "both",
+            "human context: 1 tokens",
+            "notice",
+        ]
+
+    def test_the_marker_stops_it_running_again(self, tmp_path: Path) -> None:
+        tickets = tmp_path / "tickets"
+        self._write_ticket(
+            tickets,
+            [{"id": "c1", "body": "a", "kind": "context: 5 tokens"}],
+        )
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        assert database.import_legacy(
+            [legacy_import(tickets), reply_fields_conversion()]
+        ) == ("tickets", REPLY_FIELDS_CONVERSION_NAME)
+
+        # A later change to a kind string must not be re-read: the marker is
+        # permanent, exactly like a legacy import's.
+        with database.transaction() as connection:
+            row = connection.execute("SELECT payload FROM local_tickets").fetchone()
+            payload = json.loads(row["payload"])
+            payload["comments"][0]["kind"] = "context: 9,999 tokens"
+            connection.execute(
+                "UPDATE local_tickets SET payload = ? WHERE ticket_id = 'SYM-3'",
+                (json.dumps(payload),),
+            )
+
+        assert database.import_legacy([reply_fields_conversion()]) == ()
+
+        with database.transaction() as connection:
+            payload = json.loads(
+                connection.execute("SELECT payload FROM local_tickets").fetchone()[
+                    "payload"
+                ]
+            )
+        assert payload["comments"][0]["context_tokens"] == 5
+
+    def test_a_malformed_count_rolls_the_whole_import_back(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        self._write_ticket(
+            tickets,
+            [{"id": "c1", "body": "a", "kind": "context: many tokens"}],
+        )
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        with pytest.raises(LegacyImportError, match=REPLY_FIELDS_CONVERSION_NAME):
+            database.import_legacy([legacy_import(tickets), reply_fields_conversion()])
+
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM local_tickets").fetchone()[0]
+                == 0
+            )
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+
+
+# ---------------------------------------------------------------------------
 # Managed repository list
 # ---------------------------------------------------------------------------
 
@@ -1005,6 +1138,36 @@ class TestComments:
         assert stored.comments[0].body == expected
         assert stored.comments[0].kind == "final"
         assert stored.comments[0].created_at == comment.created_at
+
+    def test_reply_metadata_is_stored_beside_an_unchanged_footer(
+        self, tracker: LocalTracker, store: LocalTicketStore
+    ) -> None:
+        ticket = store.create_draft(description="x")
+        kind = "context: 37,074 tokens · model: provider/asked"
+
+        tracker.post_comment(
+            ticket.id,
+            "Done.",
+            kind,
+            reply_metadata=ReplyMetadata(
+                context_tokens=37_074,
+                requested_model="provider/asked",
+                used_model="provider/real",
+            ),
+        )
+
+        stored = store.get(ticket.id)
+        assert stored is not None
+        comment = stored.comments[0]
+        assert (
+            comment.context_tokens,
+            comment.requested_model,
+            comment.used_model,
+        ) == (37_074, "provider/asked", "provider/real")
+        # The footer and the kind are the only thing a human or another
+        # backend sees; storing the fields must not change either.
+        assert comment.kind == kind
+        assert comment.body == f"Done.\n\n*Symphony · {kind}*"
 
     def test_human_comment_has_no_footer_and_named_author(
         self, tracker: LocalTracker, store: LocalTicketStore

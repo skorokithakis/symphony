@@ -148,6 +148,29 @@ class TestStateManager:
         mgr2.load()
         assert mgr2.provisioned_label_name == "symphony"
 
+    def test_learned_default_survives_restart(self, tmp_path: Path) -> None:
+        path = tmp_path / "state.json"
+        mgr = StateManager(path)
+        mgr.load()
+        mgr.set_learned_default(model="anthropic/claude-opus-5-5", agent="opencode")
+
+        mgr2 = StateManager(path)
+        mgr2.load()
+        assert mgr2.learned_default is not None
+        assert mgr2.learned_default.model == "anthropic/claude-opus-5-5"
+        assert mgr2.learned_default.agent == "opencode"
+
+    def test_a_later_learned_default_replaces_the_stored_one(
+        self, tmp_path: Path
+    ) -> None:
+        mgr = StateManager(tmp_path / "state.json")
+        mgr.load()
+        mgr.set_learned_default(model="anthropic/claude-opus-5-5", agent="opencode")
+        mgr.set_learned_default(model="openai/gpt-5-mini", agent="opencode")
+
+        assert mgr.learned_default is not None
+        assert mgr.learned_default.model == "openai/gpt-5-mini"
+
     def test_ticket_order_is_preserved(self, tmp_path: Path) -> None:
         path = tmp_path / "state.json"
         mgr = StateManager(path)

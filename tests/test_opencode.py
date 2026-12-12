@@ -29,6 +29,7 @@ from symphony_linear.opencode import (
     _assemble_message,
     _BACKGROUND_WAIT_GRACE_SECONDS,
     _extract_context_tokens,
+    _parse_session_model,
     _parse_stream,
     _step_from_line,
     _stopped_jobs_line,
@@ -975,6 +976,249 @@ class TestModelFlag:
 
 
 # ---------------------------------------------------------------------------
+# Unit: the model report
+# ---------------------------------------------------------------------------
+
+SESSION_MESSAGES_FIXTURE = FIXTURE_DIR / "opencode_session_messages.json"
+
+
+class TestSessionModelParsing:
+    """The session message list names the model the turn ran on."""
+
+    def test_the_first_page_puts_the_newest_assistant_message_first(self) -> None:
+        payload = SESSION_MESSAGES_FIXTURE.read_text()
+
+        assert _parse_session_model(payload) == "anthropic/claude-opus-5-5#medium"
+
+    def test_a_model_without_a_variant_has_no_hash_suffix(self) -> None:
+        payload = json.dumps(
+            {
+                "data": [
+                    {
+                        "type": "assistant",
+                        "model": {"providerID": "deepseek", "id": "deepseek-v4-pro"},
+                    }
+                ],
+                "cursor": {},
+            }
+        )
+
+        assert _parse_session_model(payload) == "deepseek/deepseek-v4-pro"
+
+    def test_a_default_variant_is_kept(self) -> None:
+        # A real resume accepted `#default` back as --model, so the report
+        # carries it rather than dropping it.
+        payload = json.dumps(
+            {
+                "data": [
+                    {
+                        "type": "assistant",
+                        "model": {
+                            "providerID": "anthropic",
+                            "id": "claude-opus-5-5",
+                            "variant": "default",
+                        },
+                    }
+                ]
+            }
+        )
+
+        assert _parse_session_model(payload) == "anthropic/claude-opus-5-5#default"
+
+    def test_an_assistant_message_without_a_model_is_not_guessed(self) -> None:
+        # An older message's model would misreport this turn.
+        payload = json.dumps(
+            {
+                "data": [
+                    {"type": "assistant", "content": []},
+                    {
+                        "type": "assistant",
+                        "model": {"providerID": "anthropic", "id": "older"},
+                    },
+                ]
+            }
+        )
+
+        assert _parse_session_model(payload) is None
+
+    def test_unusable_output_reports_nothing(self) -> None:
+        assert _parse_session_model("not json") is None
+        assert _parse_session_model(json.dumps({"data": "nope"})) is None
+        assert _parse_session_model(json.dumps({"data": [{"type": "user"}]})) is None
+
+
+class TestModelReporting:
+    """run_initial and run_resume hand the model to on_model, once."""
+
+    @staticmethod
+    def _stream() -> str:
+        return (FIXTURE_DIR / "opencode_events.jsonl").read_text()
+
+    def test_a_successful_turn_reports_the_model(self) -> None:
+        reported: list[str] = []
+        registered: list[object] = []
+        lookup = _FakeLookupProcess(SESSION_MESSAGES_FIXTURE.read_bytes())
+        with (
+            patch(
+                "symphony_linear.agent_runner.run",
+                return_value=(0, self._stream(), "", None, False),
+            ),
+            patch(
+                "symphony_linear.opencode.run_in_sandbox", return_value=lookup
+            ) as sandbox,
+        ):
+            run_initial(
+                workspace_path="/ws",
+                tmp_path="/ws/tmp",
+                prompt="hello",
+                timeout_seconds=60,
+                idle_timeout_seconds=60,
+                on_subprocess=registered.append,
+                on_model=reported.append,
+            )
+
+        assert reported == ["anthropic/claude-opus-5-5#medium"]
+        # The lookup is a second sandboxed process and must carry the same
+        # standalone flag as the turn, and be cancellable like it.
+        command = sandbox.call_args.kwargs["cmd"]
+        assert command == [
+            "opencode",
+            "api",
+            "--standalone",
+            "GET",
+            "/api/session/ses_1e3790378ffecZySU3wIpFOoIz/message",
+        ]
+        assert sandbox.call_args.kwargs["hide_paths"] == []
+        assert registered == [lookup]
+
+    def test_a_resume_reports_the_model_too(self) -> None:
+        reported: list[str] = []
+        with (
+            patch(
+                "symphony_linear.agent_runner.run",
+                return_value=(0, self._stream(), "", None, False),
+            ),
+            patch(
+                "symphony_linear.opencode.run_in_sandbox",
+                return_value=_FakeLookupProcess(SESSION_MESSAGES_FIXTURE.read_bytes()),
+            ),
+        ):
+            run_resume(
+                workspace_path="/ws",
+                tmp_path="/ws/tmp",
+                session_id="ses_1e3790378ffecZySU3wIpFOoIz",
+                message="continue",
+                timeout_seconds=60,
+                idle_timeout_seconds=60,
+                on_subprocess=lambda process: None,
+                on_model=reported.append,
+            )
+
+        assert reported == ["anthropic/claude-opus-5-5#medium"]
+
+    def test_no_lookup_without_an_on_model_callback(self) -> None:
+        with (
+            patch(
+                "symphony_linear.agent_runner.run",
+                return_value=(0, self._stream(), "", None, False),
+            ),
+            patch("symphony_linear.opencode.run_in_sandbox") as sandbox,
+        ):
+            run_initial(
+                workspace_path="/ws",
+                tmp_path="/ws/tmp",
+                prompt="hello",
+                timeout_seconds=60,
+                idle_timeout_seconds=60,
+                on_subprocess=lambda process: None,
+            )
+
+        sandbox.assert_not_called()
+
+    def test_a_failed_lookup_is_one_warning_and_not_a_failed_turn(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        reported: list[str] = []
+        with (
+            patch(
+                "symphony_linear.agent_runner.run",
+                return_value=(0, self._stream(), "", None, False),
+            ),
+            patch(
+                "symphony_linear.opencode.run_in_sandbox",
+                return_value=_FakeLookupProcess(b"", returncode=1),
+            ),
+            caplog.at_level(logging.WARNING),
+        ):
+            session_id, message, _ = run_initial(
+                workspace_path="/ws",
+                tmp_path="/ws/tmp",
+                prompt="hello",
+                timeout_seconds=60,
+                idle_timeout_seconds=60,
+                on_subprocess=lambda process: None,
+                on_model=reported.append,
+            )
+
+        assert session_id == "ses_1e3790378ffecZySU3wIpFOoIz"
+        assert message == "hi"
+        assert reported == []
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+    def test_a_timed_out_lookup_is_killed_and_reported_as_a_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        lookup = _TimedOutLookupProcess()
+        reported: list[str] = []
+        with (
+            patch(
+                "symphony_linear.agent_runner.run",
+                return_value=(0, self._stream(), "", None, False),
+            ),
+            patch("symphony_linear.opencode.run_in_sandbox", return_value=lookup),
+            caplog.at_level(logging.WARNING),
+        ):
+            message, _ = run_resume(
+                workspace_path="/ws",
+                tmp_path="/ws/tmp",
+                session_id="ses_1e3790378ffecZySU3wIpFOoIz",
+                message="continue",
+                timeout_seconds=60,
+                idle_timeout_seconds=60,
+                on_subprocess=lambda process: None,
+                on_model=reported.append,
+            )
+
+        assert message == "hi"
+        assert lookup.killed
+        assert reported == []
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+    def test_a_failed_turn_runs_no_lookup(self) -> None:
+        reported: list[str] = []
+        with (
+            patch(
+                "symphony_linear.agent_runner.run",
+                return_value=(1, self._stream(), "boom", None, False),
+            ),
+            patch("symphony_linear.opencode.run_in_sandbox") as sandbox,
+        ):
+            with pytest.raises(OpenCodeError):
+                run_initial(
+                    workspace_path="/ws",
+                    tmp_path="/ws/tmp",
+                    prompt="hello",
+                    timeout_seconds=60,
+                    idle_timeout_seconds=60,
+                    on_subprocess=lambda process: None,
+                    on_model=reported.append,
+                )
+
+        sandbox.assert_not_called()
+        assert reported == []
+
+
+# ---------------------------------------------------------------------------
 # Unit: empty-session guard
 # ---------------------------------------------------------------------------
 
@@ -1136,6 +1380,38 @@ class TestSecretsFileEnv:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+class _FakeLookupProcess:
+    """Minimal stand-in for the ``opencode api`` process the model report runs."""
+
+    def __init__(self, stdout: bytes = b"", returncode: int = 0) -> None:
+        self._stdout = stdout
+        self.returncode = returncode
+        self.killed = False
+
+    def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+        return self._stdout, b""
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+class _TimedOutLookupProcess:
+    """A lookup that never answers until it is killed at the deadline."""
+
+    def __init__(self) -> None:
+        self.returncode: int | None = None
+        self.killed = False
+
+    def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+        if not self.killed:
+            raise subprocess.TimeoutExpired(cmd=["opencode"], timeout=timeout or 0)
+        return b"", b""
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
 
 
 class _FakePopen:

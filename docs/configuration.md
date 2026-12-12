@@ -275,12 +275,36 @@ at all — `ProjectV2` has no `labels` field and does not implement
 own default, with nothing in between. GitHub issue labels are also
 per-repository, so create them yourself in each repo.
 
-Nothing is persisted. The model is resolved fresh from the polled issue on
-every turn, so changing or removing either label takes effect on the next
-turn. The final comment's footer reports the effective model as
+The override value is not persisted: it is resolved fresh from the polled
+issue on every turn, so changing or removing either label takes effect on the
+next turn. The final comment's footer reports the override as
 `· model: <id>`; it does not say which tier it came from. Model ids are not
 validated: a bad value makes the selected agent exit at once, and the ticket
 lands in Needs Input with the error.
+
+A harness session keeps the last `--model` it was given, and there is no call
+that clears it, so a ticket that loses its override would otherwise keep
+running on the old model. The daemon therefore learns the agent's own default
+by observation. A successful first turn with no override reports the model it
+really ran on, and the daemon stores that id with the configured agent name,
+replacing any earlier value. The stored default is daemon-wide, not per ticket
+or per repo.
+
+When a ticket that started a turn with an override later runs without one, the
+daemon sends the stored default as `--model`, so the session stops using the
+old override. If nothing has been learned yet, or the stored value was learned
+with a different agent, nothing is sent and the session keeps the old model.
+The footer still names only a real override.
+
+Only a first turn with no override teaches the default; a resume can report
+the previous override, so it is never used for learning. A ticket that never
+had an override sends nothing, because its session is already following the
+agent's own configuration and picks up a changed configuration immediately. A
+ticket overridden before this behaviour existed gets its mark only at its next
+overridden turn. Until one ticket has started with no override there is no
+stored value, and behaviour is as before. A repository whose own agent
+configuration picks a model can be given the daemon-wide value instead,
+because it was learned from a different new session.
 
 ## Secrets
 

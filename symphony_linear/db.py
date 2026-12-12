@@ -11,7 +11,7 @@ raw descriptor would drop SQLite's POSIX advisory locks.
 The schema is one versioned set of tables, grouped by store:
 
 * ``state_*`` holds ``TicketState`` and ``SessionRecord`` JSON documents plus
-  ``provisioned_label_name`` in ``state_meta``.
+  ``provisioned_label_name`` and the learned default model in ``state_meta``.
 * ``local_*`` holds a complete ``LocalTicket`` JSON document per row, the
   managed project list, and the ticket id counter.  Comments and file
   metadata stay inside the ticket document, preserving order, unknown fields

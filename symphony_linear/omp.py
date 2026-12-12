@@ -16,6 +16,7 @@ from symphony_linear.pi_protocol import (
     _assemble_final_reply,
     _assemble_message,
     _extract_context_tokens,
+    _extract_model,
     _parse_stream,
     _step_line_hook,
     _token_count as _token_count,
@@ -42,6 +43,7 @@ def run_initial(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -55,7 +57,8 @@ def run_initial(
 
     Returns ``(session_id, final_message, context_tokens)``.  ``files`` are
     passed as OMP positional attachment arguments and ``model`` optionally
-    overrides the primary agent's model.
+    overrides the primary agent's model.  ``on_model`` is called once with the
+    model the turn ran on, after a successful turn only.
     """
     cmd: list[str] = [
         "omp",
@@ -83,6 +86,7 @@ def run_initial(
         on_subprocess=on_subprocess,
         on_output=on_output,
         on_step=on_step,
+        on_model=on_model,
         hide_paths=hide_paths or [],
         extra_rw_paths=extra_rw_paths or [],
         attachments_path=attachments_path,
@@ -102,6 +106,7 @@ def run_resume(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -149,6 +154,7 @@ def run_resume(
         on_subprocess=on_subprocess,
         on_output=on_output,
         on_step=on_step,
+        on_model=on_model,
         hide_paths=hide_paths or [],
         extra_rw_paths=extra_rw_paths or [],
         attachments_path=attachments_path,
@@ -168,6 +174,7 @@ def _execute(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -244,5 +251,12 @@ def _execute(
         )
 
     context_tokens = _extract_context_tokens(parsed_events)
+
+    if on_model is not None:
+        reported_model = _extract_model(parsed_events)
+        if reported_model is None:
+            logger.warning("Could not read the model OMP used for this turn")
+        else:
+            on_model(reported_model)
 
     return session_id, _assemble_final_reply(parsed_events), context_tokens

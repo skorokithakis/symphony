@@ -1330,6 +1330,13 @@
       contextEl.textContent = data.context;
     }
 
+    // The Last ran on row follows the same reply's reported model.
+    var lastRanOnEl = document.getElementById("ticket-last-ran-on");
+    if (lastRanOnEl && typeof data.last_ran_on === "string" &&
+        lastRanOnEl.textContent !== data.last_ran_on) {
+      lastRanOnEl.textContent = data.last_ran_on;
+    }
+
     // The composer's select follows the stored model too, unless the user has
     // picked one of their own: a deliberate choice is not overwritten.
     var selectEl = modelSelect();

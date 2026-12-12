@@ -19,6 +19,7 @@ from symphony_linear.tracker import (
     AttachmentDownloadError,
     AttachmentTooLargeError,
     ReplyFiles,
+    ReplyMetadata,
     TrackerError,
     TransitionTarget,
     normalise_content_type,
@@ -119,6 +120,10 @@ class LinearTracker:
     those names.
     """
 
+    #: A Linear comment has nowhere to store the reply's structured values, so
+    #: the orchestrator leaves them out and the footer text stays alone.
+    stores_reply_metadata = False
+
     def __init__(self, linear: LinearClient, config: _LinearConfig) -> None:
         self._linear = linear
         self._config = config
@@ -155,10 +160,13 @@ class LinearTracker:
         kind: str,
         *,
         reply_files: ReplyFiles | None = None,
+        reply_metadata: ReplyMetadata | None = None,
     ) -> Comment:
-        # reply_files is accepted only to satisfy the protocol: Linear has
-        # nowhere to put a file on a comment, and the orchestrator never
-        # passes one when reply_files_note returns None.
+        # reply_files and reply_metadata are accepted only to satisfy the
+        # protocol: Linear has nowhere to put a file or structured reply
+        # values on a comment, and the orchestrator never passes either one
+        # when the backend says it cannot store it.  The second parameter must
+        # stay for mypy to accept this class as a Tracker.
         return self._linear.post_comment(id, body + f"\n\n*Symphony · {kind}*")
 
     def edit_comment(self, id: str, body: str, kind: str) -> None:

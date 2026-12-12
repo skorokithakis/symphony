@@ -19,6 +19,7 @@ from symphony_linear.linear import LinearClient
 from symphony_linear.linear_tracker import LinearTracker
 from symphony_linear.local_tracker import LocalTracker
 from symphony_linear.local_tracker import legacy_import as legacy_ticket_import
+from symphony_linear.local_tracker import reply_fields_conversion
 from symphony_linear.logging import get_logger, setup_logging
 from symphony_linear.orchestrator import Orchestrator
 from symphony_linear.presence import TicketPresence
@@ -262,6 +263,10 @@ def _prepare_database(config: AppConfig, workspace: Path) -> WorkspaceDatabase:
     imports = [legacy_state_import(workspace / LEGACY_STATE_IMPORT_NAME)]
     if config.webui is not None:
         imports.append(legacy_ticket_import(workspace / "tickets"))
+        # After the ticket import, so replies it copies are converted in the
+        # same transaction; a marker set before a later import would leave the
+        # imported replies unconverted forever.
+        imports.append(reply_fields_conversion())
         imports.append(legacy_webpush_import(workspace))
     try:
         database.import_legacy(imports)

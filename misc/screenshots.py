@@ -83,7 +83,7 @@ from symphony_linear.local_tracker import (
     ReplyNotes,
 )
 from symphony_linear.state import StateManager, TicketState, TicketStatus, load_state
-from symphony_linear.tracker import ReplyFiles
+from symphony_linear.tracker import ReplyFiles, ReplyMetadata
 from symphony_linear.turn_activity import AgentStep, TurnActivity
 from symphony_linear.webpush import WebPushStore
 from symphony_linear.webui.server import WebUIServer
@@ -536,24 +536,52 @@ def _started(
     return ticket.id
 
 
+def _final_kind(context_tokens: int | None, requested_model: str | None) -> str:
+    """Compose the footer kind the daemon uses for a final reply.
+
+    The seed keeps this in step with the orchestrator so the screenshots show
+    the same footer text a real turn produces, while the structured fields
+    below are what the page reads.
+    """
+    kind = (
+        f"context: {context_tokens:,} tokens" if context_tokens is not None else "final"
+    )
+    if requested_model:
+        kind += f" · model: {requested_model}"
+    return kind
+
+
 def _agent_reply(
     tracker: LocalTracker,
     ticket_id: str,
     body: str,
     *,
-    # The daemon's final-comment kind is "context: N tokens" with an optional
-    # " · model: <id>", and the ticket header parses the count out of the first
-    # segment.  A kind with a "final · " prefix would silently drop the token
-    # label from the screenshots.
-    kind: str = "context: 21,408 tokens",
+    context_tokens: int | None,
+    requested_model: str | None = None,
+    used_model: str | None = None,
     summary: str | None = None,
     reply_files: ReplyFiles | None = None,
 ) -> Comment:
-    """Post an agent reply through the normal path, footer included."""
-    comment = tracker.post_comment(ticket_id, body, kind, reply_files=reply_files)
+    """Post an agent reply through the normal path, fields and footer included."""
+    comment = tracker.post_comment(
+        ticket_id,
+        body,
+        _final_kind(context_tokens, requested_model),
+        reply_files=reply_files,
+        reply_metadata=ReplyMetadata(
+            context_tokens=context_tokens,
+            requested_model=requested_model,
+            used_model=used_model,
+        ),
+    )
     if summary is not None:
         tracker.store.set_comment_summary(ticket_id, comment.id, summary)
     return comment
+
+
+def _notice(tracker: LocalTracker, ticket_id: str, body: str, *, kind: str) -> Comment:
+    """Post a daemon notice, which has a kind but no reply fields."""
+    return tracker.post_comment(ticket_id, body, kind)
 
 
 def _seed(workspace: Path, *, dashboard_empty: Path, dashboard_checklist: Path) -> None:
@@ -615,7 +643,8 @@ the `.webp` files.
 
 The average image is 38% smaller. Can I delete the old JPEG files, or do you \
 want to keep them until the next release?""",
-        kind="context: 18,220 tokens",
+        context_tokens=18_220,
+        used_model="anthropic/claude-sonnet-5",
         summary=_SUMMARY_WEBP,
     )
     store.set_seen_comment(webp_id, comment.id)
@@ -657,7 +686,8 @@ want to keep them until the next release?""",
         tracker,
         onboarding.id,
         _ONBOARDING_REPLY,
-        kind="context: 16,905 tokens",
+        context_tokens=16_905,
+        used_model="anthropic/claude-sonnet-5",
         reply_files=ReplyFiles(host_dir=str(outbox), link_prefix=_OUTBOX_LINK_PREFIX),
     )
 
@@ -673,14 +703,18 @@ want to keep them until the next release?""",
         tracker,
         rate_limit_id,
         _RATE_LIMIT_REPLY,
-        kind="context: 24,816 tokens · model: anthropic/claude-opus-4-6",
+        context_tokens=24_816,
+        requested_model="anthropic/claude-opus-4-6",
+        used_model="anthropic/claude-opus-4-6",
     )
     answer = store.add_human_comment(rate_limit_id, _RATE_LIMIT_ANSWER)
     _agent_reply(
         tracker,
         rate_limit_id,
         _RATE_LIMIT_FOLLOW_UP,
-        kind="context: 31,402 tokens · model: anthropic/claude-opus-4-6",
+        context_tokens=31_402,
+        requested_model="anthropic/claude-opus-4-6",
+        used_model="anthropic/claude-opus-4-6",
         summary=_SUMMARY_RATE_LIMIT,
     )
     store.set_seen_comment(rate_limit_id, answer.id)
@@ -718,7 +752,8 @@ round once.
 
 Can you confirm the expected total for the example order? I make it £48.78 \
 after the fix.""",
-        kind="context: 19,640 tokens",
+        context_tokens=19_640,
+        used_model="anthropic/claude-sonnet-5",
         summary=_SUMMARY_ROUNDING,
     )
 
@@ -732,7 +767,7 @@ after the fix.""",
             "theme. Follow the existing tokens and check both themes."
         ),
     )
-    _agent_reply(
+    _notice(
         tracker,
         dark_mode_id,
         "**Workspace ready.** Cloned `acme/storefront` and switched to "
@@ -750,7 +785,7 @@ after the fix.""",
             "calls and make the test suite pass without warnings."
         ),
     )
-    _agent_reply(
+    _notice(
         tracker,
         upgrade_id,
         "**Workspace ready.** Cloned `acme/shop-api` and switched to "
@@ -814,7 +849,11 @@ def _seed_notes(tracker: LocalTracker) -> str:
         description=_NOTES_DESCRIPTION,
     )
     reply = _agent_reply(
-        tracker, ticket_id, _NOTES_REPLY, kind="context: 22,310 tokens"
+        tracker,
+        ticket_id,
+        _NOTES_REPLY,
+        context_tokens=22_310,
+        used_model="anthropic/claude-sonnet-5",
     )
     tracker.store.set_reply_draft(
         ticket_id,
@@ -1430,7 +1469,8 @@ def main() -> None:
                         demo_tracker,
                         demo_id,
                         _DEMO_REPLY,
-                        kind="context: 12,684 tokens",
+                        context_tokens=12_684,
+                        used_model="anthropic/claude-sonnet-5",
                     )
                     activity.clear(demo_id)
                     _capture(

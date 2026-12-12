@@ -32,6 +32,7 @@ from symphony_linear.db import (
 LEGACY_STATE_IMPORT_NAME = "state.json"
 
 _STATE_META_PROVISIONED_LABEL = "provisioned_label_name"
+_STATE_META_LEARNED_DEFAULT = "learned_default_model"
 
 
 # ---------------------------------------------------------------------------
@@ -73,6 +74,31 @@ class SessionRecord(BaseModel):
         None,
         description="Last comment ID the bot had seen when the session was snapshotted",
     )
+    model_override: bool = Field(
+        False,
+        description="Whether a turn on the ticket had started with a model "
+        "override when the session was snapshotted. A restored session keeps "
+        "the mark, so a later no-override resume still sends the learned "
+        "default instead of keeping the old override",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Learned default model
+# ---------------------------------------------------------------------------
+
+
+class LearnedDefaultModel(BaseModel):
+    """The model the configured agent runs on with no override configured.
+
+    It is learned by observation, from a successful new session that ran
+    without a ``--model`` flag, and it is only usable while *agent* still
+    names the configured agent: session models are agent-specific, so a
+    switch of agent makes the stored id meaningless.
+    """
+
+    model: str = Field(..., description="Reported model id, in --model form")
+    agent: str = Field(..., description="Agent that reported it")
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +154,13 @@ class TicketState(BaseModel):
     attachment_count: int = Field(
         0, description="Number of attachment files written so far for this ticket"
     )
+    model_override: bool = Field(
+        False,
+        description="True once a turn on this ticket started with a model "
+        "override, which the harness session may keep. When such a ticket "
+        "returns to no override, the daemon sends its learned default "
+        "explicitly so the session stops using the old one",
+    )
 
     # Audit trail (not part of the ticket spec but useful for debugging)
     created_at: str = Field(
@@ -149,6 +182,11 @@ class StateStore(BaseModel):
     tickets: list[TicketState] = Field(default_factory=list)
     provisioned_label_name: str | None = Field(
         None, description="The last trigger label name we successfully provisioned"
+    )
+    learned_default: LearnedDefaultModel | None = Field(
+        None,
+        description="The agent's own model, learned from a successful "
+        "no-override initial turn; daemon-wide, not per ticket",
     )
     sessions: dict[str, SessionRecord] = Field(
         default_factory=dict,
@@ -277,12 +315,21 @@ class StateManager:
                     "SELECT value FROM state_meta WHERE key = ?",
                     (_STATE_META_PROVISIONED_LABEL,),
                 ).fetchone()
+                learned_row = connection.execute(
+                    "SELECT value FROM state_meta WHERE key = ?",
+                    (_STATE_META_LEARNED_DEFAULT,),
+                ).fetchone()
 
             self._store = StateStore(
                 tickets=tickets,
                 sessions=sessions,
                 provisioned_label_name=(
                     label_row["value"] if label_row is not None else None
+                ),
+                learned_default=(
+                    LearnedDefaultModel.model_validate_json(learned_row["value"])
+                    if learned_row is not None
+                    else None
                 ),
             )
             return self._store
@@ -317,6 +364,18 @@ class StateManager:
                         (
                             _STATE_META_PROVISIONED_LABEL,
                             self._store.provisioned_label_name,
+                        ),
+                    )
+                connection.execute(
+                    "DELETE FROM state_meta WHERE key = ?",
+                    (_STATE_META_LEARNED_DEFAULT,),
+                )
+                if self._store.learned_default is not None:
+                    connection.execute(
+                        "INSERT INTO state_meta (key, value) VALUES (?, ?)",
+                        (
+                            _STATE_META_LEARNED_DEFAULT,
+                            self._store.learned_default.model_dump_json(),
                         ),
                     )
 
@@ -383,6 +442,16 @@ class StateManager:
     def set_provisioned_label_name(self, name: str) -> None:
         """Record that a trigger label has been provisioned and persist."""
         self._store.provisioned_label_name = name
+        self.save()
+
+    @property
+    def learned_default(self) -> LearnedDefaultModel | None:
+        """Return the learned default model and its agent, if one is stored."""
+        return self._store.learned_default
+
+    def set_learned_default(self, *, model: str, agent: str) -> None:
+        """Record the agent's own model and persist."""
+        self._store.learned_default = LearnedDefaultModel(model=model, agent=agent)
         self.save()
 
 

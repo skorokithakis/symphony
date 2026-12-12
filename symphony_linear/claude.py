@@ -42,6 +42,7 @@ def run_initial(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -56,7 +57,8 @@ def run_initial(
     Returns ``(session_id, final_message, context_tokens)``. Claude Code's
     print mode has no attachment flag, so ``files`` are listed in the prompt
     text instead, and ``model`` optionally overrides the primary agent's
-    model.
+    model. ``on_model`` is called once with the model the turn ran on, after a
+    successful turn only.
     """
     cmd: list[str] = [
         "claude",
@@ -84,6 +86,7 @@ def run_initial(
         on_subprocess=on_subprocess,
         on_output=on_output,
         on_step=on_step,
+        on_model=on_model,
         hide_paths=hide_paths or [],
         extra_rw_paths=extra_rw_paths or [],
         attachments_path=attachments_path,
@@ -103,6 +106,7 @@ def run_resume(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -144,6 +148,7 @@ def run_resume(
         on_subprocess=on_subprocess,
         on_output=on_output,
         on_step=on_step,
+        on_model=on_model,
         hide_paths=hide_paths or [],
         extra_rw_paths=extra_rw_paths or [],
         attachments_path=attachments_path,
@@ -174,6 +179,7 @@ def _execute(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
+    on_model: Callable[[str], None] | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -266,11 +272,48 @@ def _execute(
             f"stderr: {stderr_text[-2000:]}"
         )
 
+    if on_model is not None:
+        reported_model = _extract_model(parsed_events)
+        if reported_model is None:
+            logger.warning("Could not read the model claude used for this turn")
+        else:
+            on_model(reported_model)
+
     return (
         session_id,
         _final_reply(result_event),
         _extract_context_tokens(parsed_events),
     )
+
+
+def _extract_model(events: list[dict]) -> str | None:
+    """Return the model the turn ran on, in ``--model`` form.
+
+    The newest top-level assistant message wins, because that is what really
+    ran when a fallback model took over mid-turn; it also carries the id a
+    resume accepts back (a real turn reported ``claude-opus-5-5`` there and a
+    resume passing it back as ``--model`` ran on it unchanged).  The
+    ``system``/``init`` event names the CLI's resolved model, but it describes
+    the start of the turn, so it is only the fallback for a stream without an
+    assistant message that names one.  An event carrying a non-null
+    ``parent_tool_use_id`` belongs to a subagent and is ignored.
+    """
+    for event in reversed(events):
+        if event.get("type") != "assistant" or not _is_top_level(event):
+            continue
+        message = event.get("message")
+        model = message.get("model") if isinstance(message, dict) else None
+        if isinstance(model, str) and model:
+            return model
+
+    for event in events:
+        if event.get("type") != "system" or event.get("subtype") != "init":
+            continue
+        model = event.get("model")
+        if isinstance(model, str) and model:
+            return model
+
+    return None
 
 
 def _result_detail(result_event: dict | None) -> str:

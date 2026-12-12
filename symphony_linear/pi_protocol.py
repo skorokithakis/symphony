@@ -200,6 +200,36 @@ def _assemble_message(events: list[dict]) -> str:
     return "\n\n".join(segments).strip()
 
 
+def _extract_model(events: list[dict]) -> str | None:
+    """Return the model of the last assistant message as ``--model`` form.
+
+    Both pi and OMP put ``provider`` and ``model`` on every assistant message,
+    and a subagent runs inside a tool result rather than as its own message,
+    so the last assistant message is the primary agent's last one.  A real
+    OMP turn reported ``deepseek/deepseek-v4-pro`` and a resume accepted that
+    string back as ``--model``; pi documents the same ``provider/id`` form.
+
+    The thinking level is not reported: an OMP turn run with ``--thinking
+    high`` emitted no level anywhere, and pi's protocol has only a
+    ``thinking_level_changed`` event that fires when the level changes, not
+    one that names the level of a message.  ``--model`` would take it as
+    ``provider/id:<level>``, so the suffix is deliberately absent.
+    """
+    for event in reversed(events):
+        message = event.get("message")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        provider = message.get("provider")
+        model = message.get("model")
+        if not isinstance(provider, str) or not provider:
+            return None
+        if not isinstance(model, str) or not model:
+            return None
+        return f"{provider}/{model}"
+
+    return None
+
+
 def _extract_context_tokens(events: list[dict]) -> int | None:
     """Return input plus cache reads/writes from the final ``turn_end``.
 

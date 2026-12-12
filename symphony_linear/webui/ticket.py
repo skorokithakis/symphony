@@ -275,6 +275,9 @@ class TicketPage:
     #: The newest agent reply's context count (e.g. "37,074 tokens"), or "—".
     #: Deliberately not a fallback to an older reply's count.
     context: str
+    #: The newest agent reply's reported model, or "—".  It is the phone's
+    #: only path to the real model; the header's hover text needs a pointer.
+    last_ran_on: str
     workspace: str | None
     session: str | None
     entries: tuple[Entry, ...] = field(default_factory=tuple)
@@ -424,59 +427,42 @@ def _is_long(text: str) -> bool:
     return len(text) > _LONG_BODY or text.count("\n") >= _LONG_LINES
 
 
-def _context_tokens(plain: str) -> int:
-    """Parse the ``N tokens`` text a final-comment kind stores."""
-    return int(plain.removesuffix(" tokens").replace(",", ""))
-
-
-def _context_meta(plain: str) -> MetaItem:
-    """Abbreviate a ``N tokens`` count so the agent header fits on a phone.
+def _context_meta(tokens: int, used_model: str | None) -> MetaItem:
+    """Abbreviate a reply's context count for the agent header.
 
     Below a thousand the exact number is already short (``850 tok``) and
     rounding it would throw away the only detail it carries.  Above that the
     label rounds to the nearest thousand, half up: Python's ``round`` rounds
     halves to even, so ``2,500`` would come out as ``2k`` where half up gives
-    ``3k``.  The untruncated count stays in the hover text.
+    ``3k``.  The untruncated count stays in the hover text, with the model the
+    turn really used when the harness reported one: the header has no room for
+    another label and a phone cannot hover.
     """
-    tokens = _context_tokens(plain)
     title = f"{tokens:,} tokens of context"
+    if used_model:
+        title += f" · {used_model}"
     if tokens < 1_000:
         return MetaItem(f"{tokens} tok", title)
     return MetaItem(f"{(tokens + 500) // 1_000}k tok", title)
 
 
-def _kind_context(kind: str) -> str | None:
-    """Return the ``N tokens`` segment of a final-comment kind, or None.
+def _reply_meta(comment: LocalComment) -> tuple[MetaItem, ...]:
+    """Return the header's text metadata for an agent reply.
 
-    Kinds are ``final`` or ``context: 37,074 tokens`` optionally followed by
-    `` · model: <id>``, so the count is only ever the first segment.
+    The stored fields carry the count, so this never parses the footer's kind
+    string; the model is not text here because the header shows it as a dot.
     """
-    first = kind.split(" · ")[0].strip()
-    if first.startswith("context: "):
-        return first[len("context: ") :]
-    return None
-
-
-def _kind_meta(kind: str) -> tuple[MetaItem, ...]:
-    """Extract the text metadata from a final-comment kind string.
-
-    The middle dot (U+00B7) is the footer separator.  The model is not text:
-    the header shows it as a dot, so :func:`_kind_model_id` reads that segment
-    and this function must not turn it into a label.
-    """
-    plain = _kind_context(kind)
-    if plain is None:
+    if comment.context_tokens is None:
         return ()
-    return (_context_meta(plain),)
+    return (_context_meta(comment.context_tokens, comment.used_model),)
 
 
-def _kind_model_id(kind: str) -> str | None:
-    """Return the model id a final-comment kind stores, or None."""
-    for segment in kind.split(" · ")[1:]:
-        segment = segment.strip()
-        if segment.startswith("model: "):
-            return segment[len("model: ") :] or None
-    return None
+def newest_agent_reply_in(comments: list[LocalComment]) -> LocalComment | None:
+    """Return the newest agent reply among *comments*, or None."""
+    return next(
+        (comment for comment in reversed(comments) if is_agent_kind(comment.kind)),
+        None,
+    )
 
 
 def newest_agent_reply(ticket: LocalTicket) -> LocalComment | None:
@@ -487,14 +473,7 @@ def newest_agent_reply(ticket: LocalTicket) -> LocalComment | None:
     there is something to read.  One helper keeps them from disagreeing about
     which reply counts, and about whether a reply exists at all.
     """
-    return next(
-        (
-            comment
-            for comment in reversed(ticket.comments)
-            if is_agent_kind(comment.kind)
-        ),
-        None,
-    )
+    return newest_agent_reply_in(ticket.comments)
 
 
 def context_label(comments: list[LocalComment]) -> str:
@@ -502,24 +481,34 @@ def context_label(comments: list[LocalComment]) -> str:
 
     Only the newest agent reply is read, never an older one: the count
     describes the conversation as of that turn, so falling back would show a
-    stale figure as if it were current.  A newest reply whose kind has no
-    ``context:`` segment (a plain ``final`` reply) shows an em dash, exactly
-    like a ticket with no agent reply at all.
+    stale figure as if it were current.  A newest reply with no stored count
+    (a plain ``final`` reply) shows an em dash, exactly like a ticket with no
+    agent reply at all.
     """
-    for comment in reversed(comments):
-        if not is_agent_kind(comment.kind):
-            continue
-        plain = _kind_context(comment.kind or "")
-        if plain is None:
-            return "—"
-        return f"{_context_tokens(plain):,} tokens"
-    return "—"
+    reply = newest_agent_reply_in(comments)
+    if reply is None or reply.context_tokens is None:
+        return "—"
+    return f"{reply.context_tokens:,} tokens"
+
+
+def last_ran_on(comments: list[LocalComment]) -> str:
+    """Return the Details panel's Last ran on row for *comments*.
+
+    Like the Context row it reads only the newest agent reply, so an older
+    turn's model is never shown as if it were the current one.  This row is
+    the phone's only path to the real model, because the header's hover text
+    cannot be reached without a pointer.
+    """
+    reply = newest_agent_reply_in(comments)
+    if reply is None:
+        return "—"
+    return reply.used_model or "—"
 
 
 def model_dot_for(model_id: str | None, models: Mapping[str, str]) -> ModelDot | None:
     """Return the header dot for a stored model id, or None when there is none.
 
-    The stored kind carries the resolved id, not the alias, so the alias is
+    The stored field carries the resolved id, not the alias, so the alias is
     looked up in the ordered ``config.models`` map: the first alias with that
     id wins, and its position picks the colour.  An id no alias maps to is
     still a real model (a ``Model:`` label can name one directly), so it keeps
@@ -651,8 +640,8 @@ def _entry_body(
                 if speech_enabled and markdown
                 else ""
             ),
-            meta=_kind_meta(kind),
-            model_dot=model_dot_for(_kind_model_id(kind), models or {}),
+            meta=_reply_meta(comment),
+            model_dot=model_dot_for(comment.requested_model, models or {}),
             files=_file_chips(ticket_id, html, comment.files),
             anchor=f"reply-{comment.id}",
         )
@@ -909,6 +898,7 @@ def page_for(
         branch=state_entry.branch if state_entry else "",
         model=ticket.model or "Default",
         context=context_label(ticket.comments),
+        last_ran_on=last_ran_on(ticket.comments),
         workspace=state_entry.workspace_path if state_entry else None,
         session=state_entry.session_id if state_entry else None,
         entries=entries,
@@ -1033,14 +1023,7 @@ def snapshot(
     # response is built every few seconds and a map would grow with the thread.
     # It is empty when the reply has no summary yet, in which case the entry
     # the poll rendered already carries the first-line fallback.
-    reply = next(
-        (
-            comment
-            for comment in reversed(ticket.comments)
-            if is_agent_kind(comment.kind)
-        ),
-        None,
-    )
+    reply = newest_agent_reply_in(ticket.comments)
     reply_summary = (reply.summary or "").strip() if reply else ""
     return {
         "entries_html": "".join(
@@ -1057,6 +1040,8 @@ def snapshot(
         # The Context row follows the newest agent reply, so a completed turn
         # updates it on the next poll without a reload.
         "context": page.context,
+        # The Last ran on row follows the same reply, for the same reason.
+        "last_ran_on": page.last_ran_on,
         # The composer select's value for the same stored model.  The page
         # updates it only while the user has not made a choice of their own.
         "composer_model": page.composer_model,
