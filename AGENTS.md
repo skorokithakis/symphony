@@ -903,7 +903,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `SessionRecord.model_override` and the rehydrating pipeline copies it back,
   so a restored session still sends the learned default. The daemon learns the
   agent's own default only from a
-  successful initial turn that reported a model with no override, storing it
+  successful initial turn that reported a model with no override and did not
+  fall back to another model mid-turn, storing it
   with the configured agent name as `StateStore.learned_default`, one JSON
   `state_meta` value holding the model and the agent (no schema change), and
   replacing any earlier value. A resume with no override and the mark set
@@ -924,7 +925,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the newest top-level assistant message's `message.model`, because that is
   what really ran when a fallback model took over mid-turn, and falls back to
   the `system`/`init` model only when no assistant message names one; subagent
-  events are ignored. OpenCode's
+  events are ignored. Only Claude Code can also say a fallback happened: its
+  callback takes `fell_back=True` when the init model exists and differs from
+  the reported assistant model, and the initial pipeline then stores the reply's
+  used model but learns no default from that turn, because the fallback is not
+  the agent's configured model. With no init model or no assistant model there
+  is no proof of a fallback. OpenCode's
   stream has no model, so a successful turn makes one extra sandboxed
   `opencode api --standalone GET /api/session/<id>/message` (same mounts and
   hide paths as the turn; `--standalone` is the same security requirement),

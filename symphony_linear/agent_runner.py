@@ -55,11 +55,22 @@ import logging
 import subprocess
 import threading
 import time
-from typing import Callable
+from typing import Callable, Protocol
 
 from symphony_linear.sandbox import run_in_sandbox
 
 logger = logging.getLogger(__name__)
+
+
+class ModelCallback(Protocol):
+    """Receives the model a turn ran on, after a successful turn only.
+
+    ``fell_back`` is true when the harness started the turn on one model and
+    finished it on another. Only Claude Code can detect that; the other
+    adapters report a single model and never pass it.
+    """
+
+    def __call__(self, model: str, *, fell_back: bool = False) -> None: ...
 
 
 class AgentError(Exception):

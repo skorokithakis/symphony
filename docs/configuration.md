@@ -287,8 +287,11 @@ that clears it, so a ticket that loses its override would otherwise keep
 running on the old model. The daemon therefore learns the agent's own default
 by observation. A successful first turn with no override reports the model it
 really ran on, and the daemon stores that id with the configured agent name,
-replacing any earlier value. The stored default is daemon-wide, not per ticket
-or per repo.
+replacing any earlier value. A turn whose harness fell back to another model
+mid-turn reports the fallback instead, so it is not learned: the fallback is
+not the agent's configured default. Only Claude Code can report that
+distinction; the other harnesses report a single model. The stored default is
+daemon-wide, not per ticket or per repo.
 
 When a ticket that started a turn with an override later runs without one, the
 daemon sends the stored default as `--model`, so the session stops using the

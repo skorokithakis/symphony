@@ -585,18 +585,31 @@ class TestStepReporting:
         ]
 
 
+class ReportedModels:
+    """Records what the adapter hands to ``on_model``, fallback flag included."""
+
+    def __init__(self) -> None:
+        self.models: list[str] = []
+        self.fell_back: list[bool] = []
+
+    def __call__(self, model: str, *, fell_back: bool = False) -> None:
+        self.models.append(model)
+        self.fell_back.append(fell_back)
+
+
 class TestModelReport:
     """Claude Code names the model on its init event and its assistant messages."""
 
     def test_the_init_event_names_the_model(self) -> None:
-        reported: list[str] = []
+        reported = ReportedModels()
         with patch(
             "symphony_linear.claude.agent_runner.run",
             return_value=(0, _fixture_text(), "", None, False),
         ):
-            _run_initial(on_model=reported.append)
+            _run_initial(on_model=reported)
 
-        assert reported == ["claude-opus-5-5"]
+        assert reported.models == ["claude-opus-5-5"]
+        assert reported.fell_back == [False]
 
     def test_the_newest_top_level_assistant_message_wins(self) -> None:
         stream = "\n".join(
@@ -640,14 +653,15 @@ class TestModelReport:
                 ),
             ]
         )
-        reported: list[str] = []
+        reported = ReportedModels()
         with patch(
             "symphony_linear.claude.agent_runner.run",
             return_value=(0, stream, "", None, False),
         ):
-            _run_initial(on_model=reported.append)
+            _run_initial(on_model=reported)
 
-        assert reported == ["claude-sonnet-5"]
+        assert reported.models == ["claude-sonnet-5"]
+        assert reported.fell_back == [True]
 
     def test_the_init_event_is_the_fallback_without_an_assistant_model(self) -> None:
         stream = "\n".join(
@@ -678,22 +692,25 @@ class TestModelReport:
                 ),
             ]
         )
-        reported: list[str] = []
+        reported = ReportedModels()
         with patch(
             "symphony_linear.claude.agent_runner.run",
             return_value=(0, stream, "", None, False),
         ):
-            _run_initial(on_model=reported.append)
+            _run_initial(on_model=reported)
 
-        assert reported == ["claude-opus-5-5"]
+        assert reported.models == ["claude-opus-5-5"]
+        # No assistant model proves nothing about a fallback, so this turn is
+        # safe to learn from.
+        assert reported.fell_back == [False]
 
     def test_a_failed_turn_reports_no_model(self) -> None:
-        reported: list[str] = []
+        reported = ReportedModels()
         with patch(
             "symphony_linear.claude.agent_runner.run",
             return_value=(0, _error_fixture_text(), "", None, False),
         ):
             with pytest.raises(ClaudeError):
-                _run_initial(on_model=reported.append)
+                _run_initial(on_model=reported)
 
-        assert reported == []
+        assert reported.models == []

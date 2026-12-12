@@ -2972,7 +2972,17 @@ class Orchestrator:
         # The adapter reports the model at most once, after a successful turn.
         # The list is the local that carries it to the learning step below and
         # keeps it available at the final post, which stores it with the reply.
+        # Claude Code can finish a turn on a different model than the one it
+        # resolved from its configuration; the reply still names the model that
+        # really ran, but such a turn must not teach the daemon-wide default.
         reported_models: list[str] = []
+        model_fell_back = False
+
+        def record_model(model: str, *, fell_back: bool = False) -> None:
+            nonlocal model_fell_back
+            model_fell_back = model_fell_back or fell_back
+            reported_models.append(model)
+
         try:
             agent_run_initial, _ = _agent_callables(self._config.agent)
             # Computed before record_turn so a WorkspaceError from the hide
@@ -2995,7 +3005,7 @@ class Orchestrator:
                     # run outside the adapter and never report output.
                     on_output=on_output,
                     on_step=on_step,
-                    on_model=reported_models.append,
+                    on_model=record_model,
                     hide_paths=hide_paths,
                     extra_rw_paths=self._config.sandbox.extra_rw_paths,
                     attachments_path=host_attachments_dir,
@@ -3067,12 +3077,23 @@ class Orchestrator:
         # the agent's own configuration, so the model it reports is that
         # default.  Resumes are excluded because one can report the previous
         # override instead, which would teach the wrong model.  A cancelled
-        # turn learns nothing, even though its harness finished.
-        if model is None and reported_models:
+        # turn learns nothing, even though its harness finished, and a turn
+        # whose harness fell back to another model reports the fallback rather
+        # than the configured default.  The cancel is re-checked inside the
+        # lock because a cancel landing after the check above would otherwise
+        # still be stored; the post-check below then salvages the session.
+        if model is None and reported_models and not model_fell_back:
             with self._state_lock:
-                self._state.set_learned_default(
-                    model=reported_models[0], agent=self._config.agent
-                )
+                if self._is_cancelled(tid):
+                    logger.info(
+                        "Ticket %s was cancelled before the learned default "
+                        "was stored — not learning from this turn",
+                        tid,
+                    )
+                else:
+                    self._state.set_learned_default(
+                        model=reported_models[0], agent=self._config.agent
+                    )
 
         # Fix 2: guard before edit_comment — a cancelled agent must not write to Linear.
         if self._is_cancelled(tid):
@@ -3405,8 +3426,13 @@ class Orchestrator:
 
         # The adapter reports the model at most once, after a successful turn.
         # The list is the local that keeps it available at the final post,
-        # which stores it with the reply.
+        # which stores it with the reply.  Claude Code can also report a
+        # mid-turn fallback; a resume never learns a default, so it is ignored.
         reported_models: list[str] = []
+
+        def record_model(model: str, *, fell_back: bool = False) -> None:
+            reported_models.append(model)
+
         try:
             _, agent_run_resume = _agent_callables(self._config.agent)
             # Computed before record_turn so a WorkspaceError from the hide
@@ -3430,7 +3456,7 @@ class Orchestrator:
                     )[1],
                     on_output=on_output,
                     on_step=on_step,
-                    on_model=reported_models.append,
+                    on_model=record_model,
                     hide_paths=hide_paths,
                     extra_rw_paths=self._config.sandbox.extra_rw_paths,
                     attachments_path=host_attachments_dir,

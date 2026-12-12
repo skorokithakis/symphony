@@ -42,7 +42,7 @@ def run_initial(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
-    on_model: Callable[[str], None] | None = None,
+    on_model: agent_runner.ModelCallback | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -58,7 +58,8 @@ def run_initial(
     print mode has no attachment flag, so ``files`` are listed in the prompt
     text instead, and ``model`` optionally overrides the primary agent's
     model. ``on_model`` is called once with the model the turn ran on, after a
-    successful turn only.
+    successful turn only, and says whether a fallback model replaced the init
+    model.
     """
     cmd: list[str] = [
         "claude",
@@ -106,7 +107,7 @@ def run_resume(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
-    on_model: Callable[[str], None] | None = None,
+    on_model: agent_runner.ModelCallback | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -179,7 +180,7 @@ def _execute(
     on_subprocess: Callable[[subprocess.Popen[bytes]], None],
     on_output: Callable[[], None] | None = None,
     on_step: Callable[[AgentStep], None] | None = None,
-    on_model: Callable[[str], None] | None = None,
+    on_model: agent_runner.ModelCallback | None = None,
     hide_paths: list[str] | None = None,
     extra_rw_paths: list[str] | None = None,
     attachments_path: str | None = None,
@@ -273,11 +274,11 @@ def _execute(
         )
 
     if on_model is not None:
-        reported_model = _extract_model(parsed_events)
+        reported_model, fell_back = _model_report(parsed_events)
         if reported_model is None:
             logger.warning("Could not read the model claude used for this turn")
         else:
-            on_model(reported_model)
+            on_model(reported_model, fell_back=fell_back)
 
     return (
         session_id,
@@ -286,8 +287,8 @@ def _execute(
     )
 
 
-def _extract_model(events: list[dict]) -> str | None:
-    """Return the model the turn ran on, in ``--model`` form.
+def _model_report(events: list[dict]) -> tuple[str | None, bool]:
+    """Return the model the turn ran on, and whether it replaced the init model.
 
     The newest top-level assistant message wins, because that is what really
     ran when a fallback model took over mid-turn; it also carries the id a
@@ -297,15 +298,25 @@ def _extract_model(events: list[dict]) -> str | None:
     the start of the turn, so it is only the fallback for a stream without an
     assistant message that names one.  An event carrying a non-null
     ``parent_tool_use_id`` belongs to a subagent and is ignored.
+
+    The second value is true only when both models exist and differ: that is a
+    fallback mid-turn, so the reported model is not the configured default.
+    With no init model, or no assistant model, nothing proves a fallback.
     """
+    init_model = _init_model(events)
     for event in reversed(events):
         if event.get("type") != "assistant" or not _is_top_level(event):
             continue
         message = event.get("message")
         model = message.get("model") if isinstance(message, dict) else None
         if isinstance(model, str) and model:
-            return model
+            return model, init_model is not None and init_model != model
 
+    return init_model, False
+
+
+def _init_model(events: list[dict]) -> str | None:
+    """Return the model the CLI resolved from its configuration at turn start."""
     for event in events:
         if event.get("type") != "system" or event.get("subtype") != "init":
             continue

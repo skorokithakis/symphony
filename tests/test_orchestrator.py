@@ -1559,6 +1559,86 @@ class TestNewTicketPipeline:
         assert ts is not None
         assert ts.model_override is False
 
+    def test_a_fell_back_initial_turn_keeps_the_used_model_but_learns_nothing(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        """A Claude Code fallback is the reply's used model, not the configured
+        default, so learning it would send it to every ticket without an
+        override."""
+
+        def report_fallback(**kwargs: Any) -> tuple[str, str, None]:
+            kwargs["on_model"]("claude-sonnet-5", fell_back=True)
+            return ("ses-abc", "Done!", None)
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+            mock.patch.object(
+                orchestrator,
+                "_post_final_message",
+                wraps=orchestrator._post_final_message,
+            ) as post,
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            mock_run_initial.side_effect = report_fallback
+            orchestrator._new_ticket_pipeline(issue)
+
+        assert orchestrator._state.learned_default is None
+        assert post.call_args.kwargs["used_model"] == "claude-sonnet-5"
+
+    def test_a_cancel_landing_after_the_post_turn_check_stores_no_default(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        """The cancel is re-checked under the state lock, because a cancel
+        between the check outside it and the write would otherwise be stored."""
+
+        turn_finished = threading.Event()
+        post_turn_checks = 0
+
+        def report_model(**kwargs: Any) -> tuple[str, str, None]:
+            kwargs["on_model"]("anthropic/claude-opus-5-5")
+            turn_finished.set()
+            return ("ses-abc", "Done!", None)
+
+        def is_cancelled(ticket_id: str) -> bool:
+            nonlocal post_turn_checks
+            if not turn_finished.is_set():
+                return False
+            post_turn_checks += 1
+            # The first check after the turn is the one outside the lock: the
+            # cancel lands just after it, and the in-lock re-check sees it.
+            return post_turn_checks > 1
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+            mock.patch.object(orchestrator, "_is_cancelled", side_effect=is_cancelled),
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            mock_run_initial.side_effect = report_model
+            orchestrator._new_ticket_pipeline(issue)
+
+        assert orchestrator._state.learned_default is None
+        ts = orchestrator._state.get("ticket-1")
+        assert ts is not None
+        assert ts.session_id == "ses-abc"
+
     def test_an_override_initial_turn_marks_the_ticket_before_the_turn(
         self, orchestrator: Orchestrator, linear: FakeLinearClient
     ) -> None:
