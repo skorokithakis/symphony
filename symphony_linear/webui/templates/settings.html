@@ -47,11 +47,11 @@
    row whose id is missing. #}
 {% macro model_row(row) -%}
 <div class="model-row" data-settings-model-row>
-  <input class="input mono model-alias" name="model_alias" type="text" value="{{ row.alias if row else '' }}" placeholder="alias" aria-label="Model alias">
+  <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input mono model-alias" name="model_alias" type="text" value="{{ row.alias if row else '' }}" placeholder="alias" aria-label="Model alias">
   {% if row and row.is_reference %}
   <input class="input mono model-id" name="model_id" type="text" value="{{ row.id }}" readonly title="Set from environment variable {{ row.env_variables|join(', ') }}" aria-label="Model id">
   {% else %}
-  <input class="input mono model-id" name="model_id" type="text" value="{{ row.id if row else '' }}" placeholder="provider/model" aria-label="Model id">
+  <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input mono model-id" name="model_id" type="text" value="{{ row.id if row else '' }}" placeholder="provider/model" aria-label="Model id">
   {% endif %}
   <button class="icon-btn" type="button" data-model-remove aria-label="Remove this model"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"></path></svg></button>
 </div>
@@ -127,13 +127,13 @@
     {% elif field.kind in ("int", "float") %}
     <div class="field">
       <label for="{{ field_id }}">{{ row.label }}{% if field.optional %} <span class="field-note">optional</span>{% endif %}</label>
-      <input class="input" id="{{ field_id }}" name="{{ field.key }}" type="number" {% if field.kind == "int" %}step="1" inputmode="numeric"{% else %}step="any" inputmode="decimal"{% endif %} value="{{ field.value }}">
+      <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input" id="{{ field_id }}" name="{{ field.key }}" type="number" {% if field.kind == "int" %}step="1" inputmode="numeric"{% else %}step="any" inputmode="decimal"{% endif %} value="{{ field.value }}">
       {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
     </div>
     {% else %}
     <div class="field">
       <label for="{{ field_id }}">{{ row.label }}{% if field.optional %} <span class="field-note">optional</span>{% endif %}</label>
-      <input class="input" id="{{ field_id }}" name="{{ field.key }}" type="text" value="{{ field.value }}" autocomplete="off">
+      <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input" id="{{ field_id }}" name="{{ field.key }}" type="text" value="{{ field.value }}" autocomplete="off">
       {% if row.help %}<p class="field-note">{{ row.help }}</p>{% endif %}
     </div>
     {% endif %}

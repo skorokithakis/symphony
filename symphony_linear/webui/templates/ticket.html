@@ -96,7 +96,7 @@
     <ul class="files" id="pending-files" data-target="reply"{% if not page.pending_files %} hidden{% endif %}>{{ pending_files(page.pending_files, "reply") }}</ul>
     <p class="note-count" id="note-count" hidden></p>
     <label class="sr" for="reply">Reply</label>
-    <textarea id="reply" name="body" rows="3" required placeholder="Write a reply. You can also write notes while the agent works.">{% if page.reply_draft.startswith("\n") %}&#10;{% endif %}{{ page.reply_draft }}</textarea>
+    <textarea data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" id="reply" name="body" rows="3" required placeholder="Write a reply. You can also write notes while the agent works.">{% if page.reply_draft.startswith("\n") %}&#10;{% endif %}{{ page.reply_draft }}</textarea>
     <div class="composer-foot">
       <div class="composer-tools">
         <input class="sr" id="composer-file" type="file" multiple tabindex="-1" aria-label="Attach files">

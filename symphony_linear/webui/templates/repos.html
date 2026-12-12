@@ -30,11 +30,11 @@
     <form class="repo-form" method="post" action="/projects">
       <div class="field">
         <label for="repo-url">Repo URL</label>
-        <input class="input mono" id="repo-url" name="url" type="text" placeholder="owner/name or a clone URL" value="{{ page.new_url }}">
+        <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input mono" id="repo-url" name="url" type="text" placeholder="owner/name or a clone URL" value="{{ page.new_url }}">
       </div>
       <div class="field">
         <label for="repo-name">Name <span class="field-note">optional</span></label>
-        <input class="input" id="repo-name" name="name" type="text" placeholder="owner/name" value="{{ page.new_name }}">
+        <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input" id="repo-name" name="name" type="text" placeholder="owner/name" value="{{ page.new_name }}">
       </div>
       <div><button class="btn btn--primary" type="submit">Add</button></div>
     </form>
@@ -48,7 +48,7 @@
     {% if page.repos %}
     {# Hidden until repos.js reveals it, so a browser without script keeps the
        plain list and the plain count. #}
-    <input class="input repo-filter" id="repo-filter" type="search" placeholder="Filter projects" aria-label="Filter projects" autocomplete="off" hidden>
+    <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input repo-filter" id="repo-filter" type="search" placeholder="Filter projects" aria-label="Filter projects" autocomplete="off" hidden>
     <ul class="repo-list">
       {% for repo in page.repos %}
       <li class="repo-row">

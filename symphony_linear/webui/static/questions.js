@@ -14,6 +14,15 @@
 (function () {
   "use strict";
 
+  // Password managers ignore autocomplete="off", so each needs its own opt-out
+  // attribute or it offers saved logins on this answer field (Bitwarden did).
+  function ignorePasswordManagers(field) {
+    field.setAttribute("data-bwignore", "");
+    field.setAttribute("data-1p-ignore", "");
+    field.setAttribute("data-lpignore", "true");
+    field.setAttribute("data-form-type", "other");
+  }
+
   var thread = document.getElementById("thread");
   var main = document.getElementById("ticket");
   var composer = document.getElementById("composer");
@@ -260,6 +269,7 @@
     wrap.className = "qcard-answer";
     var field = document.createElement("textarea");
     field.className = "qcard-field input";
+    ignorePasswordManagers(field);
     field.rows = 2;
     field.placeholder = "Your answer";
     field.setAttribute("aria-label", "Your answer to: " + questionText(card));
@@ -425,6 +435,7 @@
     descriptor.pick.hidden = true;
     var field = document.createElement("input");
     field.type = "text";
+    ignorePasswordManagers(field);
     field.className =
       descriptor === card.__qcardOther
         ? "qcard-field qcard-other-field input"

@@ -15,6 +15,15 @@
 (function () {
   "use strict";
 
+  // Password managers ignore autocomplete="off", so each needs its own opt-out
+  // attribute or it offers saved logins on this note field (Bitwarden did).
+  function ignorePasswordManagers(field) {
+    field.setAttribute("data-bwignore", "");
+    field.setAttribute("data-1p-ignore", "");
+    field.setAttribute("data-lpignore", "true");
+    field.setAttribute("data-form-type", "other");
+  }
+
   var Sym = window.Sym;
   var main = document.getElementById("ticket");
   if (!Sym || !main) {
@@ -486,6 +495,7 @@
 
     var field = document.createElement("textarea");
     field.className = "note-field";
+    ignorePasswordManagers(field);
     field.rows = 2;
     field.value = text;
     field.placeholder = "Write a note about this passage";

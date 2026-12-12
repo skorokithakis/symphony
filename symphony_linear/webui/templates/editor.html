@@ -67,9 +67,9 @@
         {% endif %}
         <div class="repo-new" id="repo-new-fields">
           <label for="repo_new_url">Repo URL</label>
-          <input class="input mono" id="repo_new_url" name="repo_new_url" type="text" placeholder="owner/name or a clone URL" value="{{ page.repo_new_url }}">
+          <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input mono" id="repo_new_url" name="repo_new_url" type="text" placeholder="owner/name or a clone URL" value="{{ page.repo_new_url }}">
           <label for="repo_new_name">Name <span class="field-note">optional</span></label>
-          <input class="input" id="repo_new_name" name="repo_new_name" type="text" placeholder="owner/name" value="{{ page.repo_new_name }}">
+          <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input" id="repo_new_name" name="repo_new_name" type="text" placeholder="owner/name" value="{{ page.repo_new_name }}">
           <p class="field-note">Starting the ticket adds it to the list. <a href="/projects">Manage projects</a>.</p>
         </div>
       </div>
@@ -79,7 +79,7 @@
       {% if page.has_title_field %}
       <div class="field">
         <label for="title">Title</label>
-        <input class="input" id="title" name="title" type="text" value="{{ page.title }}"{% if page.errors.get("title") %} aria-invalid="true" aria-describedby="title-err"{% endif %}>
+        <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input" id="title" name="title" type="text" value="{{ page.title }}"{% if page.errors.get("title") %} aria-invalid="true" aria-describedby="title-err"{% endif %}>
         {% if page.errors.get("title") %}
         <p class="field-err" id="title-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["title"] }}</p>
         {% endif %}
@@ -89,7 +89,7 @@
       <div class="field field--grow">
         <p class="drop">Drop files to attach<small>Any file type, up to 50 MB each</small></p>
         <label for="description">Ticket text</label>
-        <textarea class="input input--big" id="description" name="description" rows="9" placeholder="Describe the task for one project. Markdown works."{% if not page.ticket_id and not page.errors %} autofocus{% endif %}{% if page.errors.get("description") %} aria-invalid="true" aria-describedby="description-err"{% endif %}>{% if page.description.startswith("\n") %}&#10;{% endif %}{{ page.description }}</textarea>
+        <textarea data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input input--big" id="description" name="description" rows="9" placeholder="Describe the task for one project. Markdown works."{% if not page.ticket_id and not page.errors %} autofocus{% endif %}{% if page.errors.get("description") %} aria-invalid="true" aria-describedby="description-err"{% endif %}>{% if page.description.startswith("\n") %}&#10;{% endif %}{{ page.description }}</textarea>
         {% if page.errors.get("description") %}
         <p class="field-err" id="description-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["description"] }}</p>
         {% endif %}
@@ -149,7 +149,7 @@
     {# Only the phone sheet shows this: the desktop dialog closes with Escape. #}
     <button class="btn btn--quiet repo-picker-cancel" type="button" id="repo-picker-cancel">Cancel</button>
   </div>
-  <input class="input" id="repo-picker-input" type="text" role="combobox"
+  <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input" id="repo-picker-input" type="text" role="combobox"
          aria-expanded="true" aria-controls="repo-picker-list" aria-autocomplete="list"
          aria-labelledby="repo-picker-t" autocomplete="off" spellcheck="false"
          placeholder="Type to filter">
