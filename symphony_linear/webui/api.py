@@ -276,7 +276,7 @@ def api_ticket(request: Request) -> Response:
     # The page adds active=1 while it is visible, focused and recently
     # interacted with.  This is deliberately a GET: it records only an
     # in-memory presence timestamp shared with the tracker, never the ticket
-    # store, state.json or the seen marker, so it does not break the read-only
+    # store, the workspace database or the seen marker, so it does not break the read-only
     # GET rule.
     if request.query.get("active", [""])[0] == "1" and request.app.presence is not None:
         request.app.presence.mark_active(ticket.id)

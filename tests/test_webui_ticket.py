@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 import pytest
 
+from symphony_linear.db import WorkspaceDatabase, database_path
 from symphony_linear.local_tracker import (
     STATE_DONE,
     STATE_IN_PROGRESS,
@@ -113,6 +114,17 @@ def _page(port: int, ticket_id: str) -> str:
     status, _headers, body = _request(port, "GET", f"/tickets/{ticket_id}")
     assert status == 200
     return body.decode()
+
+
+def _stored_ticket(tmp_path: Path, ticket_id: str) -> str:
+    database = WorkspaceDatabase(database_path(tmp_path))
+    with database.transaction() as connection:
+        row = connection.execute(
+            "SELECT payload FROM local_tickets WHERE ticket_id = ?",
+            (ticket_id,),
+        ).fetchone()
+    assert row is not None
+    return str(row["payload"])
 
 
 #: Two aliases, enough to prove the select offers the configured aliases and
@@ -1141,13 +1153,12 @@ class TestStateActions:
     def test_get_does_not_change_the_store(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store)
-            ticket_path = tmp_path / "tickets" / f"{ticket.id}.json"
-            before = ticket_path.read_bytes()
+            before = _stored_ticket(tmp_path, ticket.id)
 
             _page(port, ticket.id)
             _page(port, ticket.id)
 
-            after = ticket_path.read_bytes()
+            after = _stored_ticket(tmp_path, ticket.id)
 
         assert before == after
         assert json.loads(before)["state"] == STATE_NEEDS_INPUT

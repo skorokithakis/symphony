@@ -1,4 +1,4 @@
-"""Tests for the Web Push store and the Needs Input sender."""
+"""Tests for the Web Push store, its legacy import and the Needs Input sender."""
 
 from __future__ import annotations
 
@@ -14,8 +14,16 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
+from symphony_linear.db import (
+    DATABASE_FILE_NAME,
+    LegacyImportError,
+    WorkspaceDatabase,
+    database_path,
+)
 from symphony_linear.webpush import (
+    STORE_FILE_NAME,
     WebPushStore,
+    legacy_import,
     publish_needs_input_push,
 )
 
@@ -26,6 +34,40 @@ def _b64url(data: bytes) -> str:
 
 def _decode_b64url(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def _database(workspace: Path) -> WorkspaceDatabase:
+    return WorkspaceDatabase(database_path(workspace))
+
+
+def _legacy_key_pair() -> tuple[str, str]:
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    pem = private_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("ascii")
+    public = _b64url(
+        private_key.public_key().public_bytes(
+            serialization.Encoding.X962,
+            serialization.PublicFormat.UncompressedPoint,
+        )
+    )
+    return pem, public
+
+
+def _write_legacy(
+    workspace: Path,
+    *,
+    key_pair: tuple[str, str] | None = None,
+    subscriptions: list[dict[str, object]] | None = None,
+) -> str:
+    payload: dict[str, object] = {"subscriptions": subscriptions or []}
+    if key_pair is not None:
+        payload["vapid_private_key"], payload["vapid_public_key"] = key_pair
+    text = json.dumps(payload, indent=2)
+    (workspace / STORE_FILE_NAME).write_text(text, encoding="utf-8")
+    return text
 
 
 class _Subscriber:
@@ -50,6 +92,9 @@ class _Subscriber:
 
     def add_to(self, store: WebPushStore, endpoint: str) -> None:
         store.add_subscription(endpoint, self.p256dh, self.auth)
+
+    def entry(self, endpoint: str) -> dict[str, object]:
+        return {"endpoint": endpoint, "p256dh": self.p256dh, "auth": self.auth}
 
 
 def _recording_transport(
@@ -81,17 +126,41 @@ class TestStore:
         raw = _decode_b64url(key)
         assert len(raw) == 65
         assert raw[0] == 0x04
-        assert (tmp_path / "webpush.json").is_file()
+        # The legacy file is read once and never written again.
+        assert not (tmp_path / STORE_FILE_NAME).exists()
 
         # A daemon restart must not silently mint a new key: every browser
         # subscription is bound to this one.
         assert WebPushStore(tmp_path).public_key() == key
+        with _database(tmp_path).transaction() as connection:
+            row = connection.execute(
+                "SELECT private_key, public_key FROM push_vapid WHERE singleton = 1"
+            ).fetchone()
+            assert row is not None
+            assert row[1] == key
+            assert "BEGIN PRIVATE KEY" in row[0]
 
-    def test_keys_are_not_generated_until_first_use(self, tmp_path: Path) -> None:
-        store = WebPushStore(tmp_path)
+    def test_constructing_the_store_writes_nothing(self, tmp_path: Path) -> None:
+        store = WebPushStore(tmp_path, database=_database(tmp_path))
 
-        assert not (tmp_path / "webpush.json").exists()
+        assert not (tmp_path / DATABASE_FILE_NAME).exists()
         assert store.subscriptions() == []
+        # Reading creates the database and the import marker, but generating
+        # the signing identity is still deferred until it is actually needed.
+        with _database(tmp_path).transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM push_vapid").fetchone()[0] == 0
+            )
+            assert (
+                connection.execute(
+                    "SELECT COUNT(*) FROM push_subscriptions"
+                ).fetchone()[0]
+                == 0
+            )
+            assert [
+                tuple(row)
+                for row in connection.execute("SELECT name FROM legacy_imports")
+            ] == [(STORE_FILE_NAME,)]
 
     @pytest.mark.parametrize(
         "endpoint",
@@ -106,8 +175,9 @@ class TestStore:
         with pytest.raises(ValueError, match="https"):
             store.add_subscription(endpoint, subscriber.p256dh, subscriber.auth)
 
+        # Validation happens before the store touches the database.
+        assert not (tmp_path / DATABASE_FILE_NAME).exists()
         assert store.subscriptions() == []
-        assert not (tmp_path / "webpush.json").exists()
 
     def test_invalid_key_material_is_rejected(self, tmp_path: Path) -> None:
         store = WebPushStore(tmp_path)
@@ -150,18 +220,256 @@ class TestStore:
         # Re-subscribing is how a browser rotates its keys, so the newest keys
         # must win rather than the first registration sticking forever.
         assert subscriptions[0].p256dh == second.p256dh
+        with _database(tmp_path).transaction() as connection:
+            assert [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT endpoint, p256dh FROM push_subscriptions"
+                )
+            ] == [("https://push.example.com/1", second.p256dh)]
+        # The rewrite is durable, not only in this instance's cache.
+        assert WebPushStore(tmp_path).subscriptions()[0].p256dh == second.p256dh
 
-    def test_a_mismatched_key_pair_is_fatal(self, tmp_path: Path) -> None:
+    def test_a_subscription_is_removed_from_the_database(self, tmp_path: Path) -> None:
         store = WebPushStore(tmp_path)
-        store.public_key()
-        data = json.loads((tmp_path / "webpush.json").read_text())
-        data["vapid_public_key"] = _b64url(b"\x04" + bytes(64))
-        (tmp_path / "webpush.json").write_text(json.dumps(data))
+        _Subscriber().add_to(store, "https://push.example.com/1")
+
+        assert store.remove_subscription("https://push.example.com/1") is True
+        assert store.remove_subscription("https://push.example.com/1") is False
+
+        # A removed subscription must not come back from a restart.
+        assert WebPushStore(tmp_path).subscriptions() == []
+        with _database(tmp_path).transaction() as connection:
+            assert (
+                connection.execute(
+                    "SELECT COUNT(*) FROM push_subscriptions"
+                ).fetchone()[0]
+                == 0
+            )
+
+    def test_a_shared_database_holds_the_store_rows(self, tmp_path: Path) -> None:
+        database = _database(tmp_path)
+        store = WebPushStore(tmp_path, database=database)
+        subscriber = _Subscriber()
+
+        subscriber.add_to(store, "https://push.example.com/shared")
+        key = store.public_key()
+
+        with database.transaction() as connection:
+            assert [
+                tuple(row)
+                for row in connection.execute("SELECT endpoint FROM push_subscriptions")
+            ] == [("https://push.example.com/shared",)]
+            assert tuple(
+                connection.execute(
+                    "SELECT public_key FROM push_vapid WHERE singleton = 1"
+                ).fetchone()
+            ) == (key,)
+
+
+class TestLegacyImport:
+    def test_the_factory_imports_the_json_file_once(self, tmp_path: Path) -> None:
+        subscriber = _Subscriber()
+        key_pair = _legacy_key_pair()
+        text = _write_legacy(
+            tmp_path,
+            key_pair=key_pair,
+            subscriptions=[subscriber.entry("https://push.example.com/1")],
+        )
+
+        assert STORE_FILE_NAME == "webpush.json"
+        database = _database(tmp_path)
+        assert database.import_legacy([legacy_import(tmp_path)]) == (STORE_FILE_NAME,)
+        # The marker is what makes a restart skip the whole file.
+        assert database.import_legacy([legacy_import(tmp_path)]) == ()
+        assert (tmp_path / STORE_FILE_NAME).read_text(encoding="utf-8") == text
+
+        with database.transaction() as connection:
+            assert tuple(
+                connection.execute(
+                    "SELECT public_key FROM push_vapid WHERE singleton = 1"
+                ).fetchone()
+            ) == (key_pair[1],)
+            assert [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT endpoint, p256dh, auth FROM push_subscriptions"
+                )
+            ] == [("https://push.example.com/1", subscriber.p256dh, subscriber.auth)]
+
+    def test_imported_keys_and_subscriptions_survive_reopen(
+        self, tmp_path: Path
+    ) -> None:
+        subscriber = _Subscriber()
+        key_pair = _legacy_key_pair()
+        _write_legacy(
+            tmp_path,
+            key_pair=key_pair,
+            subscriptions=[subscriber.entry("https://push.example.com/kept")],
+        )
+
+        # A standalone store runs the same factory itself, so this is the whole
+        # upgrade path for a workspace that never sees the joint startup import.
+        key = WebPushStore(tmp_path).public_key()
+        assert key == key_pair[1]
+
+        reopened = WebPushStore(tmp_path)
+        assert reopened.public_key() == key_pair[1]
+        assert [entry.endpoint for entry in reopened.subscriptions()] == [
+            "https://push.example.com/kept"
+        ]
+
+    def test_a_deleted_subscription_is_not_restored_from_the_legacy_file(
+        self, tmp_path: Path
+    ) -> None:
+        first = _Subscriber()
+        second = _Subscriber()
+        _write_legacy(
+            tmp_path,
+            key_pair=_legacy_key_pair(),
+            subscriptions=[
+                first.entry("https://push.example.com/deleted"),
+                second.entry("https://push.example.com/live"),
+            ],
+        )
+        store = WebPushStore(tmp_path)
+        assert len(store.subscriptions()) == 2
+
+        assert store.remove_subscription("https://push.example.com/deleted") is True
+
+        # The JSON still lists it, but the marker stops the import from running
+        # again and resurrecting a subscription the browser ended.
+        reopened = WebPushStore(tmp_path)
+        assert [entry.endpoint for entry in reopened.subscriptions()] == [
+            "https://push.example.com/live"
+        ]
+
+    def test_the_marker_prevents_a_second_read_of_a_changed_legacy_file(
+        self, tmp_path: Path
+    ) -> None:
+        original_key = _legacy_key_pair()
+        _write_legacy(tmp_path, key_pair=original_key)
+        assert WebPushStore(tmp_path).public_key() == original_key[1]
+
+        replacement_key = _legacy_key_pair()
+        _write_legacy(
+            tmp_path,
+            key_pair=replacement_key,
+            subscriptions=[_Subscriber().entry("https://push.example.com/new")],
+        )
+
+        reopened = WebPushStore(tmp_path)
+        assert reopened.public_key() == original_key[1]
+        assert reopened.subscriptions() == []
+
+    def test_a_malformed_legacy_file_rolls_back_and_is_retried(
+        self, tmp_path: Path
+    ) -> None:
+        subscriber = _Subscriber()
+        key_pair = _legacy_key_pair()
+        text = _write_legacy(
+            tmp_path,
+            key_pair=key_pair,
+            subscriptions=[
+                {
+                    "endpoint": "https://push.example.com/1",
+                    "p256dh": subscriber.p256dh,
+                    "auth": _b64url(b"short"),
+                }
+            ],
+        )
+
+        with pytest.raises(LegacyImportError, match=STORE_FILE_NAME):
+            WebPushStore(tmp_path).public_key()
+
+        # The failure wrote no rows and no marker, and left the source alone.
+        with _database(tmp_path).transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM push_vapid").fetchone()[0] == 0
+            )
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+        assert (tmp_path / STORE_FILE_NAME).read_text(encoding="utf-8") == text
+
+        # Fixing the file and restarting imports the whole store again.
+        _write_legacy(tmp_path, key_pair=key_pair)
+        assert WebPushStore(tmp_path).public_key() == key_pair[1]
+
+    def test_a_non_regular_legacy_path_rolls_back_and_retries(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / STORE_FILE_NAME
+        path.mkdir()
+
+        with pytest.raises(LegacyImportError, match=STORE_FILE_NAME):
+            WebPushStore(tmp_path).public_key()
+
+        with _database(tmp_path).transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+
+        path.rmdir()
+        key_pair = _legacy_key_pair()
+        _write_legacy(tmp_path, key_pair=key_pair)
+        assert WebPushStore(tmp_path).public_key() == key_pair[1]
+
+    def test_a_dangling_legacy_symlink_is_not_absent(self, tmp_path: Path) -> None:
+        path = tmp_path / STORE_FILE_NAME
+        path.symlink_to(tmp_path / "missing")
+
+        with pytest.raises(LegacyImportError, match=STORE_FILE_NAME):
+            WebPushStore(tmp_path).public_key()
+
+        key_pair = _legacy_key_pair()
+        _write_legacy(tmp_path, key_pair=key_pair)
+        assert WebPushStore(tmp_path).public_key() == key_pair[1]
+
+    def test_a_mismatched_legacy_key_pair_is_fatal(self, tmp_path: Path) -> None:
+        key_pair = _legacy_key_pair()
+        _write_legacy(
+            tmp_path,
+            key_pair=(key_pair[0], _b64url(b"\x04" + bytes(64))),
+        )
 
         # Silently regenerating here would invalidate every subscription and
         # every browser's applicationServerKey.
-        with pytest.raises(ValueError, match="does not match"):
-            WebPushStore(tmp_path)
+        with pytest.raises(LegacyImportError):
+            WebPushStore(tmp_path).public_key()
+
+    def test_import_errors_never_echo_key_material(self, tmp_path: Path) -> None:
+        secret = "-----BEGIN PRIVATE KEY-----SECRET-KEY-MATERIAL"
+        _write_legacy(
+            tmp_path,
+            key_pair=(secret, _b64url(b"\x04" + bytes(64))),
+        )
+
+        with pytest.raises(LegacyImportError) as error:
+            WebPushStore(tmp_path).public_key()
+
+        assert "SECRET-KEY-MATERIAL" not in str(error.value)
+
+    def test_import_errors_never_echo_an_endpoint(self, tmp_path: Path) -> None:
+        subscriber = _Subscriber()
+        endpoint = "https://push.example.com/bearer-capability"
+        _write_legacy(
+            tmp_path,
+            subscriptions=[
+                {
+                    "endpoint": endpoint,
+                    "p256dh": subscriber.p256dh,
+                    "auth": _b64url(b"short"),
+                }
+            ],
+        )
+
+        with pytest.raises(LegacyImportError) as error:
+            WebPushStore(tmp_path).public_key()
+
+        assert endpoint not in str(error.value)
 
 
 class TestSender:
@@ -289,6 +597,10 @@ class TestSender:
         assert [s.endpoint for s in store.subscriptions()] == [
             "https://push.example.com/live"
         ]
+        # The removal is durable, not only a cache change.
+        assert [s.endpoint for s in WebPushStore(tmp_path).subscriptions()] == [
+            "https://push.example.com/live"
+        ]
         assert "Dropped an expired Web Push subscription" in caplog.text
         # The endpoint is a bearer capability, so it must not reach the log.
         assert "push.example.com/gone" not in caplog.text
@@ -343,8 +655,11 @@ class TestSender:
 
         assert seen == []
         # Sending is what generates the pair, so a workspace with no browser
-        # subscription stays untouched.
-        assert not (tmp_path / "webpush.json").exists()
+        # subscription never gains a signing identity.
+        with _database(tmp_path).transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM push_vapid").fetchone()[0] == 0
+            )
 
     def test_sub_no_claim_without_public_url(self, tmp_path: Path) -> None:
         store = WebPushStore(tmp_path)

@@ -1,9 +1,9 @@
 # Web UI
 
 Symphony can also be its own tracker. With the `webui:` block there is no
-Linear or GitHub account involved: tickets are stored as JSON files under
-`<workspace>/tickets/`, and a small web UI served by the daemon is the front
-end.
+Linear or GitHub account involved: tickets live in the workspace's SQLite
+database, uploaded files under `<workspace>/tickets/files/`, and a small web UI
+served by the daemon is the front end.
 
 Exactly one backend is active per daemon. Web UI tickets are not visible in
 Linear or GitHub, and Linear or GitHub tickets are not visible in the web UI.
@@ -406,8 +406,8 @@ URL (and optionally a name); Start adds it to the list. Saving or autosaving the
 Draft only stores the repo URL on the ticket, so the list is never filled with
 the partial repo URLs typed along the way; on reload the Draft shows its project
 as an extra option. Removing an entry from `/projects` never changes tickets
-that already use it. The list is stored in `<workspace>/tickets/repos.json`, so
-the sandbox's workspace masking keeps it out of the agent's reach.
+that already use it. The list lives in the workspace database, so the
+sandbox's workspace masking keeps it out of the agent's reach.
 
 With several projects, a filter box above the saved list narrows it as you
 type: each project's name and URL are matched case-insensitively, the count

@@ -1,14 +1,20 @@
 """Built-in, on-disk tracker backend for the web UI.
 
-Tickets live as one JSON file per ticket under ``<workspace>/tickets/`` and
-are loaded into memory at startup.  ``LocalTracker`` implements the generic
+Tickets live as one row per ticket in the workspace's shared SQLite database
+and are loaded into memory at startup; uploaded bytes stay on disk under
+``<workspace>/tickets/files/``.  ``LocalTracker`` implements the generic
 ``Tracker`` protocol, so the orchestrator works against it unchanged; the
 ``LocalTicketStore`` it wraps is the API the web layer uses for drafts,
 comments and workflow states.
 
-The store directory deliberately lives in the workspace root: the
+The legacy one-JSON-file-per-ticket store is imported once by
+:func:`legacy_import`, which the cutover hands to the shared database's atomic
+import together with the state and Web Push imports.
+
+The ticket directory deliberately lives in the workspace root: the
 orchestrator masks every workspace-root entry except the current ticket's
-directory inside the sandbox, so agents cannot read other tickets.
+directory inside the sandbox, so agents cannot read other tickets.  The
+database sits in the same root and is masked with it.
 """
 
 from __future__ import annotations
@@ -18,11 +24,11 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import stat
-import tempfile
 import threading
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +38,13 @@ from urllib.parse import urlsplit
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from symphony_linear.db import (
+    LegacyImport,
+    WorkspaceDatabase,
+    database_path,
+    legacy_path_mode,
+    legacy_regular_file,
+)
 from symphony_linear.linear import Comment, Issue
 from symphony_linear.presence import TicketPresence
 from symphony_linear.state import StateManager
@@ -157,11 +170,14 @@ _TICKET_ID_RE = re.compile(r"^SYM-(\d+)$")
 #: (https://, git@, ssh://, local paths) is passed through as a clone URL.
 _REPO_SHORTHAND_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
+#: The legacy JSON files :func:`legacy_import` reads once.  They are kept on
+#: disk untouched for an operator; nothing writes them after the migration.
 _COUNTER_FILE = "counter.json"
 
-#: The managed repository list: ``{"repos": [{"url": ..., "name": ...}]}``.
-#: It lives beside the ticket files so the sandbox's workspace-root masking
-#: covers it, and it is seeded once from the tickets that exist at startup.
+#: The managed repository list's legacy file: ``{"repos": [{"url": ..., "name":
+#: ...}]}``.  It lives beside the ticket files so the sandbox's workspace-root
+#: masking covered it, and it was seeded once from the tickets that existed at
+#: first startup.
 _REPOS_FILE = "repos.json"
 
 #: How many accepted Send idempotency tokens a ticket keeps.  A token is only
@@ -965,27 +981,6 @@ def repo_short_name(url: str) -> str:
     return f"{parts[-2]}/{parts[-1]}"
 
 
-def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    """Write *payload* to *path* atomically, in the style of ``StateManager``."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    json_text = json.dumps(payload, indent=2, ensure_ascii=False)
-
-    tmp = tempfile.NamedTemporaryFile(
-        mode="w",
-        suffix=".json",
-        dir=str(path.parent),
-        delete=False,
-    )
-    try:
-        tmp.write(json_text)
-        tmp.flush()
-        os.fsync(tmp.fileno())
-    finally:
-        tmp.close()
-
-    os.replace(tmp.name, str(path))
-
-
 # ---------------------------------------------------------------------------
 # Stored models
 # ---------------------------------------------------------------------------
@@ -1073,7 +1068,7 @@ class QuestionAnswer(BaseModel):
     into the reply comment.
 
     Unknown keys are ignored, not refused: these models are read from the
-    ticket files at startup, and a key written by a later version must not
+    stored ticket payload, and a key written by a later version must not
     stop an older daemon from loading the ticket.
     """
 
@@ -1110,7 +1105,7 @@ class ReplyNote(BaseModel):
     names which match of a repeated quote the note was written on.
 
     Unknown keys are ignored, not refused: these models are read from the
-    ticket files at startup, and a key written by a later version must not
+    stored ticket payload, and a key written by a later version must not
     stop an older daemon from loading the ticket.
     """
 
@@ -1122,7 +1117,7 @@ class ReplyNote(BaseModel):
     #: document order among the normalized matches, so a repeated passage
     #: restores to the occurrence the human selected.  A note that names an
     #: occurrence that no longer exists falls back to the first match on the
-    #: page.  The default keeps ticket files written before this field loading.
+    #: the page.  The default keeps payloads written before this field loading.
     occurrence: int = Field(default=0, ge=0)
 
 
@@ -1354,13 +1349,272 @@ def _notes_are_stale(ticket: LocalTicket, notes: ReplyNotes) -> bool:
     return any(comment.kind is None for comment in ticket.comments[base + 1 :])
 
 
-class LocalTicketStore:
-    """Thread-safe in-memory ticket store backed by one JSON file per ticket.
+#: The permanent marker for the one-time import of the built-in store's legacy
+#: JSON files.  The name is stored in ``legacy_imports`` and is never reused:
+#: changing what the import means needs a new name, because the marker is what
+#: stops the old files from being read again.
+LEGACY_TICKETS_IMPORT_NAME = "tickets"
 
-    One lock guards both the in-memory dictionary and every file write;
-    handlers in the web threads and pipelines in the orchestrator threads
-    share a single instance.  Writes reuse a temporary file and ``os.replace``
-    so a crash never leaves a half-written ticket.
+
+def legacy_import(directory: Path) -> LegacyImport:
+    """Return the one-time import of the store's legacy JSON files.
+
+    *directory* is the ticket directory (``<workspace>/tickets``).  It may not
+    exist yet, in which case there is nothing to import.  The import copies
+    every ``SYM-<n>.json`` ticket verbatim, its counter and its managed
+    repository list into the shared workspace database.  It leaves the JSON
+    files untouched, and a malformed record raises instead of being skipped, so
+    the database's atomic import rolls everything back and the next startup
+    retries.
+
+    This is a factory rather than a bare :class:`LegacyImport` so the cutover
+    can hand all three store imports to one
+    :meth:`WorkspaceDatabase.import_legacy` call and get all-or-nothing
+    migration.
+    """
+    return LegacyImport(
+        LEGACY_TICKETS_IMPORT_NAME,
+        lambda connection: _import_legacy(connection, directory),
+    )
+
+
+def _import_legacy(connection: sqlite3.Connection, directory: Path) -> None:
+    """Copy the legacy JSON store into *connection*'s transaction.
+
+    The stored ticket payload is the file's own text, not a re-serialisation:
+    a field written by a newer daemon (and held by ``LocalTicket``'s
+    ``extra="allow"``) or nested inside a comment survives the import even
+    though this daemon never reads it.  The first later write still serialises
+    the model, exactly as the JSON store did.
+    """
+    tickets = _read_legacy_tickets(directory)
+    counter_next = _read_legacy_counter(directory)
+    repos = _read_legacy_repos(directory)
+
+    highest_existing = max(
+        (_ticket_number(ticket_id) for ticket_id in tickets), default=0
+    )
+    for ticket_id, (text, _ticket) in tickets.items():
+        connection.execute(
+            "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+            (ticket_id, text),
+        )
+    connection.execute(
+        "INSERT INTO local_counter (singleton, next_id) VALUES (1, ?) "
+        "ON CONFLICT (singleton) DO UPDATE SET "
+        "next_id = MAX(next_id, excluded.next_id)",
+        (max(counter_next, highest_existing + 1),),
+    )
+    if repos is None:
+        repos = _seeded_repos(ticket for _text, ticket in tickets.values())
+    connection.executemany(
+        "INSERT INTO local_projects (url, name) VALUES (?, ?)",
+        [(entry.url, entry.name) for entry in repos],
+    )
+
+
+def _read_legacy_tickets(directory: Path) -> dict[str, tuple[str, LocalTicket]]:
+    """Return each legacy ticket file's text and parsed model, by id.
+
+    A file whose id disagrees with its name is refused: the old loader refused
+    it too, because an id that does not match the file would let one ticket
+    overwrite another's entry on load.
+
+    ``os.scandir`` rather than ``Path.glob`` is deliberate: a glob silently
+    skips a directory it cannot read, and that would turn a broken workspace
+    into a successful import of nothing.
+    """
+    tickets: dict[str, tuple[str, LocalTicket]] = {}
+    mode = legacy_path_mode(directory)
+    if mode is None:
+        return tickets
+    if not stat.S_ISDIR(mode):
+        raise ValueError(f"Legacy ticket path {directory} is not a directory")
+    with os.scandir(directory) as entries:
+        names = sorted(
+            entry.name
+            for entry in entries
+            if entry.name.startswith("SYM-") and entry.name.endswith(".json")
+        )
+    for name in names:
+        path = directory / name
+        if not legacy_regular_file(path):
+            raise ValueError(f"Legacy ticket file {path} disappeared during import")
+        text = path.read_text()
+        ticket = LocalTicket.model_validate_json(text)
+        if ticket.id != path.stem:
+            raise ValueError(
+                f"Ticket file {path} contains id {ticket.id!r}; delete or fix the file"
+            )
+        tickets[ticket.id] = (text, ticket)
+    return tickets
+
+
+def _read_legacy_counter(directory: Path) -> int:
+    """Return the legacy ``counter.json`` value, or 1 when it is missing."""
+    path = directory / _COUNTER_FILE
+    if not legacy_regular_file(path):
+        return 1
+    raw = json.loads(path.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid ticket counter in {path}")
+    try:
+        next_id = int(raw.get("next_id", 1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid ticket counter in {path}") from exc
+    if next_id < 1:
+        raise ValueError(f"Invalid ticket counter in {path}")
+    return next_id
+
+
+def _read_legacy_repos(directory: Path) -> list[RepoEntry] | None:
+    """Return the legacy ``repos.json`` list, or ``None`` when it is missing.
+
+    ``None`` means the list was never seeded, which on disk is what triggered
+    seeding from the tickets.  A present but empty list is a deliberate empty
+    list and must stay empty.
+    """
+    path = directory / _REPOS_FILE
+    if not legacy_regular_file(path):
+        return None
+    raw = json.loads(path.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid repository list in {path}")
+    entries = raw.get("repos", [])
+    if not isinstance(entries, list):
+        raise ValueError(f"Invalid repository list in {path}")
+    return [RepoEntry.model_validate(entry) for entry in entries]
+
+
+def _seeded_repos(tickets: Iterable[LocalTicket]) -> list[RepoEntry]:
+    """Build the initial managed list from the tickets, newest activity first.
+
+    This is the seeding the store used to do on its first JSON startup, kept
+    here so it happens once inside the import transaction instead of on every
+    construction: a list the user emptied stays empty after a restart.
+    """
+    ordered = sorted(
+        tickets,
+        key=lambda ticket: _parse_timestamp(ticket.updated_at),
+        reverse=True,
+    )
+    seen: set[str] = set()
+    entries: list[RepoEntry] = []
+    for ticket in ordered:
+        value = ticket.repo.strip()
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        entries.append(RepoEntry(url=value, name=repo_short_name(value) or value))
+    return entries
+
+
+def _dict_items(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _by_key(items: object, key: str) -> dict[Any, dict[str, Any]]:
+    return {item[key]: item for item in _dict_items(items) if key in item}
+
+
+def _restore_unknown_fields(old: object, new: object, field_names: set[str]) -> None:
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return
+    for key, value in old.items():
+        if key not in field_names:
+            new.setdefault(key, value)
+
+
+def _stored_files(payload: dict[str, Any]) -> dict[Any, dict[str, Any]]:
+    """Index every stored file record by its stable stored name.
+
+    Pending reply files move onto the new comment on Send, so their extras
+    must be found from the old pending list when the new comment is written,
+    not only from the old comment's own file list.
+    """
+    files: dict[Any, dict[str, Any]] = {}
+    files.update(_by_key(payload.get("files"), "name"))
+    files.update(_by_key(payload.get("pending_files"), "name"))
+    for comment in _dict_items(payload.get("comments")):
+        files.update(_by_key(comment.get("files"), "name"))
+    return files
+
+
+def _restore_file_extras(
+    old_files: dict[Any, dict[str, Any]], new_files: object
+) -> None:
+    for file in _dict_items(new_files):
+        old = old_files.get(file.get("name"))
+        if old is not None:
+            _restore_unknown_fields(old, file, set(LocalFile.model_fields))
+
+
+def _restore_unknown_nested_fields(
+    old_payload: dict[str, Any], new_payload: dict[str, Any]
+) -> None:
+    """Copy unknown fields of unchanged nested items back before a save.
+
+    The models deliberately ignore unknown nested fields when parsing, so a
+    later daemon's extra field on a comment, file, note or answer must be
+    carried over from the stored document explicitly.  Matching by the item's
+    stable identity means deleted items lose their extras and new ones get
+    none, while a browser or API payload cannot introduce extras of its own.
+    """
+    _restore_unknown_fields(old_payload, new_payload, set(LocalTicket.model_fields))
+    old_files = _stored_files(old_payload)
+    _restore_file_extras(old_files, new_payload.get("files"))
+    _restore_file_extras(old_files, new_payload.get("pending_files"))
+
+    old_comments = _by_key(old_payload.get("comments"), "id")
+    for comment in _dict_items(new_payload.get("comments")):
+        old = old_comments.get(comment.get("id"))
+        if old is not None:
+            _restore_unknown_fields(old, comment, set(LocalComment.model_fields))
+        _restore_file_extras(old_files, comment.get("files"))
+
+    old_answers = old_payload.get("reply_answers")
+    new_answers = new_payload.get("reply_answers")
+    if (
+        isinstance(old_answers, dict)
+        and isinstance(new_answers, dict)
+        and old_answers.get("comment_id") == new_answers.get("comment_id")
+    ):
+        _restore_unknown_fields(
+            old_answers, new_answers, set(ReplyAnswers.model_fields)
+        )
+        old_questions = _by_key(old_answers.get("questions"), "question_index")
+        for question in _dict_items(new_answers.get("questions")):
+            old = old_questions.get(question.get("question_index"))
+            if old is not None:
+                _restore_unknown_fields(old, question, set(QuestionAnswer.model_fields))
+
+    old_notes = old_payload.get("reply_notes")
+    new_notes = new_payload.get("reply_notes")
+    if isinstance(old_notes, dict) and isinstance(new_notes, dict):
+        _restore_unknown_fields(old_notes, new_notes, set(ReplyNotes.model_fields))
+        old_by_id = _by_key(old_notes.get("notes"), "id")
+        for note in _dict_items(new_notes.get("notes")):
+            old = old_by_id.get(note.get("id"))
+            if old is not None:
+                _restore_unknown_fields(old, note, set(ReplyNote.model_fields))
+
+
+class LocalTicketStore:
+    """Thread-safe in-memory ticket store backed by the workspace database.
+
+    One lock guards the in-memory cache and every write; handlers in the web
+    threads and pipelines in the orchestrator threads share a single instance.
+    Durable rows live in the shared :class:`WorkspaceDatabase`
+    (``<workspace>/symphony.db``) and uploaded bytes stay on disk under this
+    store's ``files/`` directory.
+
+    A *database* may be supplied by the cutover so every store shares one
+    connection pool and one migration transaction.  Either way the store asks
+    :meth:`WorkspaceDatabase.import_legacy` for its legacy files, through the
+    same permanent marker: after the joint import the call is a no-op, and a
+    test or standalone construction still migrates on its own.
 
     Public mutators raise ``TrackerNotFoundError`` for an unknown ticket and
     ``ValueError`` when an operation is invalid for the ticket's state.
@@ -1368,12 +1622,24 @@ class LocalTicketStore:
     behind the lock.
     """
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        database: WorkspaceDatabase | None = None,
+    ) -> None:
         self._dir = directory
         self._lock = threading.Lock()
         self._tickets: dict[str, LocalTicket] = {}
         self._repos: list[RepoEntry] = []
         self._next_id = 1
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._database = (
+            database
+            if database is not None
+            else WorkspaceDatabase(database_path(directory.parent))
+        )
+        self._database.import_legacy([legacy_import(directory)])
         self._load()
 
     # ------------------------------------------------------------------
@@ -1443,8 +1709,8 @@ class LocalTicketStore:
     def list_repos(self) -> list[RepoEntry]:
         """Return copies of the managed repositories, A to Z by name.
 
-        Sorting on read, not on write, keeps ``repos.json`` in insertion order
-        and gives every caller (the projects page, ``/api/v1/projects``) the
+        Sorting on read, not on write, keeps the stored list in insertion
+        order and gives every caller (the projects page, ``/api/v1/projects``) the
         same order as the editor's dropdown without each one re-sorting.
         """
         with self._lock:
@@ -1792,20 +2058,45 @@ class LocalTicketStore:
         model: str | None,
         state: str,
     ) -> LocalTicket:
-        """Create and persist one ticket (lock held)."""
+        """Create and persist one ticket (lock held).
+
+        The id is read from the durable counter and the new row and the
+        advanced counter are written in the same transaction, so a crash can
+        neither reuse a number nor leave a counter that skips a live ticket.
+        """
         now = _iso_now()
-        ticket = LocalTicket(
-            id=self._allocate_id(),
-            title=title,
-            description=description,
-            repo=repo,
-            model=model,
-            state=state,
-            created_at=now,
-            updated_at=now,
-            state_changed_at=now,
-        )
-        self._persist(ticket)
+        with self._database.transaction() as connection:
+            counter = connection.execute(
+                "SELECT next_id FROM local_counter WHERE singleton = 1"
+            ).fetchone()
+            counter_next = int(counter["next_id"]) if counter is not None else 1
+            # The durable counter can lag behind the tickets already in the
+            # database (a hand-edited store, or a lost counter row).  The floor
+            # computed at load time wins, or a stale row would hand out an id
+            # that already exists.
+            number = max(self._next_id, counter_next)
+            ticket = LocalTicket(
+                id=f"SYM-{number}",
+                title=title,
+                description=description,
+                repo=repo,
+                model=model,
+                state=state,
+                created_at=now,
+                updated_at=now,
+                state_changed_at=now,
+            )
+            # A plain INSERT, not the update path: if the counter was stale
+            # after all, the unique key fails and the transaction rolls back
+            # instead of silently overwriting another ticket.
+            self._insert_ticket(connection, ticket)
+            connection.execute(
+                "INSERT INTO local_counter (singleton, next_id) VALUES (1, ?) "
+                "ON CONFLICT (singleton) DO UPDATE SET "
+                "next_id = MAX(next_id, excluded.next_id)",
+                (number + 1,),
+            )
+        self._next_id = max(self._next_id, number + 1)
         self._tickets[ticket.id] = ticket
         return ticket.model_copy(deep=True)
 
@@ -2022,16 +2313,16 @@ class LocalTicketStore:
         return True
 
     def _remove_ticket_locked(self, ticket_id: str) -> Path | None:
-        """Delete the ticket JSON and drop the in-memory entry (lock held)."""
-        try:
-            self._path_for(ticket_id).unlink()
-        except FileNotFoundError:
-            pass
+        """Delete the ticket row and drop the in-memory entry (lock held)."""
+        with self._database.transaction() as connection:
+            connection.execute(
+                "DELETE FROM local_tickets WHERE ticket_id = ?", (ticket_id,)
+            )
         self._tickets.pop(ticket_id, None)
         try:
             return self._contained_ticket_dir(ticket_id, create=False)
         except ValueError:
-            # A hand-edited store; the ticket JSON is gone either way and
+            # A hand-edited store; the ticket row is gone either way and
             # nothing outside the files root may be touched.
             logger.warning("Refusing to delete files of %s", ticket_id)
             return None
@@ -2652,73 +2943,56 @@ class LocalTicketStore:
     # ------------------------------------------------------------------
 
     def _load(self) -> None:
-        """Create the store directory and load every ticket file into memory."""
-        self._dir.mkdir(parents=True, exist_ok=True)
+        """Load every ticket, the counter and the repository list into memory.
 
-        counter_next = 1
-        counter_path = self._dir / _COUNTER_FILE
-        if counter_path.exists():
-            raw = json.loads(counter_path.read_text())
-            counter_next = int(raw.get("next_id", 1))
-            if counter_next < 1:
-                raise ValueError(f"Invalid ticket counter in {counter_path}")
+        The read shares one transaction with no writes: SQLite gives a
+        consistent snapshot, and a store is only constructed once, before its
+        handlers and pipelines run.
+        """
+        with self._database.transaction() as connection:
+            tickets: dict[str, LocalTicket] = {}
+            for row in connection.execute(
+                "SELECT ticket_id, payload FROM local_tickets"
+            ):
+                ticket = LocalTicket.model_validate_json(row["payload"])
+                if ticket.id != row["ticket_id"]:
+                    raise ValueError(
+                        f"Stored ticket {row['ticket_id']!r} contains id "
+                        f"{ticket.id!r}; the database is inconsistent"
+                    )
+                tickets[ticket.id] = ticket
 
-        tickets: dict[str, LocalTicket] = {}
-        for path in self._dir.glob("SYM-*.json"):
-            ticket = LocalTicket.model_validate_json(path.read_text())
-            if ticket.id != path.stem:
-                raise ValueError(
-                    f"Ticket file {path} contains id {ticket.id!r}; "
-                    f"delete or fix the file"
+            counter = connection.execute(
+                "SELECT next_id FROM local_counter WHERE singleton = 1"
+            ).fetchone()
+            counter_next = int(counter["next_id"]) if counter is not None else 1
+            repos = [
+                RepoEntry(url=row["url"], name=row["name"])
+                for row in connection.execute(
+                    "SELECT url, name FROM local_projects ORDER BY rowid"
                 )
-            tickets[ticket.id] = ticket
+            ]
 
-        # Keep ids monotonic even if counter.json was lost: starting below an
-        # existing ticket's number would overwrite it.
+        # Keep ids monotonic even if the counter row was lost: starting below
+        # an existing ticket's number would overwrite it.
         highest_existing = max((_ticket_number(tid) for tid in tickets), default=0)
         self._tickets = tickets
         self._next_id = max(counter_next, highest_existing + 1)
-        self._load_repos()
-
-    def _load_repos(self) -> None:
-        """Load the managed repository list, seeding it on first startup.
-
-        Seeding is a write, so it happens here (store construction) and never
-        in a GET handler: once ``repos.json`` exists it is never reseeded, and
-        an empty list stays empty.
-        """
-        path = self._dir / _REPOS_FILE
-        if path.exists():
-            raw = json.loads(path.read_text())
-            entries = raw.get("repos", []) if isinstance(raw, dict) else []
-            self._repos = [RepoEntry.model_validate(entry) for entry in entries]
-            return
-
-        self._repos = self._seed_repos()
-        self._persist_repos(self._repos)
-
-    def _seed_repos(self) -> list[RepoEntry]:
-        """Build the initial list from the tickets' repositories, newest first."""
-        ordered = sorted(
-            self._tickets.values(),
-            key=lambda ticket: _parse_timestamp(ticket.updated_at),
-            reverse=True,
-        )
-        seen: set[str] = set()
-        entries: list[RepoEntry] = []
-        for ticket in ordered:
-            value = ticket.repo.strip()
-            if not value or value in seen:
-                continue
-            seen.add(value)
-            entries.append(RepoEntry(url=value, name=repo_short_name(value) or value))
-        return entries
+        self._repos = repos
 
     def _persist_repos(self, entries: list[RepoEntry]) -> None:
-        _write_json(
-            self._dir / _REPOS_FILE,
-            {"repos": [entry.model_dump(mode="json") for entry in entries]},
-        )
+        """Replace the stored repository list in one transaction.
+
+        A replacement rather than per-row changes keeps the in-memory list and
+        the durable rows in the same order, which is the list the old JSON
+        file held.
+        """
+        with self._database.transaction() as connection:
+            connection.execute("DELETE FROM local_projects")
+            connection.executemany(
+                "INSERT INTO local_projects (url, name) VALUES (?, ?)",
+                [(entry.url, entry.name) for entry in entries],
+            )
 
     def _require(self, ticket_id: str) -> LocalTicket:
         ticket = self._tickets.get(ticket_id)
@@ -2729,20 +3003,31 @@ class LocalTicketStore:
     def _sorted_tickets(self) -> list[LocalTicket]:
         return sorted(self._tickets.values(), key=lambda t: _ticket_number(t.id))
 
-    def _allocate_id(self) -> str:
-        """Reserve the next id, persisting the counter before the ticket."""
-        ticket_id = f"SYM-{self._next_id}"
-        self._next_id += 1
-        _write_json(self._dir / _COUNTER_FILE, {"next_id": self._next_id})
-        return ticket_id
+    @staticmethod
+    def _insert_ticket(connection: sqlite3.Connection, ticket: LocalTicket) -> None:
+        connection.execute(
+            "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+            (ticket.id, ticket.model_dump_json()),
+        )
 
-    def _path_for(self, ticket_id: str) -> Path:
-        # Ids are generated here and validated on load, so they cannot escape
-        # the store directory.
-        return self._dir / f"{ticket_id}.json"
+    @staticmethod
+    def _write_ticket(connection: sqlite3.Connection, ticket: LocalTicket) -> None:
+        payload = json.loads(ticket.model_dump_json())
+        existing = connection.execute(
+            "SELECT payload FROM local_tickets WHERE ticket_id = ?",
+            (ticket.id,),
+        ).fetchone()
+        if existing is not None:
+            _restore_unknown_nested_fields(json.loads(existing["payload"]), payload)
+        connection.execute(
+            "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?) "
+            "ON CONFLICT (ticket_id) DO UPDATE SET payload = excluded.payload",
+            (ticket.id, json.dumps(payload, ensure_ascii=False)),
+        )
 
     def _persist(self, ticket: LocalTicket) -> None:
-        _write_json(self._path_for(ticket.id), ticket.model_dump(mode="json"))
+        with self._database.transaction() as connection:
+            self._write_ticket(connection, ticket)
 
 
 # ---------------------------------------------------------------------------
@@ -2801,22 +3086,23 @@ AgentReplyCallback = Callable[[LocalTicketStore, str, str, str], None]
 class LocalTracker:
     """Tracker protocol implementation backed by ``LocalTicketStore``.
 
-    Tickets live under ``<workspace>/tickets/``.  There is no external
-    service, no trigger label and no project: every ticket in a triggered
-    state is polled, and moving a ticket to ``Done`` or ``Parked`` un-triggers
-    it.
+    Tickets live in the workspace database and their uploaded files under
+    ``<workspace>/tickets/files/``.  There is no external service, no trigger
+    label and no project: every ticket in a triggered state is polled, and
+    moving a ticket to ``Done`` or ``Parked`` un-triggers it.
     """
 
     def __init__(
         self,
         workspace: Path,
         *,
+        database: WorkspaceDatabase | None = None,
         public_url: str | None = None,
         presence: TicketPresence | None = None,
         on_agent_reply: AgentReplyCallback | None = None,
         webpush: WebPushStore | None = None,
     ) -> None:
-        self.store = LocalTicketStore(workspace / "tickets")
+        self.store = LocalTicketStore(workspace / "tickets", database=database)
         # The UI's base URL is a webui setting, and the only thing that
         # consumes it is the notification's VAPID contact here.
         self._public_url = public_url

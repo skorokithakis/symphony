@@ -21,6 +21,7 @@ import httpx
 import pytest
 
 from symphony_linear.config import AppConfig
+from symphony_linear.db import DATABASE_FILE_NAME
 from symphony_linear.local_tracker import (
     STATE_DRAFT,
     STATE_IN_PROGRESS,
@@ -1074,7 +1075,7 @@ class TestFiles:
             status, payload, headers = _call(
                 port,
                 "GET",
-                f"/api/v1/tickets/{ticket_id}/files/..%2f..%2f{ticket_id}.json",
+                f"/api/v1/tickets/{ticket_id}/files/..%2f..%2f..%2f{DATABASE_FILE_NAME}",
             )
 
         assert status == 404
@@ -1091,7 +1092,7 @@ class TestFiles:
             )
             path = tmp_path / "tickets" / "files" / ticket_id / uploaded["name"]
             path.unlink()
-            path.symlink_to(tmp_path / "tickets" / f"{ticket_id}.json")
+            path.symlink_to(tmp_path / DATABASE_FILE_NAME)
 
             status, payload, headers = _call(port, "GET", uploaded["url"])
             deleted = _call(port, "DELETE", uploaded["url"])
@@ -1548,9 +1549,9 @@ class TestIdempotentComments:
         self, tmp_path: Path
     ) -> None:
         # JSON can carry "\ud800", which decodes to a Python string that cannot
-        # be encoded as UTF-8.  Without the body check the store's atomic write
-        # would fail while writing its temporary file, leaving that file
-        # behind; the refusal must happen before the store is called at all.
+        # be encoded as UTF-8.  Without the body check the store would be called
+        # with a value its JSON serialisation cannot hold; the refusal must
+        # happen before anything is written.
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket_id = _ticket(tracker.store)
             status, payload, _headers = _call(
@@ -1560,11 +1561,7 @@ class TestIdempotentComments:
                 {"body": "x", "idempotency_key": "\ud800"},
             )
             stored = tracker.store.get(ticket_id)
-            strays = [
-                path.name
-                for path in (tmp_path / "tickets").glob("*.json")
-                if path.name.startswith("tmp")
-            ]
+            strays = [path.name for path in tmp_path.rglob("tmp*") if path.is_file()]
 
         assert status == 400
         assert set(payload) == {"error", "hint"}

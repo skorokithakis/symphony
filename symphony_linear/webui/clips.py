@@ -13,7 +13,8 @@ answers 404 where the agent API answers 501, and the browser addresses a reply
 by its route while the API addresses every clip by the opaque id the cache
 gives it.
 
-Nothing here writes to a ticket, ``state.json`` or the seen marker.  Making a
+Nothing here writes to a ticket, the workspace database or the seen marker.
+Making a
 clip is a POST because both upstream calls cost money, and streaming one is a
 read of the in-memory cache only.
 """

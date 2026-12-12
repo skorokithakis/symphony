@@ -44,10 +44,11 @@ its `PATH` comes from a caller-supplied value when present, otherwise from
 `SYMPHONY_SANDBOX_PATH` or the daemon's `PATH`.
 
 The daemon's own workspace directory is masked as well, apart from the
-ticket being worked on. Without that, `config.yaml` and `state.json` sit two
-levels above the agent's working directory and would be plain reads, and so
-would every other ticket's checkout. This masking is computed rather than
-configured, so a file you later add to that directory is hidden by default.
+ticket being worked on. Without that, `config.yaml` and the workspace database
+sit two levels above the agent's working directory and would be plain reads,
+and so would every other ticket's checkout. This masking is computed rather
+than configured, so a file you later add to that directory is hidden by
+default.
 
 `/tmp` inside the sandbox is not the host's shared `/tmp`: it is bound to
 the ticket's own `tmp/` directory on disk, so scratch files are per-ticket,

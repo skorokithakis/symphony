@@ -936,7 +936,7 @@ class WebUIServer:
         )
         self._routes = tuple(routes if routes is not None else routes_for(config))
         self._max_concurrent = max_concurrent
-        # Generating the VAPID pair writes webpush.json, and a page GET must
+        # Generating the VAPID pair writes the workspace database, and a page GET must
         # never write persisted state, so the bell's key is resolved once here
         # rather than by a view.
         push_public_key = webpush.public_key() if webpush is not None else None

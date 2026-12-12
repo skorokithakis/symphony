@@ -20,7 +20,7 @@
   }
 
   /* pushManager.subscribe wants the VAPID key as bytes; the server writes the
-   * base64url spelling that is stored in webpush.json into the data
+   * base64url spelling stored in the workspace database into the data
    * attribute. */
   function applicationServerKey(value) {
     var padded = value + "=".repeat((4 - (value.length % 4)) % 4);

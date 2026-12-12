@@ -139,7 +139,7 @@ def _validate_identifier(identifier: str) -> str:
     An empty identifier or one consisting only of dots sanitizes to ``""``,
     ``"."`` or ``".."``, all of which make ``compute_ticket_dir`` resolve to
     the workspace root itself (or its parent).  ``remove()`` would then
-    ``rmtree`` the root, destroying ``config.yaml``, ``state.json`` and every
+    ``rmtree`` the root, destroying ``config.yaml``, ``symphony.db`` and every
     ticket, so reject such identifiers before a path is computed.
 
     Raises:

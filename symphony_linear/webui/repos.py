@@ -1,6 +1,6 @@
 """The managed project list page.
 
-The list lives in the ticket store's ``repos.json``; this page only adds and
+The list lives in the workspace database; this page only adds and
 removes entries.  Tickets keep the repository string they were created with,
 so removing an entry never changes a ticket.
 

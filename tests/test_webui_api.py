@@ -16,6 +16,7 @@ from unittest import mock
 
 import pytest
 
+from symphony_linear.db import WorkspaceDatabase, database_path
 from symphony_linear.tracker import TrackerNotFoundError
 from symphony_linear.local_tracker import (
     STATE_DONE,
@@ -69,8 +70,15 @@ def _post_json(port: int, path: str, payload: dict[str, Any]) -> tuple[int, Any]
     return _json_request(port, "POST", path, payload)
 
 
-def _ticket_file(tmp_path: Path, ticket_id: str) -> Path:
-    return tmp_path / "tickets" / f"{ticket_id}.json"
+def _stored_ticket(tmp_path: Path, ticket_id: str) -> str:
+    database = WorkspaceDatabase(database_path(tmp_path))
+    with database.transaction() as connection:
+        row = connection.execute(
+            "SELECT payload FROM local_tickets WHERE ticket_id = ?",
+            (ticket_id,),
+        ).fetchone()
+    assert row is not None
+    return str(row["payload"])
 
 
 def _home(port: int) -> str:
@@ -214,15 +222,14 @@ class TestHomePoll:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store, title="Waiting")
             tracker.post_comment(ticket.id, "a reply", "final")
-            path = _ticket_file(tmp_path, ticket.id)
-            before = path.read_bytes()
+            before = _stored_ticket(tmp_path, ticket.id)
 
             _request(port, "GET", "/api/home")
             _request(port, "GET", "/api/archive")
             _request(port, "GET", "/api/parked")
             _request(port, "GET", f"/api/tickets/{ticket.id}")
 
-            after = path.read_bytes()
+            after = _stored_ticket(tmp_path, ticket.id)
 
         assert before == after
 
@@ -408,12 +415,11 @@ class TestTicketPoll:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = _ticket(tracker.store)
             tracker.post_comment(ticket.id, "a reply", "final")
-            path = _ticket_file(tmp_path, ticket.id)
-            before = json.loads(path.read_text())["seen_comment_id"]
+            before = json.loads(_stored_ticket(tmp_path, ticket.id))["seen_comment_id"]
 
             _request(port, "GET", f"/tickets/{ticket.id}")
             _request(port, "GET", f"/api/tickets/{ticket.id}")
-            after = json.loads(path.read_text())["seen_comment_id"]
+            after = json.loads(_stored_ticket(tmp_path, ticket.id))["seen_comment_id"]
 
         assert before is None
         assert after is None

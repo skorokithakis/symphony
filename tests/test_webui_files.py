@@ -10,6 +10,7 @@ of pending reply files onto the comment on Send.
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -18,6 +19,7 @@ from urllib.parse import urlencode
 
 import pytest
 
+from symphony_linear.db import DatabaseError
 from symphony_linear.local_tracker import (
     MAX_UPLOAD_BYTES,
     STATE_IN_PROGRESS,
@@ -221,6 +223,37 @@ class TestUpload:
 
         assert status == 200
         assert _file_of(response)["original_name"] == "note.txt"
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            sqlite3.OperationalError("database is locked"),
+            DatabaseError("database unavailable"),
+        ],
+        ids=["sqlite3", "workspace"],
+    )
+    def test_a_database_registration_failure_answers_500(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+    ) -> None:
+        with _server(tmp_path) as (port, tracker):
+            ticket = tracker.store.create_draft(description="x")
+
+            def fail_registration(*_args: object, **_kwargs: object) -> None:
+                raise error
+
+            monkeypatch.setattr(tracker.store, "register_file", fail_registration)
+            status, response = _upload(
+                port,
+                f"/api/tickets/{ticket.id}/files",
+                b"x",
+                name="a.txt",
+            )
+
+        assert status == 500
+        assert response["error"] == "The upload could not be saved."
 
     def test_a_short_body_removes_the_temporary_file(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker):

@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 
+from symphony_linear.db import DatabaseError
 from symphony_linear.local_tracker import (
     FileContainmentError,
     FileStoreError,
@@ -118,6 +120,6 @@ def receive_upload(
         return request.app.store.register_file(upload, length)
     except (ValueError, TrackerError) as exc:
         raise UploadRefused(str(exc)) from exc
-    except OSError as exc:
+    except (OSError, sqlite3.Error, DatabaseError) as exc:
         logger.warning("webui: failed to register an upload", exc_info=True)
         raise UploadStorageFailed from exc

@@ -28,7 +28,7 @@
     stored = JSON.parse(main.getAttribute("data-reply-notes") || "null");
   } catch (error) {
     // A snapshot the server wrote is always valid JSON, so a broken one is a
-    // page from a future or a corrupt ticket file: no notes, not a dead page.
+    // page from a future or a corrupt stored ticket: no notes, not a dead page.
     stored = null;
   }
 

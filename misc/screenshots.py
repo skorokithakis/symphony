@@ -68,6 +68,7 @@ from typing import Literal
 from playwright.sync_api import Browser, Page, sync_playwright
 
 from symphony_linear.config import AppConfig
+from symphony_linear.db import WorkspaceDatabase, database_path
 from symphony_linear.linear import Comment
 from symphony_linear.local_tracker import (
     STATE_DONE,
@@ -81,7 +82,7 @@ from symphony_linear.local_tracker import (
     ReplyNote,
     ReplyNotes,
 )
-from symphony_linear.state import StateManager, TicketState, TicketStatus
+from symphony_linear.state import StateManager, TicketState, TicketStatus, load_state
 from symphony_linear.tracker import ReplyFiles
 from symphony_linear.turn_activity import AgentStep, TurnActivity
 from symphony_linear.webpush import WebPushStore
@@ -563,9 +564,15 @@ def _seed(workspace: Path, *, dashboard_empty: Path, dashboard_checklist: Path) 
     """
     tickets_dir = workspace / "tickets"
     tickets_dir.mkdir(parents=True, exist_ok=True)
-    # The store allocates ids from the counter, and the fake history needs
-    # specific numbers so the seeded comments and the home list line up.
-    (tickets_dir / "counter.json").write_text(json.dumps({"next_id": 8}))
+    # The store allocates ids from the durable counter, and the fake history
+    # needs specific numbers so the seeded comments and the home list line up.
+    # Seed the counter row before the store loads, rather than going through
+    # the legacy JSON import the daemon runs only for an old workspace.
+    database = WorkspaceDatabase(database_path(workspace))
+    with database.transaction() as connection:
+        connection.execute(
+            "INSERT INTO local_counter (singleton, next_id) VALUES (1, 8)"
+        )
 
     tracker = LocalTracker(workspace)
     store = tracker.store
@@ -845,25 +852,36 @@ def _apply_timelines(workspace: Path) -> None:
 
     The store has no clock injection and its public writers deliberately stamp
     "now"; a realistic thread needs older comments and a home list ordered by
-    activity, so the temp store's JSON files are adjusted in place.  Nothing
-    here is a package write: the store is reloaded from these files afterwards.
+    activity, so the temp workspace's database rows are adjusted in place.
+    Nothing here is a package write: the store is reloaded from the database
+    afterwards.
     """
     now = datetime.now(timezone.utc)
-    for ticket_id, timeline in _TIMELINES.items():
-        path = workspace / "tickets" / f"{ticket_id}.json"
-        payload = json.loads(path.read_text())
-        payload["created_at"] = _iso(now - timeline.created)
-        payload["state_changed_at"] = _iso(now - timeline.state_changed)
-        payload["updated_at"] = _iso(now - timeline.updated)
-        comments = payload.get("comments", [])
-        if len(comments) != len(timeline.comments):
-            raise RuntimeError(
-                f"{ticket_id} has {len(comments)} comments, "
-                f"the timeline expects {len(timeline.comments)}"
+    database = WorkspaceDatabase(database_path(workspace))
+    with database.transaction() as connection:
+        for ticket_id, timeline in _TIMELINES.items():
+            row = connection.execute(
+                "SELECT payload FROM local_tickets WHERE ticket_id = ?",
+                (ticket_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"The seeded store is missing {ticket_id}")
+            payload = json.loads(row["payload"])
+            payload["created_at"] = _iso(now - timeline.created)
+            payload["state_changed_at"] = _iso(now - timeline.state_changed)
+            payload["updated_at"] = _iso(now - timeline.updated)
+            comments = payload.get("comments", [])
+            if len(comments) != len(timeline.comments):
+                raise RuntimeError(
+                    f"{ticket_id} has {len(comments)} comments, "
+                    f"the timeline expects {len(timeline.comments)}"
+                )
+            for comment, age in zip(comments, timeline.comments):
+                comment["created_at"] = _iso(now - age)
+            connection.execute(
+                "UPDATE local_tickets SET payload = ? WHERE ticket_id = ?",
+                (json.dumps(payload, ensure_ascii=False), ticket_id),
             )
-        for comment, age in zip(comments, timeline.comments):
-            comment["created_at"] = _iso(now - age)
-        path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------
@@ -938,8 +956,7 @@ def _build_server(
 ) -> WebUIServer:
     store = store if store is not None else LocalTicketStore(workspace / "tickets")
 
-    state = StateManager(workspace / "state.json")
-    state.load()
+    state = load_state(workspace)
     _add_state_entry(
         state,
         store,

@@ -14,13 +14,14 @@ both implemented here:
   ``auth`` values the browser supplied at subscribe time.
 
 Web Push is always enabled for the web UI backend: it has no config block and
-no on/off switch.  The store file lives in the workspace root so the
-workspace-root sandbox masking already hides it from agents, and so there is
-exactly one store per workspace.  Both the daemon (removing dead
-subscriptions) and the web server (adding them) share one instance, which
-``cli._create_tracker`` builds and exposes as ``LocalTracker.webpush``; the
-web server's ``/api/push-subscriptions`` route adds subscriptions to that
-instance.
+no on/off switch.  The signing identity and the subscriptions live in the
+workspace's shared SQLite database (see :mod:`symphony_linear.db`), which sits
+in the workspace root so the workspace-root sandbox masking already hides it
+from agents, and so there is exactly one store per workspace.  Both the daemon
+(removing dead subscriptions) and the web server (adding them) share one
+instance, which ``cli._create_tracker`` builds and exposes as
+``LocalTracker.webpush``; the web server's ``/api/push-subscriptions`` route
+adds subscriptions to that instance.
 """
 
 from __future__ import annotations
@@ -29,8 +30,7 @@ import base64
 import binascii
 import json
 import logging
-import os
-import tempfile
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -43,11 +43,19 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from pydantic import BaseModel
 
+from symphony_linear.db import (
+    LegacyImport,
+    WorkspaceDatabase,
+    database_path,
+    legacy_regular_file,
+)
+
 logger = logging.getLogger(__name__)
 
-#: The file name in the workspace root.  The computed sandbox masking hides
-#: every root entry except the current ticket's directory, so agents cannot
-#: read the subscriptions or the VAPID signing key without a config entry.
+#: The old JSON store's file name in the workspace root.  It is only read once,
+#: by the legacy import, and is never rewritten or deleted.  The name is also
+#: the permanent ``legacy_imports`` marker, so it must not change even if the
+#: database layout does.
 STORE_FILE_NAME = "webpush.json"
 
 #: Push services are allowed to sit on a slow network, but a notification must
@@ -77,7 +85,7 @@ _MAX_BODY_CHARACTERS = 200
 
 
 class WebPushSubscription(BaseModel):
-    """One browser subscription, as stored on disk and returned to the web UI.
+    """One browser subscription, as stored and returned to the web UI.
 
     The keys are the browser's, not ours: ``p256dh`` is the subscription's
     public key and ``auth`` its shared authentication secret.  Both are
@@ -91,29 +99,47 @@ class WebPushSubscription(BaseModel):
 
 
 class WebPushStore:
-    """The VAPID key pair and subscriptions, persisted as one JSON file.
+    """The VAPID key pair and subscriptions in the workspace database.
+
+    The rows live in the shared database's ``push_vapid`` and
+    ``push_subscriptions`` tables.  The store keeps them in memory after the
+    first use and writes each change to the database before changing the
+    cache, so a failed write leaves the cache describing what is actually
+    stored.
 
     Reads and writes are guarded by one lock because the web server thread
     adds subscriptions while the orchestrator thread removes dead ones.  The
-    store keeps them in memory after the initial load; the file is rewritten
-    atomically on every change, so a crash cannot leave a half-written pair
-    behind.
+    lock also serialises the lazy load, which reads the database and runs the
+    legacy import on the same thread.
 
-    The VAPID pair is generated lazily on first use rather than at
-    construction: creating a store must not write to the workspace before the
-    web UI has actually asked for the public key or a notification is due.
+    Nothing is written at construction: neither the database nor the VAPID
+    pair exists until the web UI asks for the public key or a subscription is
+    added or removed.  That keeps ``--validate-config`` and a store built only
+    to be inspected from touching the workspace.
 
-    Raises :class:`ValueError` when the file exists but cannot be trusted.
-    That happens at startup and is deliberately fatal: silently replacing a
-    corrupt key pair would invalidate every existing subscription.
+    The public methods raise :class:`ValueError` when the stored rows cannot
+    be trusted.  That is deliberately fatal: silently replacing a corrupt key
+    pair or dropping a subscription would invalidate every existing browser
+    subscription.
     """
 
-    def __init__(self, workspace: Path) -> None:
-        self._path = workspace / STORE_FILE_NAME
+    def __init__(
+        self, workspace: Path, *, database: WorkspaceDatabase | None = None
+    ) -> None:
+        self._workspace = workspace
+        # A caller running the daemon's joint startup import passes the one
+        # shared database.  Tests and standalone scripts keep the old
+        # ``WebPushStore(workspace)`` call; the store then opens the same
+        # database file and runs the same one-time import itself.
+        self._database = (
+            database
+            if database is not None
+            else WorkspaceDatabase(database_path(workspace))
+        )
         self._lock = threading.RLock()
         self._keys: tuple[ec.EllipticCurvePrivateKey, str] | None = None
         self._subscriptions: dict[str, WebPushSubscription] = {}
-        self._load()
+        self._loaded = False
 
     # ------------------------------------------------------------------
     # Public API (the web server and the sender both use this)
@@ -149,8 +175,16 @@ class WebPushStore:
         """
         subscription = _validated_subscription(endpoint, p256dh, auth)
         with self._lock:
+            self._ensure_loaded()
+            with self._database.transaction() as connection:
+                connection.execute(
+                    "INSERT INTO push_subscriptions (endpoint, p256dh, auth) "
+                    "VALUES (?, ?, ?) "
+                    "ON CONFLICT (endpoint) DO UPDATE SET "
+                    "p256dh = excluded.p256dh, auth = excluded.auth",
+                    (subscription.endpoint, subscription.p256dh, subscription.auth),
+                )
             self._subscriptions[subscription.endpoint] = subscription
-            self._save()
 
     def remove_subscription(self, endpoint: str) -> bool:
         """Forget *endpoint*; return whether it was there.
@@ -160,14 +194,20 @@ class WebPushStore:
         transitions can race to remove the same dead subscription.
         """
         with self._lock:
-            if self._subscriptions.pop(endpoint, None) is None:
-                return False
-            self._save()
-            return True
+            self._ensure_loaded()
+            # The database answers whether the endpoint was there, so a stale
+            # cache can never leave a dead subscription stored.
+            with self._database.transaction() as connection:
+                deleted = connection.execute(
+                    "DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,)
+                ).rowcount
+            self._subscriptions.pop(endpoint, None)
+            return deleted > 0
 
     def subscriptions(self) -> list[WebPushSubscription]:
         """Return a snapshot, so a caller can send while others modify the store."""
         with self._lock:
+            self._ensure_loaded()
             return [
                 subscription.model_copy()
                 for subscription in self._subscriptions.values()
@@ -177,92 +217,193 @@ class WebPushStore:
     # Persistence
     # ------------------------------------------------------------------
 
-    def _load(self) -> None:
-        try:
-            text = self._path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as exc:
-            # ValueError covers a non-UTF-8 file: read_text decodes eagerly.
-            raise ValueError(f"Cannot read Web Push state {self._path}: {exc}") from exc
-        try:
-            raw = json.loads(text)
-        except ValueError as exc:
-            raise ValueError(
-                f"Web Push state {self._path} is not valid JSON: {exc}"
-            ) from exc
-        if not isinstance(raw, dict):
-            raise ValueError(f"Web Push state {self._path} must be a JSON object")
+    def _ensure_loaded(self) -> None:
+        """Import the legacy file once and fill the cache from the database."""
+        with self._lock:
+            if self._loaded:
+                return
+            # This is the same factory the daemon's joint startup import calls,
+            # so the marker makes the two paths import a workspace exactly once.
+            self._database.import_legacy([legacy_import(self._workspace)])
+            with self._database.transaction() as connection:
+                self._load_from_database(connection)
+            self._loaded = True
 
-        private_pem = raw.get("vapid_private_key")
-        public_key = raw.get("vapid_public_key")
-        if (private_pem is None) != (public_key is None):
-            raise ValueError(
-                f"Web Push state {self._path} has only half of the VAPID key pair"
-            )
-        if private_pem is not None:
-            if not isinstance(private_pem, str) or not isinstance(public_key, str):
-                raise ValueError(
-                    f"Web Push state {self._path} has a non-string VAPID key"
-                )
-            loaded = _load_private_key(private_pem)
-            derived = _public_key_of(loaded)
-            if derived != public_key:
-                # Signing with the private key while advertising a different
-                # public key makes every push service answer 403, and the
-                # browser's applicationServerKey no longer matches either.
-                raise ValueError(
-                    f"Web Push state {self._path} has a VAPID public key that "
-                    "does not match its private key"
-                )
-            self._keys = (loaded, derived)
-
-        entries = raw.get("subscriptions", [])
-        if not isinstance(entries, list):
-            raise ValueError(
-                f"Web Push state {self._path} has a non-list 'subscriptions'"
-            )
-        for number, entry in enumerate(entries, start=1):
-            if not isinstance(entry, dict):
-                raise ValueError(
-                    f"Web Push subscription #{number} in {self._path} is not an object"
-                )
+    def _load_from_database(self, connection: sqlite3.Connection) -> None:
+        row = connection.execute(
+            "SELECT private_key, public_key FROM push_vapid WHERE singleton = 1"
+        ).fetchone()
+        if row is not None:
             try:
-                subscription = _validated_subscription(
-                    entry.get("endpoint"), entry.get("p256dh"), entry.get("auth")
-                )
+                private_key = _load_private_key(row[0])
             except ValueError as exc:
                 raise ValueError(
-                    f"Web Push subscription #{number} in {self._path} is invalid: {exc}"
+                    "The Web Push database has an invalid VAPID private key"
                 ) from exc
-            self._subscriptions[subscription.endpoint] = subscription
+            derived = _public_key_of(private_key)
+            if derived != row[1]:
+                raise ValueError(
+                    "The Web Push database has a VAPID public key that does not "
+                    "match its private key"
+                )
+            self._keys = (private_key, derived)
 
-    def _save(self) -> None:
-        """Persist the current state.  The caller must hold ``self._lock``."""
-        payload: dict[str, Any] = {
-            "subscriptions": [
-                subscription.model_dump(mode="json")
-                for subscription in self._subscriptions.values()
-            ]
-        }
-        if self._keys is not None:
-            private_key, public_key = self._keys
-            payload["vapid_private_key"] = private_key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            ).decode("ascii")
-            payload["vapid_public_key"] = public_key
-        _write_json(self._path, payload)
+        subscriptions: dict[str, WebPushSubscription] = {}
+        for number, row in enumerate(
+            connection.execute("SELECT endpoint, p256dh, auth FROM push_subscriptions"),
+            start=1,
+        ):
+            try:
+                subscription = _validated_subscription(row[0], row[1], row[2])
+            except ValueError as exc:
+                # The fields themselves are a bearer capability and key
+                # material, so the message names only the row and the rule.
+                raise ValueError(
+                    f"Web Push subscription #{number} in the database is invalid: {exc}"
+                ) from exc
+            subscriptions[subscription.endpoint] = subscription
+        self._subscriptions = subscriptions
 
     def _ensure_keys(self) -> tuple[ec.EllipticCurvePrivateKey, str]:
         """Return the VAPID pair, generating and persisting it on first use."""
         with self._lock:
+            self._ensure_loaded()
             if self._keys is None:
                 private_key = ec.generate_private_key(ec.SECP256R1())
-                self._keys = (private_key, _public_key_of(private_key))
-                self._save()
+                public_key = _public_key_of(private_key)
+                self._save_keys(private_key, public_key)
+                self._keys = (private_key, public_key)
             return self._keys
+
+    def _save_keys(
+        self, private_key: ec.EllipticCurvePrivateKey, public_key: str
+    ) -> None:
+        private_pem = private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode("ascii")
+        with self._database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO push_vapid (singleton, private_key, public_key) "
+                "VALUES (1, ?, ?) "
+                "ON CONFLICT (singleton) DO UPDATE SET "
+                "private_key = excluded.private_key, public_key = excluded.public_key",
+                (private_pem, public_key),
+            )
+
+
+# ---------------------------------------------------------------------------
+# Legacy JSON import
+# ---------------------------------------------------------------------------
+
+
+def legacy_import(workspace: Path) -> LegacyImport:
+    """Return the one-time import of *workspace*'s ``webpush.json``.
+
+    The daemon's joint startup passes this to
+    :meth:`WorkspaceDatabase.import_legacy` beside the other stores' sources,
+    and a standalone :class:`WebPushStore` calls the same factory on its first
+    use.  Both paths share the ``webpush.json`` marker, so a workspace is
+    imported once even if both run; the legacy file is never deleted or
+    rewritten.  The factory itself reads nothing and writes nothing.
+    """
+    path = workspace / STORE_FILE_NAME
+
+    def importer(connection: sqlite3.Connection) -> None:
+        _import_legacy(connection, path)
+
+    return LegacyImport(STORE_FILE_NAME, importer)
+
+
+def _import_legacy(connection: sqlite3.Connection, path: Path) -> None:
+    """Copy the legacy JSON store at *path* into the transaction's tables."""
+    try:
+        if not legacy_regular_file(path):
+            # A workspace that never used Web Push still needs its marker, so
+            # the importer is never retried once the database exists.
+            return
+    except OSError as exc:
+        raise ValueError(
+            f"Cannot read the legacy Web Push state {path}: {exc}"
+        ) from exc
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"Cannot read the legacy Web Push state {path}: {exc}"
+        ) from exc
+    try:
+        raw = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(
+            f"The legacy Web Push state {path} is not valid JSON: {exc}"
+        ) from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f"The legacy Web Push state {path} must be a JSON object")
+
+    private_pem = raw.get("vapid_private_key")
+    public_key = raw.get("vapid_public_key")
+    if (private_pem is None) != (public_key is None):
+        raise ValueError(
+            f"The legacy Web Push state {path} has only half of the VAPID key pair"
+        )
+    if private_pem is not None:
+        if not isinstance(private_pem, str) or not isinstance(public_key, str):
+            raise ValueError(
+                f"The legacy Web Push state {path} has a non-string VAPID key"
+            )
+        try:
+            loaded = _load_private_key(private_pem)
+        except ValueError as exc:
+            # The cause from ``cryptography`` is not repeated: this text can be
+            # logged by an operator or a caller, and the file holds a key.
+            raise ValueError(
+                f"The legacy Web Push state {path} has an invalid VAPID private key"
+            ) from exc
+        derived = _public_key_of(loaded)
+        if derived != public_key:
+            # Signing with the private key while advertising a different public
+            # key makes every push service answer 403, and the browser's
+            # applicationServerKey no longer matches either.
+            raise ValueError(
+                f"The legacy Web Push state {path} has a VAPID public key that "
+                "does not match its private key"
+            )
+        connection.execute(
+            "INSERT INTO push_vapid (singleton, private_key, public_key) "
+            "VALUES (1, ?, ?)",
+            (private_pem, public_key),
+        )
+
+    entries = raw.get("subscriptions", [])
+    if not isinstance(entries, list):
+        raise ValueError(
+            f"The legacy Web Push state {path} has a non-list 'subscriptions'"
+        )
+    subscriptions: dict[str, WebPushSubscription] = {}
+    for number, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"Web Push subscription #{number} in {path} is not an object"
+            )
+        try:
+            subscription = _validated_subscription(
+                entry.get("endpoint"), entry.get("p256dh"), entry.get("auth")
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"Web Push subscription #{number} in {path} is invalid: {exc}"
+            ) from exc
+        # The old JSON list allowed a repeated endpoint, and the loader let the
+        # last entry win; keep that rule instead of failing the import.
+        subscriptions[subscription.endpoint] = subscription
+
+    for subscription in subscriptions.values():
+        connection.execute(
+            "INSERT INTO push_subscriptions (endpoint, p256dh, auth) VALUES (?, ?, ?)",
+            (subscription.endpoint, subscription.p256dh, subscription.auth),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -501,7 +642,9 @@ def _load_private_key(pem: str) -> ec.EllipticCurvePrivateKey:
     try:
         key = serialization.load_pem_private_key(pem.encode("ascii"), password=None)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"Invalid VAPID private key: {exc}") from exc
+        # The cause is chained for a debugger but not repeated in the message:
+        # the input is a signing key, and this text can be logged.
+        raise ValueError("Invalid VAPID private key") from exc
     if not isinstance(key, ec.EllipticCurvePrivateKey):
         raise ValueError("VAPID private key is not an EC key")
     if not isinstance(key.curve, ec.SECP256R1):
@@ -540,28 +683,3 @@ def _b64url_decode(value: str) -> bytes:
         return base64.b64decode(padded, altchars=b"-_", validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("value is not valid base64url") from exc
-
-
-def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    """Write *payload* to *path* atomically, in the style of ``StateManager``.
-
-    This duplicates the helper in ``local_tracker`` on purpose: that module
-    imports this one, so importing it back would be a cycle.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    json_text = json.dumps(payload, indent=2, ensure_ascii=False)
-
-    tmp = tempfile.NamedTemporaryFile(
-        mode="w",
-        suffix=".json",
-        dir=str(path.parent),
-        delete=False,
-    )
-    try:
-        tmp.write(json_text)
-        tmp.flush()
-        os.fsync(tmp.fileno())
-    finally:
-        tmp.close()
-
-    os.replace(tmp.name, str(path))

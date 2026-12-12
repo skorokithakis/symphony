@@ -78,9 +78,8 @@ is fine to start it in `tmux` or `screen`; for anything more permanent a
 
 ### Where the workspace lives
 
-The workspace holds `config.yaml` and `state.json`, the ticket store for the
-built-in tracker, and one directory per ticket. Symphony picks it in this
-order:
+The workspace holds `config.yaml`, one `symphony.db` database, and one
+directory per ticket. Symphony picks it in this order:
 
 1. `--workspace <path>` if you pass it. It is never created for you.
 2. The current directory, if it holds a `config.yaml`.
@@ -91,6 +90,49 @@ The third step needs a terminal, so a supervised daemon with a wrong
 `WorkingDirectory` fails with the missing-config error instead of quietly
 starting a workspace of its own in `~/symphony`. `--validate-config` never
 takes the fallback either, and never creates anything.
+
+### Workspace storage
+
+Everything the daemon remembers lives in `<workspace>/symphony.db`, a SQLite
+database. Its tables hold execution state, the built-in tracker's tickets and
+project list, and the Web Push signing pair with its subscriptions. A Linear or
+GitHub workspace does not use the built-in tracker's tables, and a fresh one
+leaves them empty. Uploaded files stay under `<workspace>/tickets/files/`, and
+ticket checkouts stay under `<workspace>/<identifier>/`; neither path changed.
+
+A workspace from an older Symphony may hold `state.json`, one JSON file per
+ticket under `tickets/`, `tickets/counter.json`, `tickets/repos.json` and
+`webpush.json`. On the first start after the upgrade, the daemon imports the
+state file, and for a built-in-tracker workspace also the ticket files and
+`webpush.json`, in one transaction, before it starts the web server, the
+webhook receiver or the poll loop. The import either completes as a whole
+or leaves no row and no import marker behind. If one file is invalid, the
+daemon names the source that failed and exits, and the next start retries the
+untouched files.
+
+The old files are left exactly as they are and are never read again. They are
+not a fallback, and they are not updated: editing them after the first start
+changes nothing the daemon sees.
+
+The upgrade leaves the tracker integration alone. Linear and GitHub still
+use the same clients and GraphQL calls, the optional webhook receiver, label
+provisioning and the `/api/v1` API all work as before, and every ticket and
+checkout path is where it was. Only the daemon's own storage moved.
+
+To back up a workspace, stop the daemon and copy the whole directory. That
+includes `config.yaml`, `symphony.db` with its `-wal` and `-shm` sidecars,
+`tickets/files/` with every uploaded file, and each ticket's checkout under
+`<identifier>/`. A database-only copy, even one taken with SQLite's online
+backup command, has the ticket records but not the uploaded bytes or the
+commits in the checkouts, so it is not a usable restore.
+
+Rolling back to a Symphony from before the database means restoring a
+whole-workspace backup taken while the daemon was stopped, before the upgrade.
+Restoring only the old JSON files is not a rollback: it loses every uploaded
+file and every commit made after the migration, and the pre-migration JSON
+does not describe them. Do not delete the database from a live workspace. A
+database written by a newer Symphony is refused at startup instead of being
+opened.
 
 ### The first run
 
@@ -214,7 +256,8 @@ the third run is interrupted too, it stops trying, posts a comment that says
 so, and moves the ticket to the needs-input state. Reply to the ticket to
 start again.
 
-State is persisted at `<workspace>/state.json` and rewritten atomically.
+Execution state is written to `<workspace>/symphony.db`, one SQLite transaction
+per save.
 
 ### Graceful shutdown
 
@@ -280,8 +323,8 @@ login, settings, plugins and transcripts; resume one with
 ### Check daemon state
 
 ```bash
-cat <workspace>/state.json | python -m json.tool
+sqlite3 <workspace>/symphony.db "SELECT ticket_id, payload FROM state_tickets"
 ```
 
-This shows every tracked ticket, its status, workspace path, branch, and
-session id.
+Each `payload` is the JSON document for one ticket and shows its status,
+workspace path, branch, and session id.

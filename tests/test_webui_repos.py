@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from symphony_linear.db import WorkspaceDatabase, database_path
 from symphony_linear.local_tracker import STATE_DRAFT, LocalTracker
 from symphony_linear.state import load_state
 from symphony_linear.webui.server import WebUIServer
@@ -38,12 +39,34 @@ def _server(tmp_path: Path) -> Iterator[int]:
         server.stop()
 
 
-def _snapshot(directory: Path) -> dict[str, bytes]:
-    return {
-        path.name: path.read_bytes()
-        for path in sorted(directory.iterdir())
-        if path.is_file()
-    }
+def _snapshot(workspace: Path) -> dict[str, object]:
+    """The store's logical contents, plus the untouched legacy JSON files."""
+    database = WorkspaceDatabase(database_path(workspace))
+    with database.transaction() as connection:
+        return {
+            "tickets": [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT ticket_id, payload FROM local_tickets ORDER BY rowid"
+                )
+            ],
+            "projects": [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT url, name FROM local_projects ORDER BY rowid"
+                )
+            ],
+            "counter": [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT singleton, next_id FROM local_counter"
+                )
+            ],
+            "legacy": {
+                path.name: path.read_bytes()
+                for path in sorted((workspace / "tickets").glob("*.json"))
+            },
+        }
 
 
 class TestReposPage:
@@ -52,9 +75,9 @@ class TestReposPage:
         _write_ticket(tmp_path, "SYM-1", state=STATE_DRAFT, repo=url)
 
         with _server(tmp_path) as port:
-            before = _snapshot(tmp_path / "tickets")
+            before = _snapshot(tmp_path)
             status, text = _get(port, "/projects")
-            after = _snapshot(tmp_path / "tickets")
+            after = _snapshot(tmp_path)
 
         assert status == 200
         assert ">team/project<" in text
@@ -111,11 +134,11 @@ class TestReposPage:
         self, tmp_path: Path
     ) -> None:
         with _server(tmp_path) as port:
-            before = _snapshot(tmp_path / "tickets")
+            before = _snapshot(tmp_path)
             status, _headers, body = _post(
                 port, "/projects", {"url": "  ", "name": "x"}
             )
-            after = _snapshot(tmp_path / "tickets")
+            after = _snapshot(tmp_path)
 
         assert status == 400
         assert "Enter a repo URL." in body.decode()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from shutil import which as shutil_which
@@ -12,8 +13,10 @@ import pytest
 from symphony_linear import sandbox
 from symphony_linear.cli import _create_tracker, _reexec, main
 from symphony_linear.config import load_config
+from symphony_linear.db import WorkspaceDatabase, database_path
 from symphony_linear.local_tracker import STATE_IN_PROGRESS, LocalTracker
 from symphony_linear.presence import TicketPresence
+from symphony_linear.state import TicketStatus, load_state
 from symphony_linear.tracker import TransitionTarget
 from symphony_linear.turn_activity import TurnActivity
 from symphony_linear.webpush import WebPushStore
@@ -44,6 +47,13 @@ linear:
 poll_interval_seconds: 10
 """
 
+_CONFIG_WITH_GITHUB = """\
+github:
+  token: test-token
+  project: orgs/acme/projects/1
+poll_interval_seconds: 10
+"""
+
 _CONFIG_WITH_WEBUI = """\
 webui:
   port: 8080
@@ -64,6 +74,21 @@ def _write_config(tmp_path: Path, content: str) -> Path:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(content)
     return config_path
+
+
+def _legacy_ticket(
+    ticket_id: str = "SYM-1", *, title: str = "Legacy"
+) -> dict[str, object]:
+    return {
+        "id": ticket_id,
+        "title": title,
+        "description": "Body",
+        "repo": "owner/name",
+        "state": "Needs Input",
+        "created_at": "2026-01-02T03:04:05+00:00",
+        "updated_at": "2026-01-02T03:04:05+00:00",
+        "state_changed_at": "2026-01-02T03:04:05+00:00",
+    }
 
 
 def _which_with_bwrap(binary: str, path: str | None = None) -> str | None:
@@ -861,10 +886,11 @@ class TestCreateTracker:
 
         assert isinstance(tracker, LocalTracker)
         assert isinstance(tracker.webpush, WebPushStore)
-        assert tracker.webpush.public_key()
-        # The file deliberately lives in the workspace root, where the
-        # computed sandbox masking hides it from agents.
-        assert (tmp_path / "webpush.json").is_file()
+        key = tracker.webpush.public_key()
+        # The pair lives in the workspace database, where the computed sandbox
+        # masking hides it from agents, and a fresh store reads it back.
+        assert not (tmp_path / "webpush.json").exists()
+        assert WebPushStore(tmp_path).public_key() == key
 
     def test_webui_backend_passes_public_url_to_web_push(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -955,3 +981,265 @@ class TestCreateTracker:
         server_activity = mock_webui_class.call_args.kwargs["turn_activity"]
         assert isinstance(orchestrator_activity, TurnActivity)
         assert orchestrator_activity is server_activity
+
+
+class TestWorkspaceStorage:
+    def test_validate_config_does_not_create_the_database(self, tmp_path: Path) -> None:
+        _write_config(tmp_path, _CONFIG_WITH_WEBUI)
+
+        main(["--workspace", str(tmp_path), "--validate-config"])
+
+        assert not database_path(tmp_path).exists()
+        assert not (tmp_path / "tickets").exists()
+
+    def test_a_first_run_marks_every_webui_source(self, tmp_path: Path) -> None:
+        _write_config(tmp_path, _CONFIG_WITH_WEBUI)
+
+        with (
+            mock.patch("symphony_linear.cli.Orchestrator"),
+            mock.patch("symphony_linear.cli.WebUIServer"),
+        ):
+            main(["--workspace", str(tmp_path)])
+
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            imported = {
+                row[0] for row in connection.execute("SELECT name FROM legacy_imports")
+            }
+        assert imported == {"state.json", "tickets", "webpush.json"}
+        assert (tmp_path / "tickets").is_dir()
+        assert not (tmp_path / "state.json").exists()
+        assert not (tmp_path / "webpush.json").exists()
+
+    def test_a_linear_start_imports_only_execution_state(self, tmp_path: Path) -> None:
+        _write_config(tmp_path, _CONFIG_WITHOUT_WEBHOOK)
+        (tmp_path / "state.json").write_text(
+            json.dumps({"tickets": [], "sessions": {}})
+        )
+
+        with (
+            mock.patch("symphony_linear.cli.Orchestrator"),
+            mock.patch("symphony_linear.cli._create_tracker") as mock_tracker,
+        ):
+            main(["--workspace", str(tmp_path)])
+
+        mock_tracker.assert_called_once()
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            imported = {
+                row[0] for row in connection.execute("SELECT name FROM legacy_imports")
+            }
+        assert imported == {"state.json"}
+
+    @pytest.mark.parametrize(
+        "config",
+        [_CONFIG_WITHOUT_WEBHOOK, _CONFIG_WITH_GITHUB],
+        ids=["linear", "github"],
+    )
+    def test_external_trackers_keep_the_state_recovery_needs(
+        self, tmp_path: Path, config: str
+    ) -> None:
+        _write_config(tmp_path, config)
+        (tmp_path / "state.json").write_text(
+            json.dumps(
+                {
+                    "tickets": [
+                        {
+                            "ticket_id": "42",
+                            "ticket_identifier": "TEAM-42",
+                            "repo_url": "https://github.com/org/repo.git",
+                            "workspace_path": str(tmp_path / "TEAM-42"),
+                            "branch": "symphony/team-42",
+                            "session_id": "ses-42",
+                            "agent": "claude",
+                            "status": "working",
+                            "interrupted_turns": 1,
+                        }
+                    ],
+                    "sessions": {
+                        "42": {
+                            "session_id": "ses-42",
+                            "agent": "claude",
+                            "workspace_path": str(tmp_path / "TEAM-42" / "repo"),
+                        }
+                    },
+                }
+            )
+        )
+
+        with (
+            mock.patch("symphony_linear.cli.Orchestrator"),
+            mock.patch(
+                "symphony_linear.linear_tracker.LinearTracker.ensure_trigger_setup"
+            ),
+            mock.patch(
+                "symphony_linear.github_tracker.GitHubTracker.ensure_trigger_setup"
+            ),
+        ):
+            main(["--workspace", str(tmp_path)])
+
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            imported = {
+                row[0] for row in connection.execute("SELECT name FROM legacy_imports")
+            }
+        assert imported == {"state.json"}
+        state = load_state(tmp_path)
+        ticket = state.get("42")
+        assert ticket is not None
+        assert ticket.status is TicketStatus.working
+        assert ticket.session_id == "ses-42"
+        assert ticket.agent == "claude"
+        assert ticket.interrupted_turns == 1
+        session = state.get_session("42")
+        assert session is not None
+        assert session.session_id == "ses-42"
+        assert session.agent == "claude"
+
+    def test_startup_migrates_every_webui_store_together(self, tmp_path: Path) -> None:
+        _write_config(tmp_path, _CONFIG_WITH_WEBUI)
+        state_text = json.dumps(
+            {
+                "tickets": [],
+                "sessions": {},
+                "provisioned_label_name": "Agent",
+            }
+        )
+        (tmp_path / "state.json").write_text(state_text)
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        ticket_text = json.dumps(_legacy_ticket())
+        (tickets / "SYM-1.json").write_text(ticket_text)
+
+        with (
+            mock.patch("symphony_linear.cli.Orchestrator"),
+            mock.patch("symphony_linear.cli.WebUIServer"),
+        ):
+            main(["--workspace", str(tmp_path)])
+
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            imported = {
+                row[0] for row in connection.execute("SELECT name FROM legacy_imports")
+            }
+            ticket_payload = connection.execute(
+                "SELECT payload FROM local_tickets WHERE ticket_id = 'SYM-1'"
+            ).fetchone()[0]
+            label = connection.execute(
+                "SELECT value FROM state_meta WHERE key = 'provisioned_label_name'"
+            ).fetchone()[0]
+
+        assert imported == {"state.json", "tickets", "webpush.json"}
+        assert json.loads(ticket_payload)["title"] == "Legacy"
+        assert label == "Agent"
+        # The source documents are an operator's record and are never rewritten.
+        assert (tmp_path / "state.json").read_text() == state_text
+        assert (tickets / "SYM-1.json").read_text() == ticket_text
+
+    def test_a_restart_does_not_reimport_changed_legacy_files(
+        self, tmp_path: Path
+    ) -> None:
+        _write_config(tmp_path, _CONFIG_WITH_WEBUI)
+        (tmp_path / "state.json").write_text(
+            json.dumps(
+                {
+                    "tickets": [],
+                    "sessions": {},
+                    "provisioned_label_name": "Agent",
+                }
+            )
+        )
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-1.json").write_text(json.dumps(_legacy_ticket()))
+
+        with (
+            mock.patch("symphony_linear.cli.Orchestrator"),
+            mock.patch("symphony_linear.cli.WebUIServer"),
+        ):
+            main(["--workspace", str(tmp_path)])
+
+        (tmp_path / "state.json").write_text(
+            json.dumps(
+                {
+                    "tickets": [],
+                    "sessions": {},
+                    "provisioned_label_name": "Changed",
+                }
+            )
+        )
+        (tickets / "SYM-1.json").write_text(json.dumps(_legacy_ticket(title="Changed")))
+
+        with (
+            mock.patch("symphony_linear.cli.Orchestrator"),
+            mock.patch("symphony_linear.cli.WebUIServer"),
+        ):
+            main(["--workspace", str(tmp_path)])
+
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            ticket_payload = connection.execute(
+                "SELECT payload FROM local_tickets WHERE ticket_id = 'SYM-1'"
+            ).fetchone()[0]
+            label = connection.execute(
+                "SELECT value FROM state_meta WHERE key = 'provisioned_label_name'"
+            ).fetchone()[0]
+
+        assert json.loads(ticket_payload)["title"] == "Legacy"
+        assert label == "Agent"
+
+    def test_startup_rolls_back_a_bad_legacy_path_and_retries(
+        self, tmp_path: Path
+    ) -> None:
+        _write_config(tmp_path, _CONFIG_WITH_WEBUI)
+        (tmp_path / "tickets").write_text("not a directory")
+
+        with (
+            mock.patch("symphony_linear.cli.Orchestrator"),
+            mock.patch("symphony_linear.cli.WebUIServer") as mock_webui,
+        ):
+            with pytest.raises(SystemExit, match="1"):
+                main(["--workspace", str(tmp_path)])
+
+        mock_webui.assert_not_called()
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+
+        tickets = tmp_path / "tickets"
+        tickets.unlink()
+        tickets.mkdir()
+        (tickets / "SYM-1.json").write_text(json.dumps(_legacy_ticket()))
+
+        with (
+            mock.patch("symphony_linear.cli.Orchestrator"),
+            mock.patch("symphony_linear.cli.WebUIServer"),
+        ):
+            main(["--workspace", str(tmp_path)])
+
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM local_tickets").fetchone()[0]
+                == 1
+            )
+            assert {
+                row[0] for row in connection.execute("SELECT name FROM legacy_imports")
+            } == {"state.json", "tickets", "webpush.json"}
+
+    def test_an_invalid_legacy_file_stops_startup_before_services(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _write_config(tmp_path, _CONFIG_WITH_WEBUI)
+        (tmp_path / "state.json").write_text('{"tickets": [ "sk-live-example"')
+
+        with (
+            mock.patch("symphony_linear.cli._create_tracker") as mock_tracker,
+            mock.patch("symphony_linear.cli.Orchestrator") as mock_orchestrator,
+            mock.patch("symphony_linear.cli.WebUIServer") as mock_webui,
+        ):
+            with pytest.raises(SystemExit, match="1"):
+                main(["--workspace", str(tmp_path)])
+
+        mock_tracker.assert_not_called()
+        mock_orchestrator.assert_not_called()
+        mock_webui.assert_not_called()
+        error = capsys.readouterr().err
+        assert "state.json" in error
+        assert "sk-live-example" not in error

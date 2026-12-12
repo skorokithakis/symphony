@@ -17,8 +17,8 @@ to read a path parameter, e.g. ``r"^/tickets/(?P<ticket_id>[^/]+)$"`` and
 
 GET and HEAD views are read-only.  They bypass the same-origin check because
 they are safe methods, and HEAD is dispatched to the GET view, so a GET view
-must never mutate the ticket store, ``state.json`` or anything else that
-persists.  Any save, state action or persisted "seen" marker belongs on a
+must never mutate the ticket store, the workspace database or anything else
+that persists.  Any save, state action or persisted "seen" marker belongs on a
 POST/PUT/PATCH/DELETE route, which is same-origin guarded.
 
 For a route that accepts a large body, set ``max_body_bytes`` and

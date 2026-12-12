@@ -3425,7 +3425,9 @@ class TestTick:
             mock.patch("symphony_linear.orchestrator.run_resume") as m_resume,
         ):
             orchestrator._tick()
-            time.sleep(0.2)
+            deadline = time.monotonic() + 5
+            while not m_initial.called and time.monotonic() < deadline:
+                time.sleep(0.01)
         m_resume.assert_not_called()
         m_initial.assert_called_once()
         prompt = m_initial.call_args.kwargs["prompt"]

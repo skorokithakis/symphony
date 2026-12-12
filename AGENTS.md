@@ -21,8 +21,10 @@ tracker backend and coding-agent CLI per daemon instance). The loop:
 4. When a human comments, resume the coding-agent session with the new comment
    as user input, post the result, repeat.
 
-There is no database. State lives in `state.json` in the workspace dir, and the
-built-in tracker keeps one JSON file per ticket under `<workspace>/tickets/`.
+There is no external database server. State lives in `<workspace>/symphony.db`,
+one SQLite database shared by execution state, the built-in tracker and its Web
+Push store; uploaded ticket files stay under `<workspace>/tickets/files/`. The
+legacy JSON files are imported once and never written again.
 The external services are the issue tracker (Linear or GitHub, accessed via
 GraphQL, or none with the built-in backend), the optional Anthropic Messages
 API for automatic titles, and the selected coding agent (launched as a
@@ -47,9 +49,9 @@ the built-in backend and the optional Linear webhook receiver.
   and the PyPI distribution is `symphony-agent`.
 - Backends: the orchestrator talks to a `Tracker` protocol (see `tracker.py`).
   Concrete implementations exist for Linear (`linear_tracker.py`), GitHub
-  Projects v2 (`github_tracker.py`) and the built-in on-disk tracker
-  (`local_tracker.py`), whose pages are served by `webui/`. Exactly one
-  backend is active per daemon, selected at config time.
+  Projects v2 (`github_tracker.py`) and the built-in tracker
+  (`local_tracker.py`, SQLite-backed, whose pages are served by `webui/`).
+  Exactly one backend is active per daemon, selected at config time.
 - Coding-agent adapters: OpenCode (`opencode.py`), the pi family: OMP
   (`omp.py`) and pi (`pi.py`), sharing `pi_protocol.py`, and Claude Code
   (`claude.py`), which parses its own stream-JSON format. Exactly one
@@ -62,15 +64,18 @@ symphony_linear/
   cli.py            argparse + wiring; loads config, builds Orchestrator, runs it
   first_run.py      the terminal-only ~/symphony fallback: agent detection and a generated config
   config.py         YAML + pydantic config; ~ and ${VAR} expansion; token fallback
-  state.py          TicketState model + StateManager (atomic JSON writes, threading.Lock)
+  db.py             The shared versioned workspace database (symphony.db): transactions and
+                    the one-time legacy JSON import
+  state.py          TicketState model + StateManager (SQLite transactions, shared database)
   tracker.py        Tracker-neutral protocol, errors, and enums (the seam for orchestrator)
   linear.py         Linear GraphQL client (httpx, sync); typed exceptions; Issue/Comment/Project models
   linear_tracker.py Linear backend adapter implementing the Tracker protocol
   github.py         GitHub GraphQL client (httpx, sync); typed exceptions
   github_tracker.py GitHub Projects v2 backend adapter implementing the Tracker protocol
-  local_tracker.py  Built-in tracker: on-disk ticket store under <workspace>/tickets/, fixed workflow states
-  webpush.py        Web Push for the built-in tracker: VAPID pair + subscription store
-                    (<workspace>/webpush.json) and the Needs Input sender
+  local_tracker.py  Built-in tracker: SQLite-backed ticket store; uploaded files under
+                    <workspace>/tickets/files/, fixed workflow states
+  webpush.py        Web Push for the built-in tracker: VAPID pair + subscriptions in the
+                    workspace database, and the Needs Input sender
   presence.py       In-memory viewer presence shared by the web UI and the local tracker (Needs Input push gate)
   turn_activity.py  In-memory record of each running turn's last output and steps, shown live on the ticket page
   webui/            Web UI for the built-in tracker: server.py (the single dispatch choke point),
@@ -129,12 +134,41 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
 ## Key invariants and gotchas
 
 - **TicketStatus is daemon-internal**, distinct from Linear workflow states.
-  Don't conflate `TicketStatus.needs_input` (in `state.json`) with the Linear
+  Don't conflate `TicketStatus.needs_input` (in the `state_tickets` table) with the Linear
   state named "Needs Input". The same applies to GitHub, where the internal
   status is separate from the project's Status field value, and to the web UI
   backend, whose *tracker* states are named `Draft`, `In Progress`,
   `Needs Input`, `QA`, `Parked` and `Done` (fixed strings in `local_tracker.py`)
   but are still a different thing from the internal status.
+- **Durable data lives in one SQLite database, and the legacy JSON is a
+  one-time import.** `<workspace>/symphony.db` (`db.py`) holds every store:
+  `state_*` for `TicketState` and `SessionRecord`, `local_*` for the built-in
+  tracker's tickets, project list and counter, and `push_*` for the VAPID pair
+  and subscriptions. A ticket stays one JSON document per row, with its
+  comments, drafts, notes, answers, file metadata and unknown fields inside it.
+  Each store keeps its in-memory cache and serialises its own writes under its
+  lock; the database is the durable copy, and the cache stays the fast path.
+  Every transaction uses `BEGIN IMMEDIATE` on
+  its own connection, and a read that feeds a write must happen inside the
+  same transaction. `PRAGMA user_version` is the schema version; a newer
+  schema is refused before the journal mode changes, and a failed migration
+  rolls back in full. The database and its `-wal`/`-shm` sidecars sit in the
+  workspace root, so the computed root mask covers them; uploaded bytes stay
+  under `<workspace>/tickets/files/`.
+  Startup (`cli._prepare_database`) imports the legacy `state.json` in one
+  transaction before any service starts. For the built-in backend the same
+  transaction also imports `tickets/*.json` with `counter.json` and
+  `repos.json`, and `webpush.json`. A missing file imports as
+  nothing and still records its marker; a malformed one raises, rolls every
+  store back and stops startup with only the source name in the error.
+  `legacy_imports` is permanent, so a restart never reimports a changed file.
+  The JSON files are never rewritten or deleted, and there is no dual write:
+  after the marker, edits to them are invisible. `--validate-config` must
+  never create the database. A store built without the shared database
+  (tests, scripts) imports through the same marker, so the two paths cannot
+  import twice. Backups need the database with its sidecars; rolling back to a
+  pre-SQLite version loses everything written after the migration. The
+  user-facing limits are in `docs/running.md#workspace-storage`.
 - **The daemon polls tickets in `in_progress_state`, `needs_input_state`, and
   (if configured) `qa_state`** (see `_fetch_triggered_issues`). The built-in
   backend has no such config: `LocalTracker` always polls `In Progress`,
@@ -343,8 +377,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the environment is the same clean one plus `TMPDIR=<ticket>/tmp`, and
   `hide_paths`, `extra_rw_paths`, `attachments_path` and `dir_map` are
   ignored. None of the masking invariants in this file hold in that mode:
-  the agent reads `config.yaml`, `state.json`, sibling tickets, the secrets
-  source dir, `webpush.json` and `tickets/` as plain files. The command is
+  the agent reads `config.yaml`, `symphony.db`, sibling tickets, the secrets
+  source dir and `tickets/` as plain files, as it does any legacy
+  `state.json` or `webpush.json` an old workspace still holds. The command is
   started in its own session and returned as `_ProcessGroupPopen`, whose
   `kill()` signals the whole process group, so none of the existing
   `proc.kill()` call sites changed. That override exists only for this mode:
@@ -361,7 +396,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   current ticket's own dir bound back. Because `run_in_sandbox` binds the whole
   host filesystem read-only at `/` and the agent's cwd is
   `<workspace_root>/<ticket>/repo`, `config.yaml` (live Linear/GitHub tokens),
-  `state.json`, `tickets/` and every sibling ticket dir were readable with a
+  `symphony.db`, `tickets/` and every sibling ticket dir were readable with a
   plain `cat ../../config.yaml`.
   `Orchestrator._sandbox_hide_paths_for` appends the workspace root itself to
   the configured `sandbox.hide_paths`, and all five sandbox launch points use
@@ -407,7 +442,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   likelier accident — re-exposes `config.yaml`. `_warn_if_dir_map_exposes_config`
   logs that once from `run()` at startup. It warns rather than blocks on
   purpose: exposing the workspace has legitimate uses, such as running Symphony
-  on Symphony where the agent needs a real `state.json`.
+  on Symphony where the agent needs a real workspace database (`symphony.db`).
 - **Per-repo secrets are copied, not mounted.** Before four of the five
   sandbox launches (all but `.symphony/stop`, which reuses the path the
   serve was given, kept on `_ActiveServe`), `workspace.ensure_secrets_file` maps the repo URL to
@@ -635,7 +670,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `_active_tasks`) is never consumed by that turn, so tick step 4 posts one
   "I did not read this" notice; the following ticks stay silent. The
   warning is read-only with respect to persisted state: it never touches
-  `last_seen_comment_id` or state.json, because that id is the anchor
+  `last_seen_comment_id` or the workspace database, because that id is the anchor
   `_rerun_interrupted_turn` replays from after a restart — a turn that
   completes normally already advances it past the warned comment via its
   end-of-turn write, so a mid-turn write is redundant, and in the sequence
@@ -746,7 +781,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   reply to continue, and advances `last_seen_comment_id` to that comment (or to
   the newest comment id if the post fails) so earlier comments are not
   replayed; it deliberately leaves the tracker ticket in QA.
-  Nothing about the serve is persisted to `state.json`; on daemon restart the
+  Nothing about the serve is persisted to the workspace database; on daemon restart the
   reconciliation loop sees the ticket still in `qa_state` and relaunches the
   serve naturally. A serve that dies (within or after the 10s watchdog window)
   gets a tracker comment with the rc and a stdout/stderr tail, and the ticket
@@ -864,15 +899,17 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   third. Web UI tickets are invisible to Linear and GitHub, and theirs are
   invisible to the web UI, so using both means two daemons with separate
   workspace directories. `LocalTracker` implements the `Tracker` protocol over
-  `LocalTicketStore`, which keeps one JSON file per ticket plus `counter.json`
-  and `files/` under `<workspace>/tickets/`, loaded into memory at startup and
-  written atomically. That directory deliberately lives in the workspace root:
-  the computed workspace-root masking (one `tmpfs` over the whole root in
-  `run_in_sandbox`) then covers it. Move it and agents can read other tickets.
+  `LocalTicketStore`, which keeps the tickets, managed project list and
+  counter in `<workspace>/symphony.db`, loads every ticket into memory at
+  startup and writes each change through SQLite. Uploaded bytes stay under
+  `<workspace>/tickets/files/`. Both paths deliberately live under the
+  workspace root: the computed workspace-root masking (one `tmpfs` over the
+  whole root in `run_in_sandbox`) then covers the database and its sidecars.
+  Move the database out of the root and agents can read every ticket.
 - **The web layer reads the orchestrator's state but never writes it.**
   Handlers receive the shared `StateManager` and copy `state.tickets` for
-  lookups; they never call `save`/`upsert`/`remove` and never write
-  `state.json`. The ticket store is the only thing a web action mutates. Send
+  lookups; they never call `save`/`upsert`/`remove` and never write the state
+  rows. The ticket store is the only thing a web action mutates. Send
   is the sharp case: `api_reply`/`post_reply` append a human comment and call
   `on_wake()`, exactly like a comment on Linear or GitHub, and deliberately do
   not change the tracker state — the orchestrator's resume pipeline moves the
@@ -882,21 +919,23 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   fresh human comment would be seen as pending input, resume the agent, and
   pull the ticket out of QA before the serve starts.
 - **Search is an in-memory scan, not an index.** `LocalTicketStore.search`
-  walks the loaded tickets on every query: there is no index and no SQLite, on
-  purpose, because the JSON files under `<workspace>/tickets/` stay the only
-  source of truth. It skips the daemon's own notices (workspace, cleanup, error
+  walks the loaded tickets on every query: there is no full-text index and no
+  second store, on purpose, because the ticket documents in the workspace
+  database stay the only source of truth. It skips the daemon's own notices
+  (workspace, cleanup, error
   and QA) and strips the bot footer from agent replies before matching.
   `GET /search` is read-only, like every GET: the view builds rows and never
-  writes the store, `state.json` or the seen marker.
+  writes the store, the workspace database or the seen marker.
 - **Web Push for the built-in backend is always on, with no config.** When a
   ticket reaches Needs Input, `LocalTracker.transition_to` sends one encrypted
-  push per stored subscription, behind the presence gate (see below). The store
-  is `<workspace>/webpush.json` (`webpush.py`), holding a VAPID P-256 key pair
-  generated on first use and the subscriptions' endpoint + `p256dh` + `auth`.
-  It must stay in the workspace root: the computed sandbox masking already
-  hides the whole root with one `tmpfs`, so agents cannot read the
-  subscriptions or the signing key. Writes are atomic
-  (tempfile + `os.replace`) under one `threading.RLock`, because the web
+  push per stored subscription, behind the presence gate (see below). The
+  signing pair and subscriptions live in the `push_*` tables of
+  `<workspace>/symphony.db` (`webpush.py`). The VAPID P-256 pair is generated
+  on first use, and each subscription stores its endpoint + `p256dh` + `auth`.
+  The database must stay in the workspace root: the computed sandbox masking
+  already hides the whole root with one `tmpfs`, so agents cannot read the
+  subscriptions or the signing key. Writes go through one SQLite transaction
+  under one `threading.RLock`, because the web
   server thread adds subscriptions while the orchestrator thread removes
   them. `cli._create_tracker` builds the single store and exposes it as
   `LocalTracker.webpush`; the web server must use that exact instance.
@@ -915,8 +954,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   module).
   The browser half is `webui/push.py` plus `static/sw.js` and `static/push.js`.
   `cli.main` passes `tracker.webpush` to `WebUIServer`, which resolves the VAPID
-  public key once at construction because generating the pair writes
-  `webpush.json` and a page GET must never write persisted state. Every page's
+  public key once at construction because generating the pair writes the
+  workspace database and a page GET must never write persisted state. Every page's
   header renders a bell (`push_bell` in `_macros.html`) only when that store
   exists; `push.js` registers `/sw.js` on every page load and reveals the bell
   only when the browser can subscribe and has not yet. It also re-POSTs an
@@ -950,7 +989,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   line, when that ticket saw a signal in the last 15 seconds (five poll
   intervals). Only the page of the ticket that changed
   counts; home and other ticket pages do not. Recording presence is a GET with an
-  in-memory side effect only — no ticket store, `state.json` or seen marker
+  in-memory side effect only — no ticket store, workspace database or seen marker
   is touched, so it stays within the read-only GET rule. `TicketPresence` is
   optional on both constructors, so a tracker or server built without one
   behaves exactly as before (tests, or a tracker with no web UI attached).
@@ -1180,7 +1219,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `https`, which is why a proxy must forward the original Host. A new page is
   an entry in `routes.py`; never add a `do_*` method or a second server that
   skips this. GET and HEAD are not same-origin checked and HEAD runs the GET
-  view, so a GET view must never write the store, `state.json` or the seen
+  view, so a GET view must never write the store, the workspace database or the seen
   marker: saves, state actions and the seen marker are POSTs.
 - **A page reloads itself when a new daemon process is behind it.**
   `webui/build.py` makes one random `BUILD_ID` per process; `end_headers`
@@ -1944,4 +1983,4 @@ against fixtures.
 - Don't add retries/backoff to tracker API calls without thinking through the
   poll loop — the loop itself is the retry mechanism.
 - Don't change `TicketStatus` values without a migration story for existing
-  `state.json` files.
+  databases and imported `state.json` files.

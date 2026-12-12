@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 import pytest
 
 from symphony_linear.config import AppConfig
+from symphony_linear.db import WorkspaceDatabase, database_path
 from symphony_linear.local_tracker import (
     STATE_DRAFT,
     STATE_IN_PROGRESS,
@@ -115,12 +116,30 @@ def _get(port: int, path: str) -> tuple[int, str]:
     return status, body.decode()
 
 
-def _tickets(tmp_path: Path) -> list[Path]:
-    return sorted((tmp_path / "tickets").glob("SYM-*.json"))
+def _stored_ticket(tmp_path: Path, ticket_id: str) -> str | None:
+    """Return a ticket's stored payload, as its fresh store would read it."""
+    database = WorkspaceDatabase(database_path(tmp_path))
+    with database.transaction() as connection:
+        row = connection.execute(
+            "SELECT payload FROM local_tickets WHERE ticket_id = ?",
+            (ticket_id,),
+        ).fetchone()
+    return None if row is None else row["payload"]
+
+
+def _tickets(tmp_path: Path) -> list[str]:
+    database = WorkspaceDatabase(database_path(tmp_path))
+    with database.transaction() as connection:
+        return [
+            row[0]
+            for row in connection.execute(
+                "SELECT ticket_id FROM local_tickets ORDER BY rowid"
+            )
+        ]
 
 
 def _created(tmp_path: Path) -> LocalTracker:
-    """Read the files the server wrote with a fresh store instance."""
+    """Read the rows the server wrote with a fresh store instance."""
     return LocalTracker(tmp_path)
 
 
@@ -462,10 +481,9 @@ class TestEditPage:
             ticket = tracker.store.create_draft(
                 title="Stored", description="Stored body"
             )
-            path = tmp_path / "tickets" / f"{ticket.id}.json"
-            before = path.read_bytes()
+            before = _stored_ticket(tmp_path, ticket.id)
             _get(port, f"/tickets/{ticket.id}/edit")
-            after = path.read_bytes()
+            after = _stored_ticket(tmp_path, ticket.id)
 
         assert before == after
 
@@ -952,7 +970,6 @@ class TestDiscard:
     def test_confirm_deletes_the_draft_and_its_file(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _wake):
             ticket = tracker.store.create_draft(description="delete me")
-            path = tmp_path / "tickets" / f"{ticket.id}.json"
             status, headers, _body = _post(
                 port, f"/tickets/{ticket.id}/discard", {"confirm": "1"}
             )
@@ -961,7 +978,7 @@ class TestDiscard:
         assert status == 303
         assert headers["Location"] == "/"
         assert stored is None
-        assert not path.exists()
+        assert _stored_ticket(tmp_path, ticket.id) is None
 
     def test_discarding_a_started_ticket_does_not_delete_it(
         self, tmp_path: Path
@@ -999,12 +1016,9 @@ class TestDiscard:
             stored = tracker.store.get(ticket.id)
 
         assert stored is not None
-        assert (
-            json.loads((tmp_path / "tickets" / f"{ticket.id}.json").read_text())[
-                "description"
-            ]
-            == "safe"
-        )
+        payload = _stored_ticket(tmp_path, ticket.id)
+        assert payload is not None
+        assert json.loads(payload)["description"] == "safe"
 
 
 # ---------------------------------------------------------------------------

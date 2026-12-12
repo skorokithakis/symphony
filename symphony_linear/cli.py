@@ -11,22 +11,26 @@ from pathlib import Path
 
 from symphony_linear import first_run
 from symphony_linear.config import AppConfig, load_config
+from symphony_linear.db import DatabaseError, WorkspaceDatabase, database_path
 from symphony_linear.first_run import FirstRunError
 from symphony_linear.github import GitHubClient
 from symphony_linear.github_tracker import GitHubTracker, GitHubTrackerConfig
 from symphony_linear.linear import LinearClient
 from symphony_linear.linear_tracker import LinearTracker
 from symphony_linear.local_tracker import LocalTracker
+from symphony_linear.local_tracker import legacy_import as legacy_ticket_import
 from symphony_linear.logging import get_logger, setup_logging
 from symphony_linear.orchestrator import Orchestrator
 from symphony_linear.presence import TicketPresence
 from symphony_linear.sandbox import disable_sandbox
 from symphony_linear.sandbox_path import agent_binary_error
-from symphony_linear.state import load_state
+from symphony_linear.state import LEGACY_STATE_IMPORT_NAME, load_state
+from symphony_linear.state import legacy_state_import
 from symphony_linear.tracker import Tracker, model_label_name
 from symphony_linear.turn_activity import TurnActivity
 from symphony_linear.webhook import WebhookServer
 from symphony_linear.webpush import WebPushStore
+from symphony_linear.webpush import legacy_import as legacy_webpush_import
 from symphony_linear.webui import WebUIServer, summary
 
 logger = get_logger(__name__)
@@ -43,7 +47,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to workspace directory (default: the current directory if "
         "it holds config.yaml, otherwise ~/symphony when run in a terminal). "
-        "Expects config.yaml and state.json inside this directory.",
+        "Expects config.yaml and a symphony.db workspace database.",
     )
     parser.add_argument(
         "--debug",
@@ -101,17 +105,22 @@ def main(argv: list[str] | None = None) -> None:
         logger.info("  poll_interval   = %s s", config.poll_interval_seconds)
         return
 
+    # Prepare storage before any service starts.  Every store migrates inside
+    # this one transaction, so a bad legacy file leaves the workspace untouched
+    # and stops the daemon instead of starting it with a partial upgrade.
+    database = _prepare_database(config, workspace)
+
     # Load state and create the appropriate tracker backend.  The presence
     # record is one instance per process: the web UI writes to it, the local
     # tracker reads it to decide whether a human is already looking at the
     # ticket, so both must share the same object.
-    state = load_state(workspace)
+    state = load_state(workspace, database=database)
     presence = TicketPresence()
     # Like presence, the turn-activity record is one instance per process: the
     # orchestrator writes a ticket's agent output time, the web UI reads it to
     # show the age on the ticket page.
     turn_activity = TurnActivity()
-    tracker = _create_tracker(config, workspace, presence=presence)
+    tracker = _create_tracker(config, workspace, presence=presence, database=database)
 
     # Auto-provision the trigger field/label and model alias labels on startup.
     model_labels = [model_label_name(alias) for alias in config.models]
@@ -241,14 +250,43 @@ def _reexec() -> None:
     os.execv(sys.executable, argv)
 
 
+def _prepare_database(config: AppConfig, workspace: Path) -> WorkspaceDatabase:
+    """Create the workspace database and run every applicable legacy import.
+
+    The imports share one transaction, so an invalid legacy file rolls back
+    every store's migration instead of leaving some of them upgraded.  This
+    runs only after ``--validate-config`` has returned, because validation
+    must not create ``symphony.db``.
+    """
+    database = WorkspaceDatabase(database_path(workspace))
+    imports = [legacy_state_import(workspace / LEGACY_STATE_IMPORT_NAME)]
+    if config.webui is not None:
+        imports.append(legacy_ticket_import(workspace / "tickets"))
+        imports.append(legacy_webpush_import(workspace))
+    try:
+        database.import_legacy(imports)
+    except DatabaseError as exc:
+        logger.error("Cannot prepare workspace storage: %s", exc)
+        sys.exit(1)
+    return database
+
+
 def _create_tracker(
-    config: AppConfig, workspace: Path, *, presence: TicketPresence | None = None
+    config: AppConfig,
+    workspace: Path,
+    *,
+    presence: TicketPresence | None = None,
+    database: WorkspaceDatabase | None = None,
 ) -> Tracker:
     """Instantiate the correct tracker backend based on config.
 
     *presence* is the web UI's viewer-presence record; only the local backend
     uses it, to suppress the Needs Input push while the ticket's page is
     being watched.  The other backends ignore it.
+
+    *database* is the daemon's one workspace database, shared by the state,
+    ticket and Web Push stores.  A caller that omits it (tests and scripts)
+    gets the same file, with each store importing its own legacy source.
     """
     if config.linear is not None:
         linear_client = LinearClient(api_key=config.linear.api_key)
@@ -269,6 +307,7 @@ def _create_tracker(
     if config.webui is not None:
         return LocalTracker(
             workspace,
+            database=database,
             public_url=config.webui.public_url,
             presence=presence,
             on_agent_reply=summary.agent_reply_hook(config.webui),
@@ -276,7 +315,7 @@ def _create_tracker(
             # the one store here; ``LocalTracker.webpush`` exposes it so the
             # web server adds subscriptions to the same instance the tracker
             # sends from.
-            webpush=WebPushStore(workspace),
+            webpush=WebPushStore(workspace, database=database),
         )
     # The model_validator guarantees this is unreachable, but be defensive.
     raise RuntimeError("No tracker backend configured")

@@ -307,7 +307,8 @@ def _row(
 def _state_entries(request: Request) -> dict[str, TicketState]:
     """Snapshot the StateManager's ticket list for read-only lookups.
 
-    The web layer must never write ``state.json``.  Copying the list once per
+    The web layer must never write the workspace database's execution state.
+    Copying the list once per
     request avoids iterating a list the orchestrator may append to.
     """
     return {entry.ticket_id: entry for entry in list(request.app.state.tickets)}

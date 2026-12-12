@@ -16,9 +16,10 @@ the same time, so you can keep planning while the agents work.
   <img src="https://raw.githubusercontent.com/skorokithakis/symphony/master/docs/images/home-desktop.png" alt="The Symphony ticket list, with tickets that wait for a reply, tickets in progress, and a ticket in QA" width="800">
 </p>
 
-It is one small Python daemon. There is no database, no account and no cloud
-service: a ticket is a JSON file in a directory you choose, and the agent is
-the CLI you already use, with the login it already has.
+It is one small Python daemon. There is no database server, no account and no
+cloud service: the daemon keeps its state in one SQLite file in a directory you
+choose, and the agent is the CLI you already use, with the login it already
+has.
 
 For a quick tour with more screenshots, see
 [symphony.stavros.io](https://symphony.stavros.io).
@@ -131,9 +132,9 @@ Some things to know:
 - The work stays in the ticket's checkout, `~/symphony/SYM-1/repo` for the
   first ticket, on the branch `symphony/sym-1`. Push it yourself after you review it, or
   ask the agent to commit and push.
-- `~/symphony` is the workspace: one directory per ticket, plus `state.json`,
-  the ticket store and `config.yaml`, which holds the password. Keep that file
-  private.
+- `~/symphony` is the workspace: one directory per ticket, plus
+  `symphony.db`, which holds the state and the built-in tracker's tickets, and
+  `config.yaml`, which holds the password. Keep that file private.
 - To change the agent, edit `agent:` in `~/symphony/config.yaml`.
 - To use a workspace of your own, run Symphony from a directory that already
   holds a `config.yaml`, or pass `--workspace`.

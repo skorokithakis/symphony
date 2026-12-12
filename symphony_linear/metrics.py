@@ -54,7 +54,7 @@ turn_duration_seconds = Histogram(
 
 tickets = Gauge(
     "symphony_tickets",
-    "Tickets tracked in state.json, by internal TicketStatus.",
+    "Tickets tracked in the workspace database, by internal TicketStatus.",
     ("status",),
 )
 

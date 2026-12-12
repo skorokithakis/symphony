@@ -204,8 +204,9 @@ def run_in_sandbox(
             ticket directory is masked as a whole and the ticket directory is
             bound back read-only, with the checkout itself still read-write:
             that is how the daemon hides its workspace root (``config.yaml``,
-            ``state.json``, sibling ticket dirs), including entries created or
-            replaced after the sandbox starts.  Hiding the ticket directory
+            ``symphony.db`` and its sidecars, sibling ticket dirs), including
+            entries created or replaced after the sandbox starts.  Hiding the
+            ticket directory
             itself raises :class:`~symphony_linear.workspace.WorkspaceError`,
             because only an ancestor mask binds the ticket directory back; a
             path below it stays an ordinary hide.

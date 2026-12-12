@@ -80,8 +80,8 @@ class WebUIApp:
     #: the endpoint answers 404.
     webpush: WebPushStore | None = None
     #: The VAPID public key the bell hands to the browser.  Resolved once when
-    #: the server is constructed, because generating the pair writes
-    #: ``webpush.json`` and a page GET must never write persisted state.
+    #: the server is constructed, because generating the pair writes the
+    #: workspace database and a page GET must never write persisted state.
     #: ``None`` exactly when ``webpush`` is None.
     push_public_key: str | None = None
     #: The server-wide Content-Security-Policy.  A route that needs one extra
@@ -221,7 +221,7 @@ class Route:
 
     **GET and HEAD views are read-only.**  The server deliberately does not
     apply the same-origin check to them, so a GET or HEAD view must never
-    mutate the ticket store, ``state.json``, or any other persisted state.
+    mutate the ticket store, the workspace database, or any other persisted state.
     Saves, actions and persisted "seen" markers belong on POST/PUT/PATCH/
     DELETE routes, which the server guards with the Origin check.  HEAD is
     dispatched to the GET view, so this constraint applies to it twice.

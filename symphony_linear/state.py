@@ -1,19 +1,37 @@
-"""Per-ticket state persistence with atomic writes and thread-safe access.
+"""Per-ticket state persistence in the workspace database.
 
-State is stored in ``<workspace_dir>/state.json``.
+Execution state lives in the ``state_*`` tables of ``<workspace>/symphony.db``
+(see :mod:`symphony_linear.db`).  A legacy ``<workspace>/state.json`` is
+imported exactly once through the database's ``legacy_imports`` marker, so a
+migration rolls back or completes as a whole and the JSON file is never
+written again.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import tempfile
+import sqlite3
 import threading
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
 from pydantic import BaseModel, Field
+
+from symphony_linear.db import (
+    LegacyImport,
+    WorkspaceDatabase,
+    database_path,
+    legacy_path_present,
+    legacy_regular_file,
+)
+
+#: The marker name of the legacy execution-state import.  It names the source
+#: document, not its absolute path, so a workspace always imports under the
+#: same marker however the daemon was started.
+LEGACY_STATE_IMPORT_NAME = "state.json"
+
+_STATE_META_PROVISIONED_LABEL = "provisioned_label_name"
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +139,7 @@ class TicketState(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# State file container
+# State container
 # ---------------------------------------------------------------------------
 
 
@@ -139,6 +157,47 @@ class StateStore(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Legacy import
+# ---------------------------------------------------------------------------
+
+
+def _dump_model(model: BaseModel) -> str:
+    return json.dumps(model.model_dump(mode="json"), ensure_ascii=False)
+
+
+def legacy_state_import(path: Path) -> LegacyImport:
+    """Return the one-time importer for the legacy state document at *path*.
+
+    The importer is a no-op when the file is absent, so a fresh workspace
+    completes its joint migration normally.  Any unreadable or invalid
+    document raises, which :meth:`WorkspaceDatabase.import_legacy` turns into a
+    rollback of every store's migration rather than a silent skip.
+    """
+
+    def importer(connection: sqlite3.Connection) -> None:
+        if not legacy_regular_file(path):
+            return
+        store = StateStore.model_validate(json.loads(path.read_text()))
+        for ticket in store.tickets:
+            connection.execute(
+                "INSERT INTO state_tickets (ticket_id, payload) VALUES (?, ?)",
+                (ticket.ticket_id, _dump_model(ticket)),
+            )
+        for ticket_id, record in store.sessions.items():
+            connection.execute(
+                "INSERT INTO state_sessions (ticket_id, payload) VALUES (?, ?)",
+                (ticket_id, _dump_model(record)),
+            )
+        if store.provisioned_label_name is not None:
+            connection.execute(
+                "INSERT INTO state_meta (key, value) VALUES (?, ?)",
+                (_STATE_META_PROVISIONED_LABEL, store.provisioned_label_name),
+            )
+
+    return LegacyImport(name=LEGACY_STATE_IMPORT_NAME, importer=importer)
+
+
+# ---------------------------------------------------------------------------
 # State manager
 # ---------------------------------------------------------------------------
 
@@ -148,19 +207,38 @@ class StateManager:
 
     Features:
 
-    * **Atomic writes** – data is written to a temporary file in the same
-      directory, then renamed over the target, so the file is never left in a
-      partially-written state.
+    * **Transactions** – every read and write goes through
+      :meth:`WorkspaceDatabase.transaction`, so a save either lands whole or
+      not at all.
     * **Thread safety** – a module-level ``threading.Lock`` serialises all
       read and write operations.
+    * **In-memory cache** – the orchestrator edits the loaded :class:`StateStore`
+      and calls :meth:`save`; SQLite guards the durable rows.
+
+    A manager built with a shared ``database`` does not migrate the legacy
+    file itself: startup runs one atomic import for every store, and a second
+    import would commit this store ahead of the others.  A manager that owns
+    its database (tests, scripts and a standalone ``load_state``) imports
+    through the same marker, so the two paths never import twice.
     """
 
     # Module-level lock shared across all StateManager instances so that even
     # separate instances in different threads are safe.
     _lock = threading.Lock()
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        database: WorkspaceDatabase | None = None,
+    ) -> None:
         self._path = path
+        self._owns_database = database is None
+        self._database = (
+            database
+            if database is not None
+            else WorkspaceDatabase(database_path(path.parent))
+        )
         self._store: StateStore = StateStore()
 
     # ------------------------------------------------------------------
@@ -168,41 +246,79 @@ class StateManager:
     # ------------------------------------------------------------------
 
     def load(self) -> StateStore:
-        """Load state from disk, returning the deserialised store.
+        """Load state from the database, returning the deserialised store.
 
-        If the state file does not exist, an empty store is returned (and
-        kept in memory).
+        If neither the database nor a legacy document exists, an empty store
+        is returned without creating the database.
         """
         with self._lock:
-            if self._path.exists():
-                raw = json.loads(self._path.read_text())
-                self._store = StateStore.model_validate(raw)
-            else:
+            if self._owns_database and legacy_path_present(self._path):
+                self._database.import_legacy([legacy_state_import(self._path)])
+            if not self._database.path.exists():
                 self._store = StateStore()
+                return self._store
+
+            with self._database.transaction() as connection:
+                tickets = [
+                    TicketState.model_validate(json.loads(row["payload"]))
+                    for row in connection.execute(
+                        "SELECT payload FROM state_tickets ORDER BY rowid"
+                    )
+                ]
+                sessions = {
+                    row["ticket_id"]: SessionRecord.model_validate(
+                        json.loads(row["payload"])
+                    )
+                    for row in connection.execute(
+                        "SELECT ticket_id, payload FROM state_sessions"
+                    )
+                }
+                label_row = connection.execute(
+                    "SELECT value FROM state_meta WHERE key = ?",
+                    (_STATE_META_PROVISIONED_LABEL,),
+                ).fetchone()
+
+            self._store = StateStore(
+                tickets=tickets,
+                sessions=sessions,
+                provisioned_label_name=(
+                    label_row["value"] if label_row is not None else None
+                ),
+            )
             return self._store
 
     def save(self) -> None:
-        """Persist the current in-memory store to disk atomically."""
+        """Persist the current in-memory store to the database atomically."""
         with self._lock:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            data = self._store.model_dump(mode="json")
-            json_text = json.dumps(data, indent=2, ensure_ascii=False)
-
-            # Write to a temp file in the same directory, then atomically rename.
-            tmp = tempfile.NamedTemporaryFile(
-                mode="w",
-                suffix=".json",
-                dir=str(self._path.parent),
-                delete=False,
-            )
-            try:
-                tmp.write(json_text)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            finally:
-                tmp.close()
-
-            os.replace(tmp.name, str(self._path))
+            with self._database.transaction() as connection:
+                connection.execute("DELETE FROM state_tickets")
+                connection.executemany(
+                    "INSERT INTO state_tickets (ticket_id, payload) VALUES (?, ?)",
+                    [
+                        (ticket.ticket_id, _dump_model(ticket))
+                        for ticket in self._store.tickets
+                    ],
+                )
+                connection.execute("DELETE FROM state_sessions")
+                connection.executemany(
+                    "INSERT INTO state_sessions (ticket_id, payload) VALUES (?, ?)",
+                    [
+                        (ticket_id, _dump_model(record))
+                        for ticket_id, record in self._store.sessions.items()
+                    ],
+                )
+                connection.execute(
+                    "DELETE FROM state_meta WHERE key = ?",
+                    (_STATE_META_PROVISIONED_LABEL,),
+                )
+                if self._store.provisioned_label_name is not None:
+                    connection.execute(
+                        "INSERT INTO state_meta (key, value) VALUES (?, ?)",
+                        (
+                            _STATE_META_PROVISIONED_LABEL,
+                            self._store.provisioned_label_name,
+                        ),
+                    )
 
     @property
     def tickets(self) -> list[TicketState]:
@@ -275,13 +391,21 @@ class StateManager:
 # ---------------------------------------------------------------------------
 
 
-def load_state(workspace_dir: Path) -> StateManager:
-    """Create a StateManager and load existing state from disk.
+def load_state(
+    workspace_dir: Path, *, database: WorkspaceDatabase | None = None
+) -> StateManager:
+    """Create a StateManager and load existing state from the database.
 
-    Reads/writes ``<workspace_dir>/state.json``.
+    Reads ``<workspace_dir>/symphony.db``.  With no *database* supplied, the
+    manager owns the database and, on first use, imports the legacy
+    ``<workspace_dir>/state.json`` under the shared migration marker.  The
+    daemon passes its one workspace database after the joint startup import.
 
     Returns the manager ready to use.
     """
-    mgr = StateManager(workspace_dir / "state.json")
+    mgr = StateManager(
+        workspace_dir / LEGACY_STATE_IMPORT_NAME,
+        database=database,
+    )
     mgr.load()
     return mgr

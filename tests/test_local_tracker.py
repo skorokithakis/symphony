@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +15,11 @@ import pytest
 from symphony_linear.attachments import (
     extract_attachment_refs,
     process_attachments,
+)
+from symphony_linear.db import (
+    LegacyImportError,
+    WorkspaceDatabase,
+    database_path,
 )
 from symphony_linear.local_tracker import (
     STATE_DONE,
@@ -31,6 +38,7 @@ from symphony_linear.local_tracker import (
     ReplyNotes,
     SearchSegment,
     image_content_type,
+    legacy_import,
     markdown_link_text,
     stored_file_name,
 )
@@ -173,16 +181,50 @@ class TestPersistence:
         third = reloaded.store.create_draft(description="third")
         assert third.id == "SYM-3"
 
-    def test_counter_survives_lost_counter_file(self, tmp_path: Path) -> None:
-        """If counter.json disappears, existing ticket ids still can't be reused."""
+    def test_counter_survives_a_lost_counter_row(self, tmp_path: Path) -> None:
+        """If the counter row disappears, existing ids still can't be reused."""
         tracker = LocalTracker(tmp_path)
         tracker.store.create_draft(description="first")
-        (tmp_path / "tickets" / "counter.json").unlink()
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            connection.execute("DELETE FROM local_counter")
 
         reloaded = LocalTracker(tmp_path)
         second = reloaded.store.create_draft(description="second")
 
         assert second.id == "SYM-2"
+
+    def test_a_stale_counter_cannot_hand_out_an_existing_id(
+        self, tmp_path: Path
+    ) -> None:
+        tracker = LocalTracker(tmp_path)
+        first = tracker.store.create_draft(description="first")
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            connection.execute(
+                "UPDATE local_counter SET next_id = 1 WHERE singleton = 1"
+            )
+
+        second = tracker.store.create_draft(description="second")
+
+        assert (first.id, second.id) == ("SYM-1", "SYM-2")
+        stored = tracker.store.get("SYM-1")
+        assert stored is not None and stored.description == "first"
+
+    def test_create_uses_an_insert_so_a_forced_collision_cannot_overwrite(
+        self, tmp_path: Path
+    ) -> None:
+        tracker = LocalTracker(tmp_path)
+        first = tracker.store.create_draft(description="first")
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            connection.execute(
+                "UPDATE local_counter SET next_id = 1 WHERE singleton = 1"
+            )
+        tracker.store._next_id = 1
+
+        with pytest.raises(sqlite3.IntegrityError):
+            tracker.store.create_draft(description="second")
+
+        stored = tracker.store.get(first.id)
+        assert stored is not None and stored.description == "first"
 
     def test_concurrent_creates_get_unique_ids(self, store: LocalTicketStore) -> None:
         ids: list[str] = []
@@ -208,6 +250,487 @@ class TestPersistence:
         assert len(ids) == 20
         assert len(set(ids)) == 20
         assert len(store.list_tickets()) == 20
+
+    def test_a_failed_create_does_not_consume_a_ticket_number(
+        self, store: LocalTicketStore
+    ) -> None:
+        with patch.object(store, "_insert_ticket", side_effect=OSError("disk full")):
+            with pytest.raises(OSError):
+                store.create_draft(description="doomed")
+
+        ticket = store.create_draft(description="next")
+
+        assert ticket.id == "SYM-1"
+
+
+# ---------------------------------------------------------------------------
+# Legacy JSON import
+# ---------------------------------------------------------------------------
+
+
+def _legacy_ticket_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "id": "SYM-3",
+        "title": "Legacy",
+        "description": "Body",
+        "repo": "owner/name",
+        "state": "Needs Input",
+        "created_at": "2026-01-02T03:04:05+00:00",
+        "updated_at": "2026-01-02T03:04:05+00:00",
+        "state_changed_at": "2026-01-02T03:04:05+00:00",
+    }
+    payload.update(overrides)
+    return payload
+
+
+class TestLegacyImport:
+    def test_the_whole_legacy_store_is_imported_unchanged(self, tmp_path: Path) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        payload = _legacy_ticket_payload(
+            reply_draft="half typed",
+            reply_draft_saved_at="2026-01-02T04:00:00+00:00",
+            reply_answers={
+                "comment_id": "c1",
+                "questions": [
+                    {"question_index": 0, "selected": [1], "other_chosen": False}
+                ],
+            },
+            reply_notes={
+                "base_comment_id": "c1",
+                "notes": [
+                    {
+                        "id": "n1",
+                        "comment_id": "c1",
+                        "quote": "quoted",
+                        "text": "note",
+                        "occurrence": 2,
+                    }
+                ],
+            },
+            seen_comment_id="c1",
+            accepted_send_tokens=["token"],
+            files=[{"name": "abc-chart.png", "original_name": "chart.png", "size": 3}],
+            comments=[
+                {
+                    "id": "c1",
+                    "body": "reply",
+                    "kind": "final",
+                    "summary": "a summary",
+                    "idempotency_key": "key",
+                    "consumed_composer": True,
+                }
+            ],
+            unknown_from_a_newer_daemon={"kept": True},
+        )
+        raw = json.dumps(payload)
+        (tickets / "SYM-3.json").write_text(raw)
+        (tickets / "counter.json").write_text(json.dumps({"next_id": 7}))
+        (tickets / "repos.json").write_text(
+            json.dumps({"repos": [{"url": "owner/name", "name": "Widgets"}]})
+        )
+
+        store = LocalTicketStore(tickets)
+
+        ticket = store.get("SYM-3")
+        assert ticket is not None
+        assert ticket.title == "Legacy"
+        assert ticket.reply_draft == "half typed"
+        assert ticket.reply_answers is not None
+        assert ticket.reply_answers.questions[0].selected == [1]
+        assert ticket.reply_notes is not None
+        assert ticket.reply_notes.notes[0].occurrence == 2
+        assert ticket.seen_comment_id == "c1"
+        assert ticket.accepted_send_tokens == ["token"]
+        assert ticket.files[0].name == "abc-chart.png"
+        assert ticket.comments[0].summary == "a summary"
+        assert ticket.comments[0].idempotency_key == "key"
+        assert ticket.comments[0].consumed_composer is True
+        assert ticket.model_extra == {"unknown_from_a_newer_daemon": {"kept": True}}
+        assert [(entry.url, entry.name) for entry in store.list_repos()] == [
+            ("owner/name", "Widgets")
+        ]
+        assert store.create_draft(description="new").id == "SYM-7"
+
+        # The legacy files are an operator's record, not a fallback: they are
+        # left exactly as they were.
+        assert (tickets / "SYM-3.json").read_text() == raw
+        assert not (tickets / "SYM-7.json").exists()
+
+    def test_unknown_nested_fields_survive_an_edit_without_accepting_new_ones(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        payload = _legacy_ticket_payload(
+            id="SYM-6",
+            files=[
+                {
+                    "name": "abc-ticket.png",
+                    "original_name": "ticket.png",
+                    "size": 3,
+                    "future_file": {"at": "ticket"},
+                }
+            ],
+            pending_files=[
+                {
+                    "name": "abc-pending.txt",
+                    "original_name": "pending.txt",
+                    "size": 1,
+                    "future_file": {"at": "pending"},
+                }
+            ],
+            comments=[
+                {
+                    "id": "c1",
+                    "body": "reply",
+                    "kind": "final",
+                    "future_comment": {"at": "comment"},
+                    "files": [
+                        {
+                            "name": "abc-comment.txt",
+                            "original_name": "comment.txt",
+                            "size": 1,
+                            "future_file": {"at": "comment"},
+                        }
+                    ],
+                }
+            ],
+            reply_notes={
+                "base_comment_id": "c1",
+                "future_notes": {"at": "notes"},
+                "notes": [
+                    {
+                        "id": "n1",
+                        "comment_id": "c1",
+                        "quote": "quoted",
+                        "text": "note",
+                        "future_note": {"at": "note"},
+                    }
+                ],
+            },
+            reply_answers={
+                "comment_id": "c1",
+                "future_answers": {"at": "answers"},
+                "questions": [
+                    {
+                        "question_index": 0,
+                        "selected": [1],
+                        "future_question": {"at": "question"},
+                    }
+                ],
+            },
+        )
+        (tickets / "SYM-6.json").write_text(json.dumps(payload))
+        store = LocalTicketStore(tickets)
+
+        notes = ReplyNotes.model_validate(
+            {
+                "base_comment_id": "c1",
+                "notes": [
+                    {
+                        "id": "n1",
+                        "comment_id": "c1",
+                        "quote": "quoted",
+                        "text": "edited",
+                        "untrusted": "nope",
+                    }
+                ],
+                "untrusted": "nope",
+            }
+        )
+        answers = ReplyAnswers.model_validate(
+            {
+                "comment_id": "c1",
+                "questions": [
+                    {
+                        "question_index": 0,
+                        "selected": [1],
+                        "untrusted": "nope",
+                    }
+                ],
+                "untrusted": "nope",
+            }
+        )
+        assert "untrusted" not in notes.model_dump_json()
+        assert "untrusted" not in answers.model_dump_json()
+
+        store.set_reply_draft("SYM-6", "edited", answers=answers, notes=notes)
+
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            raw = connection.execute(
+                "SELECT payload FROM local_tickets WHERE ticket_id = 'SYM-6'"
+            ).fetchone()[0]
+        stored = json.loads(raw)
+        assert stored["files"][0]["future_file"] == {"at": "ticket"}
+        assert stored["pending_files"][0]["future_file"] == {"at": "pending"}
+        assert stored["comments"][0]["future_comment"] == {"at": "comment"}
+        assert stored["comments"][0]["files"][0]["future_file"] == {"at": "comment"}
+        assert stored["reply_notes"]["future_notes"] == {"at": "notes"}
+        assert stored["reply_notes"]["notes"][0]["future_note"] == {"at": "note"}
+        assert stored["reply_answers"]["future_answers"] == {"at": "answers"}
+        assert stored["reply_answers"]["questions"][0]["future_question"] == {
+            "at": "question"
+        }
+        assert "untrusted" not in raw
+
+        sent = store.add_human_comment_once(
+            "SYM-6", "sent", token="send-1", consume_composer=True
+        )
+        assert sent is not None
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            raw = connection.execute(
+                "SELECT payload FROM local_tickets WHERE ticket_id = 'SYM-6'"
+            ).fetchone()[0]
+        moved = json.loads(raw)["comments"][-1]["files"]
+        assert moved == [
+            {
+                "name": "abc-pending.txt",
+                "original_name": "pending.txt",
+                "size": 1,
+                "future_file": {"at": "pending"},
+            }
+        ]
+
+    def test_reply_answer_extras_do_not_follow_a_different_comment(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-6.json").write_text(
+            json.dumps(
+                _legacy_ticket_payload(
+                    id="SYM-6",
+                    comments=[
+                        {"id": "c1", "body": "first", "kind": "final"},
+                        {"id": "c2", "body": "second", "kind": "final"},
+                    ],
+                    reply_answers={
+                        "comment_id": "c1",
+                        "future_answers": {"at": "old answer"},
+                        "questions": [
+                            {
+                                "question_index": 0,
+                                "selected": [0],
+                                "future_question": {"at": "old question"},
+                            }
+                        ],
+                    },
+                )
+            )
+        )
+        store = LocalTicketStore(tickets)
+        answers = ReplyAnswers.model_validate(
+            {"comment_id": "c2", "questions": [{"question_index": 0, "selected": [1]}]}
+        )
+
+        store.set_reply_draft("SYM-6", "", answers=answers)
+
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            raw = connection.execute(
+                "SELECT payload FROM local_tickets WHERE ticket_id = 'SYM-6'"
+            ).fetchone()[0]
+        stored = json.loads(raw)["reply_answers"]
+        assert stored["comment_id"] == "c2"
+        assert stored["questions"][0]["question_index"] == 0
+        assert stored["questions"][0]["selected"] == [1]
+        assert "future_answers" not in stored
+        assert "future_question" not in stored["questions"][0]
+
+    def test_the_import_runs_once_through_the_shared_database(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-1.json").write_text(
+            json.dumps(_legacy_ticket_payload(id="SYM-1", title="First"))
+        )
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        assert database.import_legacy([legacy_import(tickets)]) == ("tickets",)
+        store = LocalTicketStore(tickets, database=database)
+        first = store.get("SYM-1")
+        assert first is not None
+        assert first.title == "First"
+
+        (tickets / "SYM-1.json").write_text(
+            json.dumps(_legacy_ticket_payload(id="SYM-1", title="Changed"))
+        )
+        reloaded = LocalTicketStore(tickets, database=database)
+
+        restored = reloaded.get("SYM-1")
+        assert restored is not None
+        assert restored.title == "First"
+        assert database.import_legacy([legacy_import(tickets)]) == ()
+
+    def test_an_invalid_legacy_ticket_raises_and_changes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-1.json").write_text(
+            json.dumps(_legacy_ticket_payload(id="SYM-2"))
+        )
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        with pytest.raises(LegacyImportError):
+            database.import_legacy([legacy_import(tickets)])
+
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM local_tickets").fetchone()[0]
+                == 0
+            )
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+
+    def test_a_malformed_counter_raises(self, tmp_path: Path) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "counter.json").write_text('{"next_id": 0}')
+
+        with pytest.raises(LegacyImportError):
+            LocalTicketStore(tickets)
+
+    def test_a_non_regular_ticket_file_rolls_back_and_retries(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-1.json").mkdir()
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        with pytest.raises(LegacyImportError):
+            database.import_legacy([legacy_import(tickets)])
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+
+        (tickets / "SYM-1.json").rmdir()
+        (tickets / "SYM-1.json").write_text(
+            json.dumps(_legacy_ticket_payload(id="SYM-1"))
+        )
+        assert database.import_legacy([legacy_import(tickets)]) == ("tickets",)
+
+    def test_a_fifo_ticket_file_is_refused_before_reading(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        os.mkfifo(tickets / "SYM-1.json")
+        read_attempted = False
+
+        def no_read(*_args: object, **_kwargs: object) -> str:
+            nonlocal read_attempted
+            read_attempted = True
+            raise AssertionError("a legacy ticket file was read")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_text", no_read)
+            with pytest.raises(LegacyImportError):
+                WorkspaceDatabase(database_path(tmp_path)).import_legacy(
+                    [legacy_import(tickets)]
+                )
+
+        assert read_attempted is False
+
+    def test_a_ticket_path_that_is_not_a_directory_rolls_back_and_retries(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.write_text("not a directory")
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        with pytest.raises(LegacyImportError):
+            database.import_legacy([legacy_import(tickets)])
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+
+        tickets.unlink()
+        tickets.mkdir()
+        (tickets / "SYM-1.json").write_text(
+            json.dumps(_legacy_ticket_payload(id="SYM-1"))
+        )
+        assert database.import_legacy([legacy_import(tickets)]) == ("tickets",)
+        assert LocalTicketStore(tickets, database=database).get("SYM-1") is not None
+
+    def test_a_dangling_ticket_directory_symlink_is_not_absent(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.symlink_to(tmp_path / "missing")
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        with pytest.raises(LegacyImportError):
+            database.import_legacy([legacy_import(tickets)])
+
+        (tmp_path / "missing").mkdir()
+        assert database.import_legacy([legacy_import(tickets)]) == ("tickets",)
+
+    @pytest.mark.parametrize("name", ["counter.json", "repos.json"])
+    def test_a_non_regular_counter_or_repos_path_rolls_back(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / name).mkdir()
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        with pytest.raises(LegacyImportError):
+            database.import_legacy([legacy_import(tickets)])
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+
+        (tickets / name).rmdir()
+        assert database.import_legacy([legacy_import(tickets)]) == ("tickets",)
+
+    def test_a_dangling_counter_symlink_is_not_missing(self, tmp_path: Path) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "counter.json").symlink_to(tmp_path / "gone")
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        with pytest.raises(LegacyImportError):
+            database.import_legacy([legacy_import(tickets)])
+
+        (tmp_path / "gone").write_text('{"next_id": 4}')
+        assert database.import_legacy([legacy_import(tickets)]) == ("tickets",)
+        created = LocalTicketStore(tickets, database=database).create_draft(
+            description="new"
+        )
+        assert created.id == "SYM-4"
+
+    def test_an_unreadable_ticket_directory_is_not_treated_as_empty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        database = WorkspaceDatabase(database_path(tmp_path))
+
+        def denied(_path: object) -> None:
+            raise PermissionError("denied")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", denied)
+            with pytest.raises(LegacyImportError):
+                database.import_legacy([legacy_import(tickets)])
+
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+        assert database.import_legacy([legacy_import(tickets)]) == ("tickets",)
 
 
 # ---------------------------------------------------------------------------
@@ -243,7 +766,9 @@ class TestRepos:
             ("old/repo", "old/repo"),
             ("https://example.com/team/new.git", "team/new"),
         ]
-        assert (tickets / "repos.json").exists()
+        # The migration is one-way: the legacy directory keeps only what it
+        # already held, and the seeded list lives in the database.
+        assert not (tickets / "repos.json").exists()
 
     def test_an_empty_list_is_not_reseeded(self, tmp_path: Path) -> None:
         tracker = LocalTracker(tmp_path)
@@ -339,8 +864,6 @@ class TestRepos:
     ) -> None:
         tracker = LocalTracker(tmp_path)
         ticket = tracker.store.create_draft(description="x")
-        repos_path = tmp_path / "tickets" / "repos.json"
-        before = repos_path.read_bytes()
 
         with patch.object(tracker.store, "_persist", side_effect=OSError("disk full")):
             with pytest.raises(OSError):
@@ -357,16 +880,15 @@ class TestRepos:
         assert stored is not None
         assert stored.state == STATE_DRAFT
         assert tracker.store.list_repos() == []
-        assert repos_path.read_bytes() == before
 
     def test_a_failed_ticket_create_leaves_the_repository_list_untouched(
         self, tmp_path: Path
     ) -> None:
         tracker = LocalTracker(tmp_path)
-        repos_path = tmp_path / "tickets" / "repos.json"
-        before = repos_path.read_bytes()
 
-        with patch.object(tracker.store, "_persist", side_effect=OSError("disk full")):
+        with patch.object(
+            tracker.store, "_insert_ticket", side_effect=OSError("disk full")
+        ):
             with pytest.raises(OSError):
                 tracker.store.create_started_draft(
                     description="x",
@@ -376,7 +898,6 @@ class TestRepos:
 
         assert tracker.store.list_tickets() == []
         assert tracker.store.list_repos() == []
-        assert repos_path.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------

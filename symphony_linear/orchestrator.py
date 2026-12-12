@@ -2286,7 +2286,7 @@ class Orchestrator:
 
         The sandbox binds the whole host filesystem read-only, so the agent's
         cwd under ``<workspace_root>/<ticket>/`` would otherwise expose
-        ``config.yaml`` (API tokens), ``state.json``, the built-in tracker's
+        ``config.yaml`` (API tokens), ``symphony.db``, the built-in tracker's
         ``tickets/`` and every sibling ticket directory.  The workspace root
         itself is appended to the configured ``sandbox.hide_paths``;
         ``run_in_sandbox`` masks a hide path that contains the checkout's

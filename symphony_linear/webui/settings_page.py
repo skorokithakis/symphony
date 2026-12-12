@@ -8,7 +8,7 @@ back into HTML.
 Two properties shape the handlers:
 
 * The GET is read-only: it renders the file and writes nothing, including no
-  ``state.json`` or ticket store traffic.
+  workspace-database or ticket store traffic.
 * A successful POST asks the orchestrator to restart and answers with a
   redirect (POST/redirect/GET), so a reload cannot resubmit the form.  The
   restart call is optional: a server built without it (tests) still renders
