@@ -326,32 +326,6 @@ another repo's secrets. However, the agent can read its own repo's secrets
 file, and it can put what it reads into a ticket comment. Use development
 credentials only.
 
-## Installation instructions
-
-If `<workspace>/AGENTS.md` exists, Symphony inserts its text into the first
-prompt of every new ticket, under a `## Instructions for this installation`
-heading between the fixed preamble and the ticket title. Use it for rules
-that apply to everything this daemon works on: how to commit, which commands
-never to run, tone, or review steps, rather than repeating them in each
-ticket.
-
-The file is read on the host once per new ticket, so an edit applies to the
-next ticket without restarting the daemon. Only the first turn gets it;
-resume turns do not. It must be UTF-8, at most 32 KiB, and contain no NUL
-bytes, and an absent or empty file changes the prompt not at all. A larger,
-invalid, or unreadable file stops the ticket start with an error comment
-naming the file and the reason, just as a broken secrets setup does. After
-fixing or removing the file, reply on the ticket (which stays in Needs
-Input): the daemon retries the first turn then, rereading the file, so no
-restart is needed.
-
-This is not the repo's own `AGENTS.md`, which lives in each ticket's checkout,
-belongs to the project, and is read by the agent from its working directory as
-usual. It is also not your coding agent's global instructions file, which the
-agent loads from your home directory. Symphony hides the workspace root from
-the sandbox, so the agent cannot read this file itself; the daemon copies its
-text into the prompt instead.
-
 ## Manual QA
 
 If you set `linear.qa_state` (or `github.qa_status`) and add an executable

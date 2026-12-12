@@ -763,14 +763,6 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   and the first turn's prompt carries the error so the agent can fix it. The
   QA setup pipeline leaves the flag off and still blocks, because it has no
   turn to hand the error to.
-- **`<workspace>/AGENTS.md` is read into the initial prompt only.** The
-  daemon reads it on the host once per `_new_ticket_pipeline` run, next to the
-  per-repo secrets step, and puts its text under `## Instructions for this
-  installation` between the fixed preamble and the ticket heading; absent
-  means the prompt is byte-identical to before, and resumes never get it.
-  Over 32 KiB, invalid UTF-8, a NUL byte, or any other read error fails the
-  start exactly like the secrets step (error comment, `failed` status,
-  `setup_error`).
 - **QA serve is a global singleton, in-memory only.** When `linear.qa_state`
   (or `github.qa_status`) is configured and a ticket enters that state — for
   the built-in backend QA is always enabled, `LocalTracker.qa_enabled` is
