@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.0](https://github.com/skorokithakis/symphony/compare/v0.13.0...v0.14.0) (2026-12-12)
+
+
+### Features
+
+* Migrate workspace state to SQLite (SYM-443) ([bb2f9af](https://github.com/skorokithakis/symphony/commit/bb2f9af7bc4590bebb1030fd3fd5589072094ce1))
+* Step through ticket images with the arrow keys in the lightbox ([1e5c251](https://github.com/skorokithakis/symphony/commit/1e5c2517d3a5740c1e6c6cfc6cf86eba4efdcdaf))
+
 ## [0.13.0](https://github.com/skorokithakis/symphony/compare/v0.12.4...v0.13.0) (2026-12-11)
 
 
