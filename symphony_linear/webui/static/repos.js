@@ -1,4 +1,5 @@
-/* Filter for the Projects page's saved list.
+/* The Projects page's behaviour: a confirmation before Remove, and a filter
+ * for the saved list.
  *
  * A plain, case-insensitive substring match on each project's name and URL.
  * Fuzzy or subsequence matching was considered and rejected: the projects on
@@ -12,6 +13,17 @@
  * beat .repo-row's grid display. */
 (function () {
   "use strict";
+
+  /* Ask before removing a project, like the secrets page does for a name.
+   * This sits before the filter's guard so it never depends on the filter's
+   * elements.  Without script the form submits and the removal just happens. */
+  document.querySelectorAll("form[data-repo-remove]").forEach(function (form) {
+    form.addEventListener("submit", function (event) {
+      if (!window.confirm("Remove " + (form.dataset.repoName || "this project") + "?")) {
+        event.preventDefault();
+      }
+    });
+  });
 
   var field = document.getElementById("repo-filter");
   var count = document.getElementById("repo-count");
