@@ -10,12 +10,14 @@ list, wake callback, no state change on a comment).
 from __future__ import annotations
 
 import json
+import logging
 import re
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import Mock
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import pytest
@@ -23,6 +25,7 @@ import pytest
 from symphony_linear.config import AppConfig
 from symphony_linear.db import DATABASE_FILE_NAME
 from symphony_linear.local_tracker import (
+    MAX_UPLOAD_BYTES,
     STATE_DRAFT,
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
@@ -36,7 +39,14 @@ from symphony_linear.state import StateManager, TicketStatus, load_state
 from symphony_linear.webui import agent_api
 from symphony_linear.webui.routes import ROUTES
 from symphony_linear.webui.server import WebUIServer
-from tests.test_webui_server import _origin, _request, _state_entry, _write_ticket
+from symphony_linear.webui.uploads import UploadShort, UploadStorageFailed
+from tests.test_webui_server import (
+    _origin,
+    _raw_request,
+    _request,
+    _state_entry,
+    _write_ticket,
+)
 from tests.test_webui_speech import _FakeStream
 
 _TOKEN = "agent-token-123"
@@ -1168,6 +1178,247 @@ class TestFiles:
 
 
 # ---------------------------------------------------------------------------
+# One-time upload URLs
+# ---------------------------------------------------------------------------
+
+
+def _mint_upload_url(
+    port: int, ticket_id: str, name: str = "spec.pdf"
+) -> tuple[int, dict[str, Any], dict[str, str]]:
+    return _call(
+        port, "POST", f"/api/v1/tickets/{ticket_id}/upload-urls", {"name": name}
+    )
+
+
+def _token_path(upload_url: str) -> str:
+    path = urlsplit(upload_url).path
+    assert path.startswith("/api/v1/uploads/")
+    return path
+
+
+class TestUploadUrls:
+    def test_the_minted_url_uploads_without_the_bearer_token(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            status, minted, _headers = _mint_upload_url(port, ticket_id)
+
+            path = _token_path(minted["upload_url"])
+            upload_status, upload_headers, body = _request(
+                port, "POST", path, auth=False, body=b"%PDF-1.7"
+            )
+            downloaded = _download(port, json.loads(body)["url"])
+            stored = tracker.store.get(ticket_id)
+
+        assert status == 201
+        assert minted["upload_url"].startswith(
+            f"http://127.0.0.1:{port}/api/v1/uploads/"
+        )
+        assert datetime.fromisoformat(minted["expires_at"]).tzinfo is not None
+        assert minted["command"] == (
+            f"curl -sf --data-binary @<path> {minted['upload_url']}"
+        )
+
+        assert upload_status == 201
+        assert upload_headers["Content-Type"] == "application/json; charset=utf-8"
+        entry = json.loads(body)
+        assert entry["original_name"] == "spec.pdf"
+        assert entry["size"] == 8
+        assert downloaded[0] == 200
+        assert downloaded[2] == b"%PDF-1.7"
+        assert stored is not None
+        assert [record.original_name for record in stored.files] == ["spec.pdf"]
+
+    def test_a_used_url_and_an_unknown_token_are_json_404s(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            _status, minted, _headers = _mint_upload_url(port, ticket_id)
+            path = _token_path(minted["upload_url"])
+
+            first = _request(port, "POST", path, auth=False, body=b"bytes")
+            second = _request(port, "POST", path, auth=False, body=b"bytes")
+            unknown = _request(
+                port, "POST", "/api/v1/uploads/never-minted", auth=False, body=b"x"
+            )
+            stored = tracker.store.get(ticket_id)
+
+        assert first[0] == 201
+        for status, _headers, body in (second, unknown):
+            payload = json.loads(body)
+            assert status == 404
+            assert set(payload) == {"error", "hint"}
+            assert "upload-urls" in payload["hint"]
+        assert stored is not None
+        assert len(stored.files) == 1
+
+    def test_a_body_refused_before_the_view_leaves_the_token_valid(
+        self, tmp_path: Path
+    ) -> None:
+        # The guide promises this, and moving the consume call after the body
+        # check would silently break a caller whose first attempt was oversized.
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            _status, minted, _headers = _mint_upload_url(port, ticket_id)
+            path = _token_path(minted["upload_url"])
+
+            refused = _raw_request(
+                port,
+                "POST",
+                path,
+                headers={"Content-Length": str(MAX_UPLOAD_BYTES + 1)},
+            )
+            upload = _request(port, "POST", path, auth=False, body=b"bytes")
+
+        assert refused[0] == 413
+        assert upload[0] == 201
+
+    def test_an_upload_that_fails_after_arriving_spends_the_token(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            _status, minted, _headers = _mint_upload_url(port, ticket_id)
+            path = _token_path(minted["upload_url"])
+            tracker.store.set_state(ticket_id, STATE_IN_PROGRESS)
+
+            stopped_being_a_draft = _request(
+                port, "POST", path, auth=False, body=b"bytes"
+            )
+            again = _request(port, "POST", path, auth=False, body=b"bytes")
+
+        assert stopped_being_a_draft[0] == 409
+        assert again[0] == 404
+
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            pytest.param(UploadShort, 400, id="short-body"),
+            pytest.param(UploadStorageFailed, 500, id="storage-failure"),
+        ],
+    )
+    def test_a_failed_token_upload_says_the_url_is_spent(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        error: type[Exception],
+        status: int,
+    ) -> None:
+        # The token is consumed before the body is read, so neither failure may
+        # suggest retrying this address: the hint has to point at a fresh URL.
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            _status, minted, _headers = _mint_upload_url(port, ticket_id)
+            monkeypatch.setattr(agent_api, "receive_upload", Mock(side_effect=error))
+            response = _request(
+                port,
+                "POST",
+                _token_path(minted["upload_url"]),
+                auth=False,
+                body=b"bytes",
+            )
+
+        assert response[0] == status
+        payload = json.loads(response[2])
+        assert set(payload) == {"error", "hint"}
+        assert "spent" in payload["hint"]
+        assert "upload-urls" in payload["hint"]
+
+    def test_minting_refuses_anything_but_a_named_draft(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            draft = _ticket(tracker.store, state=STATE_DRAFT)
+            started = _ticket(tracker.store, state=STATE_IN_PROGRESS)
+
+            missing_name = _mint_upload_url(port, draft, name="")
+            not_a_draft = _mint_upload_url(port, started)
+            no_ticket = _call(
+                port, "POST", "/api/v1/tickets/SYM-99/upload-urls", {"name": "a.txt"}
+            )
+
+        assert missing_name[0] == 400
+        assert set(missing_name[1]) == {"error", "hint"}
+        assert not_a_draft[0] == 409
+        assert set(not_a_draft[1]) == {"error", "hint"}
+        assert no_ticket[0] == 404
+        assert set(no_ticket[1]) == {"error", "hint"}
+
+    def test_minting_without_a_host_refuses_rather_than_returning_a_relative_url(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+            # http.client omits its own Host when the caller supplies one, and
+            # an empty Host is what an HTTP/1.0 client without one looks like.
+            status, _headers, body = _request(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/upload-urls",
+                auth=False,
+                headers={
+                    "Authorization": f"Bearer {_TOKEN}",
+                    "Content-Type": "application/json",
+                    "Host": "",
+                },
+                body=json.dumps({"name": "spec.pdf"}).encode(),
+            )
+
+        payload = json.loads(body)
+        assert status == 400
+        assert set(payload) == {"error", "hint"}
+        assert "webui.public_url" in payload["hint"]
+        assert "Host" in payload["hint"]
+
+    def test_the_exception_covers_one_exact_post_path(self, tmp_path: Path) -> None:
+        # Every other shape still meets the bearer check: a deeper path, a
+        # GET, and a path outside the upload prefix.
+        with _server(tmp_path) as (port, _tracker, _state, _wake):
+            responses = [
+                _request(port, "POST", "/api/v1/uploads/a/b", auth=False, body=b"x"),
+                _request(port, "GET", "/api/v1/uploads/anything", auth=False),
+                _request(port, "POST", "/api/v1/uploads/", auth=False, body=b"x"),
+                _request(port, "POST", "/api/v1/tickets", auth=False, body=b"{}"),
+            ]
+
+        for status, _headers, body in responses:
+            assert status == 401
+            assert set(json.loads(body)) == {"error", "hint"}
+
+    def test_an_unconfigured_daemon_still_404s_the_token_path(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path, api_token=None) as (port, _tracker, _state, _wake):
+            status, headers, body = _request(
+                port, "POST", "/api/v1/uploads/anything", auth=False, body=b"x"
+            )
+
+        assert status == 404
+        assert headers["Content-Type"] == "text/plain; charset=utf-8"
+        assert "Access-Control-Allow-Origin" not in headers
+
+    def test_the_token_never_reaches_the_log(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # A request with no Content-Length hits both log sites a token path can
+        # reach: the body refusal's warning and the request line itself.
+        with caplog.at_level(logging.DEBUG, logger="symphony_linear.webui.server"):
+            with _server(tmp_path) as (port, tracker, _state, _wake):
+                ticket_id = _ticket(tracker.store, state=STATE_DRAFT)
+                _status, minted, _headers = _mint_upload_url(port, ticket_id)
+                token = minted["upload_url"].rsplit("/", 1)[1]
+                _raw_request(
+                    port,
+                    "POST",
+                    _token_path(minted["upload_url"]),
+                    headers={"Content-Type": "application/octet-stream"},
+                )
+
+        assert token not in caplog.text
+        assert "/api/v1/uploads/<redacted>" in caplog.text
+
+
+# ---------------------------------------------------------------------------
 # Repositories and models
 # ---------------------------------------------------------------------------
 
@@ -1775,6 +2026,7 @@ class TestAuthOnEveryRoute:
             ("POST", "/api/v1/tickets/SYM-1/comments"),
             ("POST", "/api/v1/tickets/SYM-1/seen"),
             ("POST", "/api/v1/tickets/SYM-1/files?name=a.txt"),
+            ("POST", "/api/v1/tickets/SYM-1/upload-urls"),
             ("GET", "/api/v1/tickets/SYM-1/files/deadbeef-a.txt"),
             ("DELETE", "/api/v1/tickets/SYM-1/files/deadbeef-a.txt"),
             ("GET", "/api/v1/repos"),

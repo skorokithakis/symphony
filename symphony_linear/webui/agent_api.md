@@ -24,15 +24,20 @@ send it on every request:
 Authorization: Bearer $SYMPHONY_TOKEN
 ```
 
-The one exception is this guide: `GET /api/v1` (and `HEAD`) needs no token, so
-you can read the API's shape before anyone gives you the key. A browser's
-`OPTIONS` preflight also needs no token (see CORS below). Every other request
-under `/api/v1` needs the bearer token.
+Two routes need no bearer token. The first is this guide: `GET /api/v1` (and
+`HEAD`), so you can read the API's shape before anyone gives you the key. The
+second is `POST /api/v1/uploads/{token}`, a one-time upload URL minted by an
+authenticated call: the token in its path is the credential, and it exists so a
+shell command can send a file without the API token appearing in it (see
+`upload_file` and the upload routes below). A browser's `OPTIONS` preflight
+also needs no token (see CORS below). Every other request under `/api/v1`
+needs the bearer token.
 
 HTTP Basic credentials are not accepted on `/api/v1`, and the bearer token is
 not accepted anywhere else in the web UI. If `webui.api_token` is unset the
 whole namespace answers `404`, this guide included. A missing or wrong token on
-any other `/api/v1` path answers `401` with the usual error object.
+any other `/api/v1` path answers `401` with the usual error object; an unknown,
+expired or already used upload token answers `404`.
 
 POST and PATCH always need a `Content-Length`-framed body, even when there is
 nothing to pass: use `-d '{}'`. Chunked transfer encoding is not supported.
@@ -45,14 +50,19 @@ from the browser. An `OPTIONS` preflight to any path under `/api/v1` gets a
 `204` with no body and needs no token. It sends `Access-Control-Allow-Methods`,
 `Access-Control-Allow-Headers` and `Access-Control-Max-Age: 86400`. The answer is
 the same for every path, and the real request still gets the JSON `404` or
-`405`. The wildcard is safe because the namespace accepts only the bearer token.
-It never accepts Basic credentials or cookies, and a browser never attaches a
-bearer token by itself, so another origin has no credential to borrow.
+`405`. The wildcard is safe because the namespace accepts only credentials a
+caller states explicitly — the bearer token, or a one-time upload URL whose
+path token was minted with it — and never Basic credentials or cookies, which a
+browser attaches by itself, so another origin has no ambient credential to
+borrow.
 
 If a forward-auth proxy sits in front of the web UI, let unauthenticated
 `OPTIONS` requests under `/api/v1` through to Symphony. A preflight never
 carries `Authorization`, so otherwise the proxy answers it and the browser
-never sends the real request.
+never sends the real request. The proxy must also let an unauthenticated
+`POST /api/v1/uploads/{token}` through: the one-time URL carries no
+`Authorization` header either, and a login page answered instead attaches
+nothing.
 
 ## Errors
 
@@ -90,7 +100,7 @@ mean:
 |---|---|
 | `reply` | `POST /api/v1/tickets/{ticket_id}/comments` |
 | `edit` | `PATCH /api/v1/tickets/{ticket_id}` |
-| `upload` | `POST /api/v1/tickets/{ticket_id}/files?name=<original name>` |
+| `upload` | `POST /api/v1/tickets/{ticket_id}/files?name=<original name>`, or `POST /api/v1/tickets/{ticket_id}/upload-urls` for a shell command |
 | `start` | `POST /api/v1/tickets/{ticket_id}/start` |
 | `delete` | `DELETE /api/v1/tickets/{ticket_id}` |
 | `stop`, `needs_input`, `qa`, `done`, `park`, `reopen` | `POST /api/v1/tickets/{ticket_id}/actions` with `{"action": "<name>"}` |
@@ -294,7 +304,7 @@ listen-and-answer loop.
 the Streamable HTTP transport in its JSON-only form: send one JSON-RPC message
 per POST and read one JSON body back. The server keeps no session state, so
 there is no session id to carry and no event stream to read. Send the same
-`Authorization: Bearer $SYMPHONY_TOKEN` header as every other `/api/v1` call;
+`Authorization: Bearer $SYMPHONY_TOKEN` header as every other bearer route;
 the CORS rules and the error object above apply unchanged.
 
 The tools mirror the endpoints in this guide one to one. Each tool is one HTTP
@@ -302,8 +312,15 @@ method and path under `/api/v1`, its arguments are that call's body or query
 parameters, and its result is the same JSON. A refused tool call answers with
 `isError` set, and its text is the same `{"error": ..., "hint": ...}` object, so
 read the hint as you would over HTTP. `get_guide` returns this document, so call
-it first. Files, speech and dictation have no tools; use their HTTP paths for
-those.
+it first. Speech and dictation have no tools; use their HTTP paths for those.
+
+`upload_file` is the one tool whose useful answer is a command rather than a
+result: it mints a one-time upload URL, and you run the command it returns in
+your shell with `<path>` replaced by the local path shell-quoted as one
+argument (`--data-binary @'my spec.pdf'`), so the file never enters your
+context. It worked only if `curl` prints the file JSON with `201 Created`;
+anything else, a proxy's login page for example, means no file was attached.
+`delete_file` removes a Draft's description file by its stored name.
 
 Point an MCP client at `<BASE>/api/v1/mcp`.
 
@@ -622,6 +639,65 @@ curl -s -X POST "$BASE/api/v1/tickets/SYM-7/files?name=spec.pdf" \
 
 Keep `name`; it is what the delete and download calls take.
 
+### `POST /api/v1/tickets/{ticket_id}/upload-urls`
+
+Mint a one-time URL for the same Draft upload, for a caller that should not put
+the bearer token in a shell command and must not pull the file's bytes into its
+own context. Send the original file name as JSON:
+
+```bash
+curl -s -X POST "$BASE/api/v1/tickets/SYM-7/upload-urls" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "spec.pdf"}'
+```
+
+`201 Created` returns the URL, when it stops working, and a command to run with
+the local path in place of the literal `<path>`:
+
+```json
+{
+  "upload_url": "https://symphony.example.com/api/v1/uploads/xQ7...",
+  "expires_at": "2026-12-13T16:09:04+00:00",
+  "command": "curl -sf --data-binary @<path> 'https://symphony.example.com/api/v1/uploads/xQ7...'"
+}
+```
+
+Replace `<path>` with the local path, shell-quoted as one argument so a name
+with spaces stays one argument; the placeholder is literal, and the file's
+name never reaches the daemon:
+
+```bash
+curl -sf --data-binary @'my spec.pdf' 'https://symphony.example.com/api/v1/uploads/xQ7...'
+```
+
+The upload worked only if that command prints the file JSON with `201 Created`.
+Anything else, a proxy's login page for example, means no file was attached.
+
+An unknown ticket answers `404` and a ticket that is not a Draft answers `409`,
+like the bearer upload. The URL works once, for ten minutes, and needs no
+`Authorization` header. Mint one URL per file; the upload it names takes the
+same 50 MB limit as the bearer upload.
+
+### `POST /api/v1/uploads/{token}`
+
+The upload itself: the raw file body, exactly as `POST
+/api/v1/tickets/{ticket_id}/files` takes it, with one `Content-Length` header
+and no bearer token, up to 50 MB. The token in the path is the credential, and
+one request spends it, so mint a new URL for the next file. A successful upload
+answers the same file entry `201 Created` the bearer upload returns.
+
+The token is spent by the request that reaches this route, whether or not the
+upload then succeeds: a body that ends early and a file the daemon cannot
+store both still use it. A request the server refuses before it gets here — a
+missing, malformed or oversized `Content-Length`, or a chunked body — never
+reaches the upload and leaves the token valid until it expires.
+
+An unknown, expired or already used token answers `404`; mint a new URL and run
+its command instead. A ticket that has left Draft since the URL was minted
+answers `409` and spends the token, like any other request that reaches the
+route.
+
 ### `GET /api/v1/tickets/{ticket_id}/files/{name}`
 
 Download any file registered on the ticket: a description file, a pending reply
@@ -804,7 +880,8 @@ curl -s "$BASE/api/v1/models" -H "Authorization: Bearer $SYMPHONY_TOKEN"
 
    The files arrive as links appended to the description, so the agent sees
    them with the task. `start: true` cannot carry files, and a started ticket
-   refuses new ones.
+   refuses new ones. Over MCP, call `upload_file` for each file, run the
+   command it returns, then call `start_ticket`.
 
    Keep the returned `id`, and keep a **comment cursor**: the `id` of the
    newest comment you have read so far. Start with none.

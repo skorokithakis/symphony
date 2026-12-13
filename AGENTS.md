@@ -1316,22 +1316,36 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `_dispatch` checks this before Basic auth: with no token configured,
   `/api/v1` answers 404 (an unknown route, not a 401 that confirms the API
   exists); a missing or wrong `Authorization: Bearer` gets a JSON 401 of the
-  shape `{"error": str, "hint": str}`. The single anonymous request is a GET
-  or HEAD of the exact path `/api/v1`, which is the Markdown guide: an agent
+  shape `{"error": str, "hint": str}`. Two routes are anonymous. The first
+  is a GET or HEAD of the exact path `/api/v1`, the Markdown guide: an agent
   can learn the API's shape before anyone hands it the key, and the guide
-  carries no ticket data. That exemption sits in `_agent_api_refusal`, after
-  the no-token 404 and before the bearer comparison, matches the raw path
-  exactly (so `/api/v1/`, `/api/v1/tickets` and percent-encoded aliases are
-  not exempt), and is restricted to GET/HEAD. It also decides the 401 hint,
-  which points at the anonymous guide. A matching token skips both the Basic
-  check and the same-origin check, because browsers never attach a bearer
-  token by themselves, so a cross-site request has no ambient credential to
-  ride. Basic credentials are deliberately not accepted on `/api/v1`, and
-  the bearer token is not accepted anywhere else. The body cap, socket
-  timeout and security headers still apply, and the server stays the only
-  choke point: no `do_*` methods, no second server. Routing and body errors
-  in the namespace are JSON too, including the 404 for an unknown path (its
-  hint points at `GET /api/v1`), because the callers are programs. The
+  carries no ticket data. The second is a POST to a one-time upload URL,
+  `/api/v1/uploads/{token}`, the one non-GET exception: the path segment is
+  itself a single-use credential minted by an authenticated call, so requiring
+  the bearer token as well would defeat the route's purpose, letting a `curl`
+  command send a file without the API token appearing in it. Both exceptions
+  sit in `_agent_api_refusal`, after the no-token 404 and after the OPTIONS
+  preflight, before the bearer comparison. The guide one matches the raw path
+  exactly, so `/api/v1/`, `/api/v1/tickets` and percent-encoded aliases are
+  not exempt. The upload one matches the literal `/api/v1/uploads/` prefix and
+  then exactly one raw path segment, so a percent-encoded alias of the prefix
+  is not exempt, while any single path segment after it, encoded or not,
+  reaches the view, which refuses it unless it is a minted token; it is
+  restricted to POST. The guide exception also decides the 401 hint, which
+  points at the anonymous guide. The upload view spends its token at the top,
+  before any byte is read, so a request that reaches it burns the token even
+  when the upload then fails; a refusal in `_dispatch` — a missing, malformed
+  or oversized `Content-Length`, a chunked body, no route — happens first and
+  leaves the token valid until it expires. `server._loggable` redacts the
+  token from the request-line and view-failure log sites. A matching token
+  skips both the Basic check and the same-origin check, because browsers never
+  attach a bearer token by themselves, so a cross-site request has no ambient
+  credential to ride. Basic credentials are deliberately not accepted on
+  `/api/v1`, and the bearer token is not accepted anywhere else. The body cap,
+  socket timeout and security headers still apply, and the server stays the
+  only choke point: no `do_*` methods, no second server. Routing and body
+  errors in the namespace are JSON too, including the 404 for an unknown path
+  (its hint points at `GET /api/v1`), because the callers are programs. The
   ticket endpoints reuse `editor.validation_errors` and
   `ticket.state_action_target` rather than restating the rules, and every
   ticket's `allowed_actions` is derived from those same functions.
@@ -1353,16 +1367,20 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   gets its JSON 404/405). The preflight exception sits after the no-token 404
   and before the bearer check, because a browser never sends `Authorization`
   on a preflight. The wildcard is safe for the same reason the same-origin
-  exemption is: the namespace accepts only a bearer token, never Basic
-  credentials or cookies, so a hostile page has no ambient credential to
-  borrow. A forward-auth proxy in front must let unauthenticated `OPTIONS`
-  under `/api/v1` through or the preflight never reaches the daemon. Without
-  a token the namespace still answers 404 with no CORS header. Agent replies
-  expose their parsed questions there: the `questions` list comes from the same
-  `parse_questions` the page renders, each option reports the `(recommended)`
-  marker as its `recommended` flag, and `label` has the marker removed.
+  exemption is: the namespace accepts only credentials a caller states
+  explicitly, the bearer token or a one-time upload URL's path token, never
+  Basic credentials or cookies, so a hostile page has no ambient credential
+  to borrow. A forward-auth proxy in front must let unauthenticated `OPTIONS`
+  under `/api/v1` through, and an unauthenticated `POST` to a one-time upload
+  URL, or neither the preflight nor the token upload reaches the daemon.
+  Without a token the namespace still answers 404 with no CORS header. Agent
+  replies expose their parsed questions there: the `questions` list comes from
+  the same `parse_questions` the page renders, each option reports the
+  `(recommended)` marker as its `recommended` flag, and `label` has the marker
+  removed.
   Ticket endpoints also upload one raw-body file to a Draft's description
-  (`POST .../files?name=`), delete a description file
+  (`POST .../files?name=`), mint a one-time upload URL for a shell command
+  (`POST .../upload-urls`), delete a description file
   (`DELETE .../files/<name>`) and download any registered file
   (`GET .../files/<name>`). The detail object carries `files` on the ticket and
   on every comment, each entry's `url` being that bearer path. The upload
@@ -1388,7 +1406,10 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   if a row names a route that does not exist. Arguments travel in the JSON body
   for POST, PUT and PATCH and in the query string otherwise, and a path
   placeholder must be a required argument, because it fills one path segment.
-  Files, speech and dictation deliberately have no tools. Authentication, CORS,
+  Speech and dictation deliberately have no tools. `upload_file` wraps the mint
+  route and answers with the URL and the command to run, never with the bytes,
+  because the file must not pass through the model's context; `delete_file`
+  wraps the description-file delete. Authentication, CORS,
   the body cap and the security headers come from the `/api/v1` choke point, so
   the namespace's no-token 404 and bearer 401 cover this route too. `get_guide`
   returns the same Markdown guide, which documents the endpoint.

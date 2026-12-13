@@ -16,19 +16,27 @@ request lines:
 * the ``/api/v1`` agent API's bearer token instead of Basic auth, from
   ``webui.api_token``.  Basic credentials are not accepted there, and the
   bearer token is not accepted anywhere else.  With no token configured the
-  namespace answers 404 rather than advertising itself with a 401.  The
-  one exception is a GET or HEAD of the exact path ``/api/v1``: that is the
-  Markdown guide, and it is served without a token so an agent can learn the
-  shape of the API before anyone hands it the key.  Every other path in the
-  namespace still needs the token, and the 404 for an unconfigured namespace
-  is checked first, so the guide is not public on a daemon with no API.
+  namespace answers 404 rather than advertising itself with a 401.  Two
+  routes are exempt, both checked after that 404.  The first is a GET or HEAD
+  of the exact path ``/api/v1``: that is the Markdown guide, and it is served
+  without a token so an agent can learn the shape of the API before anyone
+  hands it the key.  The second is a POST to a one-time upload URL,
+  ``/api/v1/uploads/{token}``: the token in that path is itself a single-use
+  credential, minted by an authenticated call, so the bearer token must not
+  also be needed to run the ``curl`` command it was minted for.  That one
+  matches the literal ``/api/v1/uploads/`` prefix and then exactly one raw
+  path segment, so a percent-encoded alias of the prefix is not exempt; the
+  segment itself may be encoded or not, and the view refuses it unless it
+  matches a minted token.  Every other path in the namespace needs the token.
   Routing, body and view errors in the namespace all use the API's JSON error
   shape;
 * CORS for the agent namespace: with a token configured, every ``/api/v1``
   response carries ``Access-Control-Allow-Origin: *``, and an unauthenticated
   ``OPTIONS`` preflight to any path in it is answered with 204 before the
-  bearer check.  Safe because the namespace accepts a bearer token and nothing
-  else, so another origin has no ambient credential to borrow;
+  bearer check.  Safe because the namespace accepts only explicit credentials
+  -- the bearer token, or a one-time upload URL's path token -- and never
+  Basic credentials or cookies, so another origin has no ambient credential to
+  borrow;
 * same-origin enforcement on every non-GET/HEAD request (browsers attach
   Basic credentials to cross-site requests, so auth alone is not CSRF
   protection).  A bearer-authenticated ``/api/v1`` request is exempt because
@@ -92,6 +100,27 @@ _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 #: A body-bearing route must send exactly one ASCII-decimal Content-Length.
 _CONTENT_LENGTH_RE = re.compile(r"[0-9]+")
+
+#: The one-time upload URL, whose token is the credential in the path.  The
+#: server lets a POST here through without a bearer token, so the pattern is
+#: deliberately an exact whole path: a deeper path is an ordinary 404/401.
+_UPLOAD_TOKEN_PATH = re.compile(r"^/api/v1/uploads/[^/]+$")
+
+#: Where an upload token may appear in a log message.  ``self.path`` carries
+#: the query string too, so the match stops at whitespace or at the quoting
+#: and query characters a formatted request line uses.
+_UPLOAD_TOKEN_IN_TEXT = re.compile(r"/api/v1/uploads/[^\s\"'?#]+")
+
+
+def _loggable(text: str) -> str:
+    """Replace an upload token in *text* before it reaches the log.
+
+    The token is a bearer capability: anyone who can read the log, or a bug
+    report the log is pasted into, could spend it.  Every log line that can
+    carry a request path goes through here.
+    """
+    return _UPLOAD_TOKEN_IN_TEXT.sub("/api/v1/uploads/<redacted>", text)
+
 
 #: Simple non-blocking admission limit.  One thread per concurrent request is
 #: fine for a local UI, but unauthenticated connections must not be able to
@@ -217,7 +246,7 @@ class _WebUIHandler(BaseHTTPRequestHandler):
         self.connection.settimeout(_REQUEST_TIMEOUT)
 
     def log_message(self, fmt: str, *args: object) -> None:
-        logger.debug("webui http: %s", fmt % args)
+        logger.debug("webui http: %s", _loggable(fmt % args))
 
     # ------------------------------------------------------------------
     # Every verb funnels through _dispatch.
@@ -281,10 +310,11 @@ class _WebUIHandler(BaseHTTPRequestHandler):
             #
             # CORS is advertised only when the namespace exists, because the
             # header would otherwise announce a feature that answers 404.
-            # The wildcard origin is safe: /api/v1 accepts a bearer token and
-            # nothing else -- never Basic auth or a cookie -- so a hostile
+            # The wildcard origin is safe: /api/v1 accepts only credentials a
+            # caller states explicitly, the bearer token or a one-time upload
+            # URL's path token, never Basic auth or a cookie, so a hostile
             # page has no ambient credential to borrow, and a browser never
-            # attaches a bearer token by itself.
+            # attaches either by itself.
             self._cors_headers = self._api_token is not None
             assert path is not None  # agent_api implies a parsed path
             refusal = self._agent_api_refusal(path)
@@ -373,7 +403,9 @@ class _WebUIHandler(BaseHTTPRequestHandler):
         try:
             response = route.view(request)
         except Exception:
-            logger.exception("webui: view failed for %s %s", self.command, path)
+            logger.exception(
+                "webui: view failed for %s %s", self.command, _loggable(path)
+            )
             if agent_api:
                 if path.startswith(("/api/v1/repos", "/api/v1/projects")):
                     read_back = "GET /api/v1/projects"
@@ -467,6 +499,20 @@ class _WebUIHandler(BaseHTTPRequestHandler):
         browser never sends ``Authorization`` on a preflight.  One answer
         serves every path in the namespace without a route lookup, so the
         informative JSON 404/405 still goes to the real request.
+
+        The third exception is a POST to a one-time upload URL,
+        ``/api/v1/uploads/{token}``.  Its path segment is itself a single-use
+        credential, minted by an authenticated call and spent the moment the
+        upload arrives, so requiring the bearer token as well would defeat the
+        one thing the route exists for: letting a shell command send a file
+        without the token appearing in it.  It is checked after the no-token
+        404 and after the preflight, matches the literal ``/api/v1/uploads/``
+        prefix and then exactly one raw path segment, and is restricted to
+        POST.  A percent-encoded alias of that prefix is not exempt, while the
+        segment itself may be encoded or not and reaches the view, which
+        refuses it unless it matches a minted token.  Every other method and
+        every deeper path still needs the bearer token.  The token is never
+        logged (see ``_loggable``).
         """
         token = self._api_token
         if token is None:
@@ -478,6 +524,9 @@ class _WebUIHandler(BaseHTTPRequestHandler):
             return _API_PREFLIGHT
 
         if path == API_PREFIX and self.command in ("GET", "HEAD"):
+            return None
+
+        if self.command == "POST" and _UPLOAD_TOKEN_PATH.fullmatch(path):
             return None
 
         supplied = self._bearer_token()
@@ -609,7 +658,7 @@ class _WebUIHandler(BaseHTTPRequestHandler):
 
         values = self.headers.get_all("Content-Length") or []
         if not values:
-            logger.warning("webui: missing Content-Length on %s", self.path)
+            logger.warning("webui: missing Content-Length on %s", _loggable(self.path))
             refuse(
                 411,
                 "Length Required\n",

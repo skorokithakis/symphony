@@ -24,6 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from urllib.parse import parse_qs
 
+from symphony_linear.webui.base_url import base_url
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.settings import (
     InvalidSettingsError,
@@ -268,45 +269,13 @@ def _agent_api_section(request: Request, form: SettingsForm) -> AgentApiSection:
     # it; indexing rather than defaulting keeps a drifting key list loud.
     token = _row(_TOKEN_KEY, form.fields[_TOKEN_KEY])
     webui = request.app.config.webui
-    base_url = _base_url(request)
+    root = base_url(request)
     return AgentApiSection(
         token=token,
         enabled=webui is not None and webui.api_token is not None,
-        guide_url=f"{base_url}/api/v1",
-        mcp_url=f"{base_url}/api/v1/mcp",
+        guide_url=f"{root}/api/v1",
+        mcp_url=f"{root}/api/v1/mcp",
     )
-
-
-def _base_url(request: Request) -> str:
-    """The absolute base URL the Agent API rows show.
-
-    ``webui.public_url`` is the operator's own answer, so it wins.  Otherwise
-    the address is built from ``Host`` and ``X-Forwarded-Proto``, the headers
-    the same-origin check already reads: the daemon usually sits behind a
-    TLS-terminating proxy, and the page is reachable at whatever address that
-    proxy published.  A request carrying no Host (HTTP/1.0 without one) leaves
-    the rows relative, which is still a working address on this host.
-    """
-    webui = request.app.config.webui
-    public_url = (webui.public_url or "").strip() if webui is not None else ""
-    if public_url:
-        # Without this, a configured "https://example.com/" would produce
-        # "https://example.com//api/v1".
-        return public_url.rstrip("/")
-    scheme = "https" if _forwarded_https(request) else "http"
-    host = request.headers.get("host", "").strip()
-    return f"{scheme}://{host}" if host else ""
-
-
-def _forwarded_https(request: Request) -> bool:
-    """Whether a forwarding proxy says the browser reached us over TLS.
-
-    The same-origin check treats any ``https`` value in the header as TLS, and
-    a proxy may append its own value to the client's, so every comma-separated
-    token counts.
-    """
-    values = request.headers.get("x-forwarded-proto", "")
-    return any(value.strip().lower() == "https" for value in values.split(","))
 
 
 def _render(request: Request, page: SettingsPage, *, status: int = 200) -> Response:

@@ -21,6 +21,7 @@ from symphony_linear.state import StateManager
 from symphony_linear.turn_activity import TurnActivity
 from symphony_linear.webpush import WebPushStore
 from symphony_linear.webui.speech import SpeechCache
+from symphony_linear.webui.upload_tokens import UploadTokenStore
 
 #: Default request-body limit.  A route may raise it explicitly; the file
 #: upload routes do so and stream the body instead of buffering it.
@@ -99,6 +100,10 @@ class WebUIApp:
     #: in one process (tests, or a daemon restarting in-process) from serving
     #: each other's audio.
     speech_cache: SpeechCache = field(default_factory=SpeechCache)
+    #: The one-time upload URLs in flight.  One store per app instance for the
+    #: same reason as the speech cache: a token minted by one server must not
+    #: be spendable on another, and nothing here is persisted.
+    upload_tokens: UploadTokenStore = field(default_factory=UploadTokenStore)
 
     @property
     def dictation_enabled(self) -> bool:

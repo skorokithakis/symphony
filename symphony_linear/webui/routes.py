@@ -55,6 +55,8 @@ from symphony_linear.webui.agent_api import (
     api_ticket_seen,
     api_ticket_start,
     api_ticket_upload,
+    api_ticket_upload_urls,
+    api_upload_token,
     api_tickets,
     guide,
     guide_voice,
@@ -175,6 +177,10 @@ _API_V1_TICKET_ACTIONS = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/acti
 _API_V1_TICKET_COMMENTS = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/comments$")
 _API_V1_TICKET_SEEN = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/seen$")
 _API_V1_TICKET_FILES = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/files$")
+_API_V1_TICKET_UPLOAD_URLS = re.compile(
+    r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/upload-urls$"
+)
+_API_V1_UPLOAD = re.compile(r"^/api/v1/uploads/(?P<token>[^/]+)$")
 _API_V1_TICKET_FILE = re.compile(
     r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/files/(?P<name>[^/]+)$"
 )
@@ -262,12 +268,24 @@ ROUTES: tuple[Route, ...] = (
     # Marking a ticket read is a write (the seen marker persists), so it is a
     # POST; it deliberately wakes nothing.
     Route("POST", _API_V1_TICKET_SEEN, api_ticket_seen),
+    Route("POST", _API_V1_TICKET_UPLOAD_URLS, api_ticket_upload_urls),
     # A raw-body upload, so it streams like the browser's two upload routes:
     # the cap is checked from Content-Length before any byte is read.
     Route(
         "POST",
         _API_V1_TICKET_FILES,
         api_ticket_upload,
+        max_body_bytes=MAX_UPLOAD_BYTES,
+        stream_body=True,
+    ),
+    # The one-time URL the mint route above hands out.  Its token is the
+    # credential, so this is the one POST the server lets through without the
+    # bearer token; the body handling and the cap are the same as the bearer
+    # upload's.
+    Route(
+        "POST",
+        _API_V1_UPLOAD,
+        api_upload_token,
         max_body_bytes=MAX_UPLOAD_BYTES,
         stream_body=True,
     ),

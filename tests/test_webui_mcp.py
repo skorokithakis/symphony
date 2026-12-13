@@ -13,11 +13,12 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
 from symphony_linear.config import AppConfig
-from symphony_linear.local_tracker import STATE_NEEDS_INPUT
+from symphony_linear.local_tracker import STATE_DRAFT, STATE_NEEDS_INPUT
 from symphony_linear.webui import mcp
 from symphony_linear.webui.http_types import resolve_route
 from symphony_linear.webui.routes import routes_for
@@ -34,7 +35,7 @@ _PATH_PARAMETER = re.compile(r"{(\w+)}")
 #: A plausible value for every path placeholder a tool uses today.  A new
 #: placeholder without an entry fails the drift test with a KeyError, which is
 #: the point: it needs a value here before a client can call it.
-_PATH_ARGUMENTS = {"ticket_id": "SYM-1"}
+_PATH_ARGUMENTS = {"ticket_id": "SYM-1", "name": "spec.pdf"}
 
 _JSON_HEADERS = {"Content-Type": "application/json"}
 
@@ -164,6 +165,29 @@ def test_a_tool_call_returns_the_api_payload(tmp_path: Path) -> None:
     # The text block is the API's own JSON, so a client without structured
     # content support still reads the same payload.
     assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+
+
+def test_the_file_tools_mint_a_token_url_and_delete_the_file(tmp_path: Path) -> None:
+    # The two file rows are the ones where the path and the body split matters:
+    # upload_file sends its name as JSON while delete_file takes it as a path
+    # segment, and the URL the first returns has to work without the token.
+    _write_ticket(tmp_path, "SYM-4", state=STATE_DRAFT, title="Needs a file")
+    with _running_server(tmp_path, api_token=_AGENT_TOKEN) as (port, _t, _s):
+        minted = _call(port, "upload_file", {"ticket_id": "SYM-4", "name": "spec.pdf"})
+        path = urlsplit(minted["structuredContent"]["upload_url"]).path
+        status, _headers, body = _request(
+            port, "POST", path, auth=False, body=b"%PDF-1.7"
+        )
+        entry = json.loads(body)
+        deleted = _call(
+            port, "delete_file", {"ticket_id": "SYM-4", "name": entry["name"]}
+        )
+
+    assert "isError" not in minted
+    assert minted["structuredContent"]["command"].startswith("curl -sf")
+    assert status == 201
+    assert entry["original_name"] == "spec.pdf"
+    assert deleted["structuredContent"] == {"deleted": entry["name"]}
 
 
 def test_post_arguments_are_sent_as_the_json_body(tmp_path: Path) -> None:

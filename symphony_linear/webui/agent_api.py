@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shlex
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,6 +65,7 @@ from symphony_linear.local_tracker import (
 from symphony_linear.state import TicketState
 from symphony_linear.tracker import TrackerNotFoundError, is_agent_kind, is_bot_comment
 from symphony_linear.webui import editor
+from symphony_linear.webui.base_url import base_url
 from symphony_linear.webui.clips import (
     Clip,
     ClipError,
@@ -1072,6 +1074,100 @@ def api_ticket_upload(request: Request) -> Response:
             "with the file as the raw body and a Content-Length header.",
             status=400,
         )
+    return _store_draft_file(request, ticket, name)
+
+
+def api_ticket_upload_urls(request: Request) -> Response:
+    """Mint a one-time URL for attaching a Draft file without the bearer token.
+
+    A caller that has a local file mints a URL, runs the returned command, and
+    sends the bytes straight to the daemon.  The bytes never pass through the
+    caller's context and the API token never appears in a command line, which
+    matters because that context is usually an LLM's and that command line is
+    usually in a transcript.
+    """
+    ticket = _ticket(request)
+    if ticket is None:
+        return _no_ticket(_ticket_id(request))
+    if ticket.state != STATE_DRAFT:
+        return _not_a_draft(ticket, "Uploading files")
+    payload = _object_body(request)
+    if payload is None:
+        return _bad_body()
+    name = _text(payload, "name")
+    if not name:
+        return error_response(
+            "A file name is required.",
+            f"Send POST /api/v1/tickets/{ticket.id}/upload-urls with "
+            '{"name": "<original name>"}.',
+            status=400,
+        )
+    base = base_url(request)
+    if not base:
+        # A relative URL would make the returned command useless on the
+        # caller's host, and the command is the whole point of this route.
+        return error_response(
+            "The daemon does not know its own address.",
+            "This request carried no Host header, so no absolute upload URL "
+            "can be built. Send one, or set webui.public_url in config.yaml.",
+            status=400,
+        )
+    minted = request.app.upload_tokens.mint(ticket.id, name)
+    url = f"{base}/api/v1/uploads/{minted.token}"
+    return json_response(
+        {
+            "upload_url": url,
+            "expires_at": minted.expires_at.isoformat(),
+            # <path> is a literal placeholder: the caller substitutes its own
+            # local path, so the file's name on this host never reaches us.
+            "command": f"curl -sf --data-binary @<path> {shlex.quote(url)}",
+        },
+        status=201,
+    )
+
+
+def api_upload_token(request: Request) -> Response:
+    """Take the body for a one-time upload URL, authenticated by the token.
+
+    The token stands in for the bearer token, so this view is the one POST in
+    the namespace the server lets through without one.  It is spent as soon as
+    the request arrives, before a byte is read: a URL that survives a failed
+    upload would be a retryable credential.
+    """
+    match = request.match
+    assert match is not None
+    target = request.app.upload_tokens.consume(match.group("token"))
+    if target is None:
+        return error_response(
+            "The upload URL is unknown, expired or already used.",
+            "An upload URL works once, within ten minutes of being minted. "
+            "Create a new one: POST /api/v1/tickets/{ticket_id}/upload-urls "
+            'with {"name": "<original name>"}.',
+            status=404,
+        )
+    ticket = request.app.store.get(target.ticket_id)
+    if ticket is None:
+        return _no_ticket(target.ticket_id)
+    if ticket.state != STATE_DRAFT:
+        return _not_a_draft(ticket, "Uploading files")
+    return _store_draft_file(request, ticket, target.name, one_time_url=True)
+
+
+def _store_draft_file(
+    request: Request,
+    ticket: LocalTicket,
+    name: str,
+    *,
+    one_time_url: bool = False,
+) -> Response:
+    """Stream the request body onto *ticket*'s description and answer 201.
+
+    Shared by the bearer upload and the one-time URL so both accept the same
+    body framing and map a failure to the same status and error.  The hints
+    differ on *one_time_url* alone: a token is spent before the body is read,
+    so the caller of a spent URL must be told to mint a new one rather than to
+    retry this address.
+    """
     if request.body_stream is None or request.content_length is None:
         return error_response(
             "The body could not be read.",
@@ -1079,14 +1175,17 @@ def api_ticket_upload(request: Request) -> Response:
             "header; chunked bodies are not supported.",
             status=400,
         )
+    fresh_url = f"mint a fresh one with POST /api/v1/tickets/{ticket.id}/upload-urls"
     try:
         record = receive_upload(request, ticket.id, name, TARGET_DESCRIPTION)
     except UploadShort:
-        return error_response(
-            "The upload ended early.",
-            "Send the whole file; Content-Length must match the bytes sent.",
-            status=400,
+        hint = (
+            f"The upload URL is spent; {fresh_url}, then send the whole file "
+            "with a Content-Length that matches the bytes sent."
+            if one_time_url
+            else "Send the whole file; Content-Length must match the bytes sent."
         )
+        return error_response("The upload ended early.", hint, status=400)
     except UploadRefused:
         # The store's own check failed: the ticket went away, or it left Draft
         # while the body was streaming.
@@ -1095,12 +1194,13 @@ def api_ticket_upload(request: Request) -> Response:
             return _no_ticket(ticket.id)
         return _not_a_draft(current, "Uploading files")
     except UploadStorageFailed:
-        return error_response(
-            "The upload could not be saved.",
-            "The daemon could not write the file. Read the daemon log, then "
-            "try the upload again.",
-            status=500,
+        hint = (
+            f"The upload URL is spent; read the daemon log, then {fresh_url}."
+            if one_time_url
+            else "The daemon could not write the file. Read the daemon log, then "
+            "try the upload again."
         )
+        return error_response("The upload could not be saved.", hint, status=500)
     return json_response(_file_json(ticket.id, record), status=201)
 
 

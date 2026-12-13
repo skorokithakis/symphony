@@ -75,7 +75,13 @@ because that API sends CORS headers. Before such a call, the browser sends an
 login service in front of every request, it must let these preflights through
 to Symphony, or the browser never sends the real request. Symphony answers a
 preflight without credentials, and it still checks the bearer token on the real
-request. With Caddy's `forward_auth`, for example:
+request.
+
+A one-time upload URL (`POST /api/v1/uploads/<token>`) carries no
+`Authorization` header either, because the token in its path is the credential.
+The proxy must let that POST through to Symphony unauthenticated as well, or
+the login page answers `curl` and no file is attached. With Caddy's
+`forward_auth`, for example:
 
 ```
 symphony.example.com {
@@ -84,6 +90,13 @@ symphony.example.com {
 		path /api/v1 /api/v1/*
 	}
 	handle @api_preflight {
+		reverse_proxy 127.0.0.1:8080
+	}
+	@upload_url {
+		method POST
+		path /api/v1/uploads/*
+	}
+	handle @upload_url {
 		reverse_proxy 127.0.0.1:8080
 	}
 	handle {
@@ -838,21 +851,23 @@ as a ticket through this API, using the same token.
 endpoint with a `curl` example and a sample response, and the polling loop for
 creating a ticket, waiting for the agent's reply and answering it. That one
 request needs no token, so an agent can read the guide before it has the key;
-every other `/api/v1` path requires it. Speech and dictation have a second
-guide, `GET /api/v1/voice`, with the same rule: only the exact path `/api/v1`
-is anonymous.
+every other `/api/v1` path requires it, except a one-time upload URL, whose
+path token is its own credential. Speech and dictation have a second guide,
+`GET /api/v1/voice`, with the same rule: the exact `/api/v1` path is the only
+anonymous guide.
 
 The same API is also served over the Model Context Protocol at
 `<public_url>/api/v1/mcp`, for an MCP client instead of plain HTTP. Its tools
 mirror the guide's endpoints one to one, take the same bearer token, and return
-the same JSON and the same error and hint objects. Files and speech stay on
-their HTTP paths. The Settings page shows the API token, the guide's address
-and this MCP address. The token lives in `config.yaml`,
-which the sandbox masks from coding agents; Basic credentials are not accepted
-on `/api/v1`, and the bearer token is not accepted anywhere else. Leaving
-`api_token` unset disables the API: the whole namespace answers `404`, the
-guides included. Anyone with the token can start coding agents on any saved
-project, so treat it like the Basic password.
+the same JSON and the same error and hint objects. Files have `upload_file`,
+which mints a one-time upload URL and a command to run, and `delete_file`;
+speech and dictation stay on their HTTP paths. The Settings page shows the API
+token, the guide's address and this MCP address. The token lives in
+`config.yaml`, which the sandbox masks from coding agents; Basic credentials
+are not accepted on `/api/v1`, and the bearer token is not accepted anywhere
+else. Leaving `api_token` unset disables the API: the whole namespace answers
+`404`, the guides included. Anyone with the token can start coding agents on
+any saved project, so treat it like the Basic password.
 
 What an agent can do:
 
@@ -871,7 +886,10 @@ What an agent can do:
   `webui.soniox_api_key`.
 - **Files:** upload one file per request to a Draft's description, delete a
   description file, and download any file registered on a ticket (including
-  the files on its comments). The files the agent sees are Markdown links
+  the files on its comments). A caller that should not put the bearer token in
+  a shell command can mint a one-time upload URL instead
+  (`POST /api/v1/tickets/{ticket_id}/upload-urls`) and run the command it
+  returns. The files the agent sees are Markdown links
   appended to the description, so create the Draft, upload, then start it:
   `start: true` cannot carry files.
 - **Projects:** list them at `/api/v1/projects`, add, rename (the name only,

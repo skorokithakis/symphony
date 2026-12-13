@@ -127,7 +127,7 @@ _MODEL_OR_NULL = {
 
 #: The whole MCP surface, in the order tools/list returns it.  Each row names
 #: the agent API route it calls, so a client can fall back to HTTP for what the
-#: table does not expose (files, speech, dictation) and the drift guard has an
+#: table does not expose (speech and dictation) and the drift guard has an
 #: exact path to resolve.
 _TOOLS: tuple[Tool, ...] = (
     _tool("get_guide", "the guide to the whole API; call it first", "GET", "/api/v1"),
@@ -197,6 +197,34 @@ _TOOLS: tuple[Tool, ...] = (
         "/api/v1/tickets/{ticket_id}",
         _props(ticket_id=_TICKET_ID),
         ("ticket_id",),
+    ),
+    _tool(
+        "upload_file",
+        "mint a one-time upload URL, then run the returned command in your "
+        "shell, replacing <path> with the local path shell-quoted as one "
+        "argument (--data-binary @'my spec.pdf'), so the bytes never pass "
+        "through your context; the upload worked only if curl prints the file "
+        "JSON (201), and anything else, such as a proxy login page, means no "
+        "file was attached; only a Draft takes files, so create it without "
+        "start, upload, then call start_ticket",
+        "POST",
+        "/api/v1/tickets/{ticket_id}/upload-urls",
+        _props(
+            ticket_id=_TICKET_ID,
+            name="The original file name, such as spec.pdf.",
+        ),
+        ("ticket_id", "name"),
+    ),
+    _tool(
+        "delete_file",
+        "remove one description file from a Draft and delete its bytes",
+        "DELETE",
+        "/api/v1/tickets/{ticket_id}/files/{name}",
+        _props(
+            ticket_id=_TICKET_ID,
+            name="The stored name, as the upload response or the ticket's files report it.",
+        ),
+        ("ticket_id", "name"),
     ),
     _tool(
         "act_on_ticket",
@@ -341,8 +369,18 @@ def _request_parts(
     return query, b""
 
 
-def _dispatch_tool(app: WebUIApp, tool: Tool, arguments: Mapping[str, Any]) -> Response:
-    """Turn one tool call into the internal request its route view expects."""
+def _dispatch_tool(
+    app: WebUIApp,
+    tool: Tool,
+    arguments: Mapping[str, Any],
+    headers: Mapping[str, str],
+) -> Response:
+    """Turn one tool call into the internal request its route view expects.
+
+    *headers* are the caller's own, because a view may read them: the upload
+    mint names the daemon by its ``Host`` (and ``X-Forwarded-Proto``), and the
+    URL it hands back is useless if the call loses them on the way in.
+    """
     path_values: dict[str, str] = {}
     for name in _PATH_PARAMETER.findall(tool.path):
         value = arguments.get(name)
@@ -370,6 +408,7 @@ def _dispatch_tool(app: WebUIApp, tool: Tool, arguments: Mapping[str, Any]) -> R
             query=query,
             body=body,
             match=match,
+            headers=headers,
         )
     )
 
@@ -398,7 +437,9 @@ def _tool_result(response: Response) -> dict[str, Any]:
     return result
 
 
-def _tools_call(request_id: Any, params: Any, app: WebUIApp) -> Response:
+def _tools_call(
+    request_id: Any, params: Any, app: WebUIApp, headers: Mapping[str, str]
+) -> Response:
     if not isinstance(params, Mapping):
         return _error(request_id, -32602, "tools/call needs an object of params.")
     name = params.get("name")
@@ -413,7 +454,7 @@ def _tools_call(request_id: Any, params: Any, app: WebUIApp) -> Response:
             request_id, -32602, f"Unknown tool '{name}'. Call tools/list for the names."
         )
     try:
-        response = _dispatch_tool(app, tool, arguments)
+        response = _dispatch_tool(app, tool, arguments, headers)
     except _Refused as exc:
         return _error(request_id, exc.code, str(exc))
     except Exception:
@@ -479,7 +520,7 @@ def mcp_endpoint(request: Request) -> Response:
     if method == "tools/list":
         return _result(request_id, _tools_list_result())
     if method == "tools/call":
-        return _tools_call(request_id, params, request.app)
+        return _tools_call(request_id, params, request.app, request.headers)
     return _error(
         request_id,
         -32601,
