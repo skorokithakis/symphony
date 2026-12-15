@@ -59,6 +59,9 @@
           <dd>{{ page.session or "—" }}</dd>
           {% if page.session %}<button class="icon-btn" type="button" data-copy="{{ page.session }}" aria-label="Copy the session id"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h9v9H7zM4 13V4h9"></path></svg></button>{% endif %}
         </div>
+        {% if page.secrets_url %}
+        <div><dt>Secrets</dt><dd><a href="{{ page.secrets_url }}">{% if page.secret_count %}{{ page.secret_count }} · Manage{% else %}Manage{% endif %}</a></dd></div>
+        {% endif %}
       </dl>
     </details>
   </header>

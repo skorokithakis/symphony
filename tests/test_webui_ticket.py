@@ -200,6 +200,33 @@ class TestTicketPage:
         assert text.count('id="state-tag"') == 1
         assert text.count('id="compact-state-tag"') == 1
 
+    def test_details_links_to_the_managed_projects_secrets(
+        self, tmp_path: Path
+    ) -> None:
+        secrets = tmp_path / "secrets" / "github.com" / "acme" / "api.env"
+        secrets.parent.mkdir(parents=True)
+        secrets.write_text("DATABASE_URL=x\nTOKEN=y\n")
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            tracker.store.add_repo("acme/api", "API")
+            managed = _ticket(tracker.store, repo="acme/api")
+            tracker.store.add_repo("https://example.com/team/app.git", "App")
+            no_secrets = _ticket(tracker.store, repo="https://example.com/team/app.git")
+            unmanaged = _ticket(tracker.store, repo="https://github.com/other/repo.git")
+
+            managed_text = _page(port, managed.id)
+            no_secrets_text = _page(port, no_secrets.id)
+            unmanaged_text = _page(port, unmanaged.id)
+
+        assert "<dt>Secrets</dt>" in managed_text
+        assert 'href="/projects/secrets?url=acme%2Fapi"' in managed_text
+        assert "2 · Manage" in managed_text
+        assert (
+            'href="/projects/secrets?url=https%3A%2F%2Fexample.com%2Fteam%2Fapp.git"'
+            in no_secrets_text
+        )
+        assert ">Manage</a>" in no_secrets_text
+        assert "/projects/secrets" not in unmanaged_text
+
     def test_all_comment_kinds_render_as_their_entry_type(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = _ticket(

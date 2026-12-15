@@ -24,7 +24,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 from symphony_linear.local_tracker import (
     STATE_DONE,
@@ -49,6 +49,7 @@ from symphony_linear.webui.markdown import (
     render_markdown,
     render_markdown_sections,
 )
+from symphony_linear.webui.secrets_page import read_names, secrets_path
 from symphony_linear.webui.templates import render, render_macro
 from symphony_linear.webui.views import (
     display_title,
@@ -268,6 +269,12 @@ class TicketPage:
     title: str
     repo: str
     repo_url: str
+    #: ``/projects/secrets?url=...`` when the ticket's project is in the managed
+    #: list, or empty otherwise: the secrets page 404s for an unmanaged URL.
+    secrets_url: str
+    #: How many secrets the project's file defines, or ``None`` when the file
+    #: is not available (or there is no link to show).
+    secret_count: int | None
     state_class: str
     state_label: str
     branch: str
@@ -851,7 +858,22 @@ def page_for(
         if output_age is not None:
             last_output_ago = _format_duration(max(0, int(output_age)))
     title = display_title(ticket)
-    names = repo_names(request.app.store.list_repos())
+    repos = request.app.store.list_repos()
+    names = repo_names(repos)
+    repo_url = ticket.repo.strip()
+    secrets_url = ""
+    secret_count: int | None = None
+    for entry in repos:
+        if entry.url == repo_url:
+            secrets_url = f"/projects/secrets?{urlencode({'url': entry.url})}"
+            # Only the full page shows the count.  The three-second poll also
+            # builds this page (without entries) and never uses it, so it must
+            # not reread the secrets file on every tick.
+            if include_entries:
+                secret_names = read_names(secrets_path(request, entry.url))
+                if secret_names is not None:
+                    secret_count = len(secret_names)
+            break
     last_comment_id = ticket.comments[-1].id if ticket.comments else ""
     # An empty alias is not a selectable choice: "" is the Default option.
     models = request.app.config.models
@@ -892,7 +914,9 @@ def page_for(
         ticket=ticket,
         title=title,
         repo=short_repo(ticket.repo, names),
-        repo_url=ticket.repo.strip(),
+        repo_url=repo_url,
+        secrets_url=secrets_url,
+        secret_count=secret_count,
         state_class=state_class,
         state_label=state_label,
         branch=state_entry.branch if state_entry else "",
