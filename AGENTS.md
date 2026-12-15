@@ -1520,8 +1520,17 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   element fills a `min(60dvh, 640px)` box at every width, `camera-controls`
   gives orbit and zoom and the component frames the model on load. The box is
   light grey in both themes on purpose: the grid's greys are chosen to read
-  on it. There is deliberately no `shadow-intensity`: the ground shadow drew
-  a dark blurred band across the grid, and the grid is the ground now. That
+  on it. The model is lit by `static/studio.hdr`, a committed equirectangular
+  environment written by `misc/studio-hdr.py` (one key light high above the
+  model and to its right, a weak fill low on the left and dim ambient), because
+  the component's neutral default lights
+  every face about equally and flattens a cream model until its grille and
+  engraved text vanish; its URL must stay out of `static_url`, since the
+  `?v=` query defeats the component's `/\.hdr(\.js)?$/` loader test and the
+  whole scene then fails to render. There is deliberately no
+  `shadow-intensity`: the component casts no shadow of its own, and turning
+  the ground shadow on drew a dark blurred band across the grid and, in
+  tests, also kept the grid from appearing at all. That
   grid is `static/model.js`, a module loaded only on the model page and after
   the component's own module: on the first `load` it reads `getDimensions()`
   and `getBoundingBoxCenter()`, builds a GLB in JavaScript and appends it as

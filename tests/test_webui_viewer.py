@@ -532,6 +532,9 @@ class TestViewerRoutes:
             download_status, download_headers, download_body = _request(
                 port, "GET", f"/files/SYM-1/{name}"
             )
+            hdr_status, _hdr_headers, hdr_body = _request(
+                port, "GET", "/static/studio.hdr"
+            )
 
         text = body.decode()
         assert status == 200
@@ -539,10 +542,27 @@ class TestViewerRoutes:
         # the file itself.
         assert (
             f'<model-viewer class="vmodel" src="/files/SYM-1/{name}" '
+            'environment-image="/static/studio.hdr" '
             'camera-controls touch-action="none" camera-orbit="30deg 60deg 130%" '
             'max-camera-orbit="auto auto 200%" '
             'alt="chair.glb">' in text
         )
+        # The URL must end in .hdr with no query at all: the component chooses
+        # its loader with /\.hdr(\.js)?$/ against the whole attribute value, so
+        # the ?v= static_url adds makes it read the HDR as a plain image, fail
+        # and leave an empty scene.  Nothing else in the page would show it.
+        assert hdr_status == 200
+        # The file really holds the image its header promises.  A truncated
+        # write, or a hook that appends a newline to the last scanline (which
+        # end-of-file-fixer did, because the file has no NUL byte and reads as
+        # text), still loads: the loader reads the bytes that are there and
+        # ignores the rest, so only the length catches it.
+        header, separator, rest = hdr_body.partition(b"\n\n")
+        assert separator
+        assert header == b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe"
+        resolution, _newline, pixels = rest.partition(b"\n")
+        height, width = (int(part) for part in resolution.split(b" ")[1::2])
+        assert len(pixels) == width * height * 4
         # The ground shadow drew a dark band across the grid; the grid is the
         # ground now.
         assert "shadow-intensity" not in text

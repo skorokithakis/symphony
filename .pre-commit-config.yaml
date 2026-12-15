@@ -12,6 +12,10 @@ repos:
   - id: check-yaml
   - id: debug-statements
   - id: end-of-file-fixer
+    # studio.hdr is a binary Radiance image with no NUL byte anywhere, so the
+    # hook reads it as text and writes a newline after the last scanline's
+    # last pixel, which is a corrupt file rather than a tidier one.
+    exclude: \.hdr$
   - id: fix-byte-order-marker
   - id: mixed-line-ending
   - id: trailing-whitespace

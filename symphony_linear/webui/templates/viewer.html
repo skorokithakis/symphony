@@ -84,7 +84,18 @@
      only turn sideways.  There is deliberately no shadow-intensity: the
      ground shadow drew a dark blurred band across the grid.  model.js adds
      the measured CAD-style floor as an <extra-model> this component loads,
-     and the floor is the ground now.  The camera starts at 60 degrees from
+     and the floor is the ground now.
+
+     The lighting is the committed studio HDR (static/studio.hdr, written by
+     misc/studio-hdr.py) instead of the component's own neutral environment,
+     which lights every face about equally and flattens a cream CAD model
+     until its grille and engraved text disappear.  Its URL deliberately does
+     not go through static_url: that helper adds a ?v= query, and the
+     component picks its loader with /\.hdr(\.js)?$/ against the whole URL, so
+     a querying URL is loaded as a plain image, which fails and leaves the
+     scene empty (checked in Chrome; the model does not even appear).
+
+     The camera starts at 60 degrees from
      vertical and 30 degrees around, so a flat model reads from above at an
      angle.  The radius starts at 130% of the fitted one, because the tight
      default framing felt cramped.  max-camera-orbit caps zooming out at
@@ -92,7 +103,7 @@
      and 150% felt cramped, and 250% and 400% went too far.  The
      element is the page body, and the stylesheet gives it a height at every
      width. #}
-  <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" camera-controls touch-action="none" camera-orbit="30deg 60deg 130%" max-camera-orbit="auto auto 200%" alt="{{ page.name }}"></model-viewer></div>
+  <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" environment-image="/static/studio.hdr" camera-controls touch-action="none" camera-orbit="30deg 60deg 130%" max-camera-orbit="auto auto 200%" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,
      because inside a script the Markdown would be JavaScript, not text; Jinja

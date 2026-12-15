@@ -6,6 +6,10 @@
  * one every fifth cell, and a floor that fades out towards its edges instead
  * of ending at a hard border.  There is deliberately no ground shadow; it
  * drew a dark blurred band across the grid, and the grid is the ground now.
+ * The lighting is likewise none of this file's business: the page gives the
+ * component the committed studio HDR (studio.hdr, from misc/studio-hdr.py),
+ * and with no shadow map the component casts no shadow of its own, so the
+ * only thing under the model is this floor.
  *
  * The floor is a second, declarative <extra-model> rather than a replacement
  * renderer: it loads into the same scene and the camera deliberately stays
