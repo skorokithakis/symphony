@@ -13,7 +13,8 @@ viewer cannot show is a 404 on both routes: the ``/files/`` download is the
 only way to read it.
 
 A model page reads no bytes of the file at all: ``<model-viewer>`` fetches the
-``/files/`` URL itself, so the daemon only stats the file to print its size.
+``/files/`` URL itself (and the browser converts an STL to a GLB before handing
+it a ``blob:`` URL), so the daemon only stats the file to print its size.
 """
 
 from __future__ import annotations
@@ -133,6 +134,10 @@ class ViewerPage:
     #: The model kind: the page is a ``<model-viewer>`` pointed at
     #: ``download_url``, with no Raw link, no Copy and no Wrap.
     model: bool = False
+    #: An STL model: the page carries the ``/files/`` URL on a data attribute
+    #: for ``static/model.js`` to fetch and convert to a GLB in the browser,
+    #: rather than on the component's ``src`` as a ready GLB is.
+    stl: bool = False
     html: str | None = None
     lines: tuple[DiffLine, ...] | None = None
     #: Whether the diff's text ends with a newline.  The template writes one
@@ -289,7 +294,7 @@ def serve_raw(request: Request) -> Response:
     normally never rewritten, but a stored copy would outlive the file if it
     ever were.
 
-    A model has no raw view: the text this route sends would be the GLB's
+    A model has no raw view: the text this route sends would be the model's
     binary, and the page points at ``/files/`` instead.
     """
     located = _locate(request, "raw")
@@ -344,6 +349,7 @@ def viewer_page(request: Request) -> ViewerPage | None:
             copy_kind="text",
             wrappable=False,
             model=True,
+            stl=stored_name.lower().endswith(".stl"),
         )
 
     data = _stored_bytes(request, ticket_id, stored_name)

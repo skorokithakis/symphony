@@ -61,6 +61,8 @@ def test_only_the_listed_extensions_are_viewable() -> None:
         "a.MD": "markdown",
         "a.glb": "model",
         "a.GLB": "model",
+        "a.stl": "model",
+        "a.STL": "model",
         # Never a document the viewer renders as this origin's own page.
         "a.html": None,
         "a.svg": None,
@@ -70,6 +72,7 @@ def test_only_the_listed_extensions_are_viewable() -> None:
         # A name that is only an extension is a dotfile, like the image rule.
         ".md": None,
         ".glb": None,
+        ".stl": None,
         "a": None,
     }
     for name, expected in kinds.items():
@@ -301,6 +304,33 @@ def test_a_model_page_reads_no_bytes_and_widens_only_its_policy(
         .replace("connect-src 'self' blob:;", "connect-src 'self';")
         == _BASE_POLICY
     )
+
+
+def test_an_stl_page_reads_no_bytes(tmp_path: Path) -> None:
+    # The browser fetches and converts the STL, so the daemon still only stats
+    # it.
+    stored = tmp_path / "abc123-box.stl"
+    stored.write_bytes(b"solid box\nendsolid box\n")
+    store = Mock()
+    store.get.return_value = _ticket("abc123-box.stl", "box.stl")
+    store.file_path.return_value = stored
+    store.list_tickets.return_value = []
+    request = Request(
+        app=Mock(
+            store=store,
+            csp=_BASE_POLICY,
+            speech_enabled=False,
+            push_public_key=None,
+        ),
+        method="GET",
+        path="/view/SYM-1/abc123-box.stl",
+        query={},
+    )
+
+    response = serve_viewer(request)
+
+    store.read_file.assert_not_called()
+    assert response.status == 200
 
 
 # ---------------------------------------------------------------------------
@@ -598,6 +628,40 @@ class TestViewerRoutes:
         # attachment disposition, and no browser is asked to render it.
         assert download_status == 200
         assert download_body == model
+        assert download_headers["Content-Type"] == "application/octet-stream"
+        assert download_headers["Content-Disposition"].startswith("attachment")
+
+    def test_an_stl_file_converts_in_the_browser(self, tmp_path: Path) -> None:
+        stl = b"solid box\nendsolid box\n"
+        with _server(tmp_path) as (port, tracker):
+            ticket_id = _needs_input_ticket(tracker)
+            name = _upload_bytes(port, ticket_id, "box.stl", stl)
+            status, headers, body = _request(port, "GET", f"/view/SYM-1/{name}")
+            raw_status = _request(port, "GET", f"/raw/SYM-1/{name}")[0]
+            download_status, download_headers, download_body = _request(
+                port, "GET", f"/files/SYM-1/{name}"
+            )
+
+        text = body.decode()
+        assert status == 200
+        # model.js converts the STL before the component loads it, so the page
+        # names the file on a data attribute instead of handing it to src.
+        assert (
+            f'<model-viewer class="vmodel" data-stl-src="/files/SYM-1/{name}"' in text
+        )
+        assert f' src="/files/SYM-1/{name}"' not in text
+        assert f'href="/files/SYM-1/{name}">Download</a>' in text
+        assert 'alt="box.stl"' in text
+        assert f"3D model · {len(stl)} B" in text
+        assert "/static/model.js?v=" in text
+        assert "data-view-copy" not in text
+        assert ">Raw<" not in text
+        assert 'class="viewer viewer--wide"' in text
+        policy = headers["Content-Security-Policy"]
+        assert "connect-src 'self' blob:;" in policy
+        assert raw_status == 404
+        assert download_status == 200
+        assert download_body == stl
         assert download_headers["Content-Type"] == "application/octet-stream"
         assert download_headers["Content-Disposition"].startswith("attachment")
 

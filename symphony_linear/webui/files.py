@@ -50,8 +50,8 @@ _INLINE_CACHE = ("Cache-Control", "private, max-age=3600")
 #: the stored name, never from the file's bytes.  An HTML or SVG file is
 #: deliberately absent: the viewer renders Markdown as this origin's own page,
 #: and a document type has no business being one of the viewable kinds.  A GLB
-#: is not a document either; the viewer hands it to ``<model-viewer>``, which
-#: fetches it, so it deliberately stays ``application/octet-stream`` in
+#: or STL is not a document either; the viewer hands it to ``<model-viewer>``,
+#: which fetches it, so both deliberately stay ``application/octet-stream`` in
 #: ``media_type_and_disposition``.
 _VIEW_KINDS: dict[str, str] = {
     ".md": "markdown",
@@ -68,6 +68,7 @@ _VIEW_KINDS: dict[str, str] = {
     ".toml": "text",
     ".csv": "text",
     ".glb": "model",
+    ".stl": "model",
 }
 
 

@@ -184,6 +184,231 @@
     return new Blob([file], {type: "model/gltf-binary"});
   }
 
+  // STL files arrive in millimetres with the Z axis up; glTF is in metres
+  // with Y up, so every vertex is scaled and rotated before it becomes a
+  // GLB.  Stored facet normals are ignored (exporters get them wrong) and a
+  // flat normal is computed per triangle instead, with unindexed vertices.
+  // Binary is recognised by its exact size, because a binary header may
+  // begin with "solid" and an ASCII file never has that byte length.
+  var STL_SCALE = 0.001;
+  var STL_NUMBER = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
+  var STL_VERTEX =
+    "vertex\\s+(" +
+    STL_NUMBER +
+    ")\\s+(" +
+    STL_NUMBER +
+    ")\\s+(" +
+    STL_NUMBER +
+    ")";
+  var STL_FACET = new RegExp(
+    "facet\\s+normal\\s+" +
+      STL_NUMBER +
+      "\\s+" +
+      STL_NUMBER +
+      "\\s+" +
+      STL_NUMBER +
+      "\\s+outer\\s+loop\\s+" +
+      STL_VERTEX +
+      "\\s+" +
+      STL_VERTEX +
+      "\\s+" +
+      STL_VERTEX +
+      "\\s+endloop\\s+endfacet",
+    "gi"
+  );
+
+  function isBinaryStl(buffer) {
+    if (buffer.byteLength < 84) return false;
+    var count = new DataView(buffer).getUint32(80, true);
+    return buffer.byteLength === 84 + count * 50;
+  }
+
+  function parseBinaryStl(buffer) {
+    var view = new DataView(buffer);
+    var count = view.getUint32(80, true);
+    var raw = new Float64Array(count * 9);
+    var offset = 84;
+    for (var triangle = 0; triangle < count; triangle += 1) {
+      for (var vertex = 0; vertex < 3; vertex += 1) {
+        var base = offset + 12 + vertex * 12;
+        var out = triangle * 9 + vertex * 3;
+        raw[out] = view.getFloat32(base, true);
+        raw[out + 1] = view.getFloat32(base + 4, true);
+        raw[out + 2] = view.getFloat32(base + 8, true);
+      }
+      offset += 50;
+    }
+    return raw;
+  }
+
+  function parseAsciiStl(text) {
+    if (!/^\s*solid\b/i.test(text)) throw new Error("not an ASCII STL");
+    var raw = [];
+    var match;
+    STL_FACET.lastIndex = 0;
+    while ((match = STL_FACET.exec(text)) !== null) {
+      for (var vertex = 0; vertex < 3; vertex += 1) {
+        var base = 1 + vertex * 3;
+        raw.push(
+          Number(match[base]),
+          Number(match[base + 1]),
+          Number(match[base + 2])
+        );
+      }
+    }
+    if (raw.length === 0) throw new Error("STL has no triangles");
+    var keyword = text.match(/\bvertex\b/gi);
+    if (keyword !== null && keyword.length !== raw.length / 3) {
+      throw new Error("STL has a malformed facet");
+    }
+    return raw;
+  }
+
+  function stlToGlb(buffer) {
+    var raw = isBinaryStl(buffer)
+      ? parseBinaryStl(buffer)
+      : parseAsciiStl(new TextDecoder("utf-8").decode(buffer));
+    if (raw.length % 9 !== 0) {
+      throw new Error("STL vertex count is not a multiple of three");
+    }
+    var count = raw.length / 9;
+    if (count === 0) throw new Error("STL has no triangles");
+
+    var positions = new Float32Array(raw.length);
+    var normals = new Float32Array(raw.length);
+    var low = [Infinity, Infinity, Infinity];
+    var high = [-Infinity, -Infinity, -Infinity];
+
+    for (var triangle = 0; triangle < count; triangle += 1) {
+      var base = triangle * 9;
+      for (var vertex = 0; vertex < 3; vertex += 1) {
+        var source = base + vertex * 3;
+        var x = raw[source];
+        var y = raw[source + 1];
+        var z = raw[source + 2];
+        if (!isFinite(x) || !isFinite(y) || !isFinite(z)) {
+          throw new Error("STL vertex is not finite");
+        }
+        // Z-up millimetres to glTF's Y-up metres.
+        var gx = x * STL_SCALE;
+        var gy = z * STL_SCALE;
+        var gz = -y * STL_SCALE;
+        positions[source] = gx;
+        positions[source + 1] = gy;
+        positions[source + 2] = gz;
+        low[0] = Math.min(low[0], gx);
+        low[1] = Math.min(low[1], gy);
+        low[2] = Math.min(low[2], gz);
+        high[0] = Math.max(high[0], gx);
+        high[1] = Math.max(high[1], gy);
+        high[2] = Math.max(high[2], gz);
+      }
+      var a = base;
+      var b = base + 3;
+      var c = base + 6;
+      var ux = positions[b] - positions[a];
+      var uy = positions[b + 1] - positions[a + 1];
+      var uz = positions[b + 2] - positions[a + 2];
+      var vx = positions[c] - positions[a];
+      var vy = positions[c + 1] - positions[a + 1];
+      var vz = positions[c + 2] - positions[a + 2];
+      var nx = uy * vz - uz * vy;
+      var ny = uz * vx - ux * vz;
+      var nz = ux * vy - uy * vx;
+      var length = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (length > 0) {
+        nx /= length;
+        ny /= length;
+        nz /= length;
+      } else {
+        nx = 0;
+        ny = 1;
+        nz = 0;
+      }
+      for (var normalVertex = 0; normalVertex < 3; normalVertex += 1) {
+        var normalBase = base + normalVertex * 3;
+        normals[normalBase] = nx;
+        normals[normalBase + 1] = ny;
+        normals[normalBase + 2] = nz;
+      }
+    }
+
+    var binary = new Uint8Array(
+      positions.byteLength + normals.byteLength
+    );
+    binary.set(new Uint8Array(positions.buffer), 0);
+    binary.set(new Uint8Array(normals.buffer), positions.byteLength);
+
+    var gltf = {
+      asset: {version: "2.0"},
+      scene: 0,
+      scenes: [{nodes: [0]}],
+      nodes: [{mesh: 0}],
+      meshes: [{primitives: [{attributes: {POSITION: 0, NORMAL: 1}, material: 0}]}],
+      materials: [
+        {
+          pbrMetallicRoughness: {
+            // Linear, not sRGB: 0.8 rendered as near white under the studio
+            // HDR, and the requested look is a light grey.
+            baseColorFactor: [0.5, 0.5, 0.5, 1],
+            metallicFactor: 0,
+            roughnessFactor: 0.55
+          },
+          doubleSided: true
+        }
+      ],
+      buffers: [{byteLength: binary.length}],
+      bufferViews: [
+        {
+          buffer: 0,
+          byteOffset: 0,
+          byteLength: positions.byteLength,
+          target: 34962
+        },
+        {
+          buffer: 0,
+          byteOffset: positions.byteLength,
+          byteLength: normals.byteLength,
+          target: 34962
+        }
+      ],
+      accessors: [
+        {
+          bufferView: 0,
+          componentType: 5126,
+          count: positions.length / 3,
+          type: "VEC3",
+          min: low,
+          max: high
+        },
+        {
+          bufferView: 1,
+          componentType: 5126,
+          count: normals.length / 3,
+          type: "VEC3"
+        }
+      ]
+    };
+
+    return glbFile(gltf, binary);
+  }
+
+  function loadStl(url) {
+    fetch(url)
+      .then(function (response) {
+        if (!response.ok) throw new Error("STL download failed");
+        return response.arrayBuffer();
+      })
+      .then(function (buffer) {
+        viewer.src = URL.createObjectURL(stlToGlb(buffer));
+      })
+      .catch(function () {
+        // The component's own load-failure state: it fetches the original
+        // file as a GLB, refuses it and shows its error.
+        viewer.src = url;
+      });
+  }
+
   function gridGlb(cell, cells, centre, floor) {
     var geometry = gridGeometry(cell, cells, centre, floor);
     var positions = geometry.positions;
@@ -351,4 +576,7 @@
 
   viewer.addEventListener("load", onLoad);
   viewer.addEventListener("error", onError);
+
+  var stlSource = viewer.getAttribute("data-stl-src");
+  if (stlSource) loadStl(stlSource);
 })();

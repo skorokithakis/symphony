@@ -27,8 +27,8 @@
    Basic credentials.
 
    model.js runs after the component's module has defined the element, and it
-   is loaded only here: the grid floor it adds makes no sense on any other
-   page. #}
+   is loaded only here: the grid floor it adds, and the STL conversion it does
+   before the component loads one, make no sense on any other page. #}
 {% if page.model %}<script type="module" src="{{ model_viewer_script_url }}" integrity="{{ model_viewer_script_integrity }}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script type="module" src="{{ static_url('model.js') }}"></script>{% endif %}
 {% endblock %}
@@ -103,7 +103,7 @@
      and 150% felt cramped, and 250% and 400% went too far.  The
      element is the page body, and the stylesheet gives it a height at every
      width. #}
-  <div class="vbody vbody--model"><model-viewer class="vmodel" src="{{ page.download_url }}" environment-image="/static/studio.hdr" camera-controls touch-action="none" camera-orbit="30deg 60deg 130%" max-camera-orbit="auto auto 200%" alt="{{ page.name }}"></model-viewer></div>
+  <div class="vbody vbody--model"><model-viewer class="vmodel"{% if page.stl %} data-stl-src="{{ page.download_url }}"{% else %} src="{{ page.download_url }}"{% endif %} environment-image="/static/studio.hdr" camera-controls touch-action="none" camera-orbit="30deg 60deg 130%" max-camera-orbit="auto auto 200%" alt="{{ page.name }}"></model-viewer></div>
   {% elif page.source is not none %}
   {# The source the copy buttons read.  A textarea rather than a script block,
      because inside a script the Markdown would be JavaScript, not text; Jinja

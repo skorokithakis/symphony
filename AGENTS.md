@@ -1496,9 +1496,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   which.**
   `files.view_kind` maps the stored name's extension to `markdown` (`.md`,
   `.markdown`), `diff` (`.diff`, `.patch`), `text` (`.txt`, `.log`, `.py`,
-  `.js`, `.json`, `.yaml`, `.yml`, `.toml`, `.csv`) or `model` (`.glb`); `None`
-  means the file is only ever a download, and HTML and SVG are deliberately
-  not viewable. The
+  `.js`, `.json`, `.yaml`, `.yml`, `.toml`, `.csv`) or `model` (`.glb`,
+  `.stl`); `None` means the file is only ever a download, and HTML and SVG are
+  deliberately not viewable. The
   viewer's two routes (`webui/viewer.py`) read through `store.read_file`, so
   they get the same registration and containment checks as `/files/`, and
   they swap their `/view/` or `/raw/` prefix for `/files/` and match the raw
@@ -1515,8 +1515,21 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   A model page reads none of the file's bytes: it stats the
   containment-checked path for the size line and points a `<model-viewer>`
   element at the `/files/` URL, which the component fetches (a `fetch()`
-  ignores the `attachment` disposition, so `.glb` deliberately stays
-  `application/octet-stream` and is never added to the inline types). The
+  ignores the `attachment` disposition, so `.glb` and `.stl` deliberately stay
+  `application/octet-stream` and are never added to the inline types). An STL
+  is not given to the component directly: the page carries the URL on
+  `data-stl-src` and `static/model.js` fetches it, converts it to a GLB in the
+  browser (reusing the same `glbFile` writer the grid uses) and sets the
+  component's `src` to a `blob:` URL; on any parse or fetch failure it sets
+  `src` to the original `/files/` URL, so the page is the component's normal
+  load-failure state. The conversion reads vertices as millimetres (scale
+  0.001 to glTF metres), rotates STL's Z-up axes to glTF's Y-up, ignores the
+  stored facet normals in favour of a computed flat normal per triangle with
+  unindexed vertices, and gives the mesh one light neutral grey PBR material.
+  Binary is recognised by its exact size `84 + 50 * count`, so a binary
+  header starting with `solid` is still binary. No CSP widening is needed
+  because `blob:` is already in `connect-src` and `img-src`; the server still
+  reads no model bytes, and the Download link serves the original STL. The
   element fills a `min(60dvh, 640px)` box at every width, `camera-controls`
   gives orbit and zoom and the component frames the model on load. The box is
   light grey in both themes on purpose: the grid's greys are chosen to read
@@ -1574,7 +1587,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   byte unchanged. Accepted limits: the viewing browser needs internet access,
   and a Draco- or KTX2-compressed GLB fails because its decoder comes from
   gstatic, which the policy does not allow. A model has no Raw, Copy or Wrap
-  control and no size limit, and `GET /raw/` answers 404 for a `.glb`.
+  control and no size limit, and `GET /raw/` answers 404 for a `.glb` or
+  `.stl`.
   `GET /raw/<ticket>/<stored-name>` sends the same bytes as
   `text/plain; charset=utf-8` with no size limit. Both answer 404 for a file
   the viewer does not show, and both send `Cache-Control: private, no-store`
