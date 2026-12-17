@@ -561,23 +561,28 @@ def _file_chips(
     target renders inline only when the stored name is an inline image type;
     the page serves every other type as an attachment, so Markdown image
     syntax on e.g. an ``.html`` file still leaves the chip as the way to reach
-    it.  An audio target is hidden only by an actual ``<audio>`` player, not by
-    any element carrying the same URL, so an audio image left as an ``<img>``
-    behind another link still gets its player below.  The check looks for the
-    exact attribute value in the rendered HTML rather than the URL in the raw
-    body: a URL inside a code fence is displayed, not linked, and must still
-    get its chip.
+    it.  An audio or video target is hidden only by an actual ``<audio>`` or
+    ``<video>`` player, not by any element carrying the same URL, so a media
+    image left as an ``<img>`` behind another link still gets its player below.
+    The check looks for the exact attribute value in the rendered HTML rather
+    than the URL in the raw body: a URL inside a code fence is displayed, not
+    linked, and must still get its chip.
     """
     chips = chips_for(ticket_id, files)
     visible: list[FileChip] = []
     for chip in chips:
-        # An audio chip is hidden only by a player, never by an ordinary link
-        # or an <img> that happens to carry the same URL: an audio image
-        # wrapped in another link is left as an <img>, and the chip below is
-        # then the only way to play it.  The URL is already restricted to the
-        # canonical upload shape, so escaping it for the pattern is enough.
+        # A media chip is hidden only by a player, never by an ordinary link
+        # or an <img> that happens to carry the same URL: a media image wrapped
+        # in another link is left as an <img>, and the chip below is then the
+        # only way to play it.  The URL is already restricted to the canonical
+        # upload shape, so escaping it for the pattern is enough.
         if chip.audio:
             if re.search(rf'<audio\b[^>]*\bsrc="{re.escape(chip.url)}"', html):
+                continue
+            visible.append(chip)
+            continue
+        if chip.video:
+            if re.search(rf'<video\b[^>]*\bsrc="{re.escape(chip.url)}"', html):
                 continue
             visible.append(chip)
             continue
@@ -721,16 +726,17 @@ def build_entries(
     and in the poll so an entry cannot tell the two paths apart.  ``models`` is
     the configured alias map, used for the agent header's model dot.
     """
+    description_html = render_markdown(ticket.description)
     entries = [
         Entry(
             kind="user",
             who="Ticket text",
             created_at=ticket.created_at,
             clock=_clock(ticket.created_at),
-            html=render_markdown(ticket.description),
+            html=description_html,
             markdown=ticket.description,
             label=_outline_label(markdown_to_text(ticket.description)),
-            files=chips_for(ticket.id, ticket.files),
+            files=_file_chips(ticket.id, description_html, ticket.files),
         )
     ]
     for index, comment in enumerate(ticket.comments):

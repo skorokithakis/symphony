@@ -1239,8 +1239,9 @@ def api_ticket_file(request: Request) -> Response:
     The store refuses any name the ticket's metadata does not refer to, so an
     unregistered or orphaned file sitting in the ticket's directory is a 404
     rather than a download.  The content type and disposition come from the
-    same helper the browser's ``GET /files/...`` uses: only the four
-    allowlisted image types are inline, and everything else is an attachment.
+    same helper the browser's ``GET /files/...`` uses: only the allowlisted
+    image, audio and video types are inline, and everything else is an
+    attachment.
     """
     ticket = _ticket(request)
     if ticket is None:

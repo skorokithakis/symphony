@@ -439,6 +439,67 @@ class TestServing:
             assert headers["Accept-Ranges"] == "bytes", name
             assert body == b"x"
 
+    def test_allowlisted_video_types_are_inline(self, tmp_path: Path) -> None:
+        expected = {
+            "clip.mp4": "video/mp4",
+            "clip.m4v": "video/mp4",
+            "clip.webm": "video/webm",
+            "clip.mov": "video/quicktime",
+            "clip.ogv": "video/ogg",
+            # The extension match is case-insensitive, like the other tables.
+            "CLIP.MP4": "video/mp4",
+        }
+        with _server(tmp_path) as (port, _tracker):
+            _status, first = _upload(
+                port, "/api/new/files", b"x", name=next(iter(expected))
+            )
+            ticket_id = str(first["id"])
+            uploads = [first]
+            for name in list(expected)[1:]:
+                _status, response = _upload(
+                    port,
+                    f"/api/tickets/{ticket_id}/files",
+                    b"x",
+                    name=name,
+                    target="description",
+                )
+                uploads.append(response)
+            results = {
+                name: _request(port, "GET", str(_file_of(response)["url"]))
+                for name, response in zip(expected, uploads, strict=True)
+            }
+
+        for name, content_type in expected.items():
+            status, headers, body = results[name]
+            assert status == 200, name
+            assert headers["Content-Type"] == content_type, name
+            assert "Content-Disposition" not in headers, name
+            assert headers["Accept-Ranges"] == "bytes", name
+            assert body == b"x"
+
+    @pytest.mark.parametrize(
+        ("name", "content_type"),
+        [("clip.mp4", "video/mp4"), ("clip.mov", "video/quicktime")],
+    )
+    def test_video_honours_a_byte_range(
+        self, tmp_path: Path, name: str, content_type: str
+    ) -> None:
+        data = bytes(range(256))
+        with _server(tmp_path) as (port, _tracker):
+            _status, response = _upload(port, "/api/new/files", data, name=name)
+            url = str(_file_of(response)["url"])
+
+            status, headers, body = _request(
+                port, "GET", url, headers={"Range": "bytes=0-1"}
+            )
+
+        assert status == 206
+        assert headers["Content-Type"] == content_type
+        assert headers["Accept-Ranges"] == "bytes"
+        assert headers["Content-Range"] == "bytes 0-1/256"
+        assert headers["Content-Length"] == "2"
+        assert body == data[0:2]
+
     def test_audio_honours_a_byte_range(self, tmp_path: Path) -> None:
         data = bytes(range(256))
         with _server(tmp_path) as (port, _tracker):
@@ -832,5 +893,38 @@ class TestPages:
         assert "song.mp3" in text
         # The Markdown reference and the attachment chip would both point at
         # the file; the player is the only one left.
+        assert text.count(f'src="{url}"') == 1
+        assert 'class="file"' not in text
+
+    def test_the_thread_renders_a_video_player_instead_of_a_chip(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker):
+            ticket_id = _needs_input_ticket(tracker)
+            _status, video = _upload(
+                port,
+                f"/api/tickets/{ticket_id}/files",
+                b"\x00\x00\x00\x18ftypmp42",
+                name="clip.mp4",
+                target="reply",
+            )
+            _post_json(
+                port,
+                f"/api/tickets/{ticket_id}/reply",
+                {"body": "Watch", "token": "tok"},
+            )
+            status, _headers, body = _request(port, "GET", f"/tickets/{ticket_id}")
+
+        text = body.decode()
+        url = _file_of(video)["url"]
+        assert status == 200
+        assert (
+            f'<video controls preload="metadata" playsinline src="{url}"></video>'
+            in text
+        )
+        assert f'<a class="video-dl" href="{url}" download>Download</a>' in text
+        assert "clip.mp4" in text
+        # The attachment reference and the chip would both point at the file;
+        # the player is the only one left.
         assert text.count(f'src="{url}"') == 1
         assert 'class="file"' not in text

@@ -572,18 +572,25 @@ own tools. The daemon's existing per-message total of 50 MB applies: uploads
 beyond it are skipped and the daemon posts a "skipped attachments" comment
 naming them.
 
-Only the allowlisted image and audio types are ever served inline. Every other
-upload downloads as an attachment; an HTML or SVG file served inline from the
-UI's origin would run with your credentials. Audio responses honour a single
-byte range, so a player can seek without downloading the recording first.
+Only the allowlisted image, audio and video types are ever served inline.
+Every other upload downloads as an attachment; an HTML or SVG file served
+inline from the UI's origin would run with your credentials. Audio and video
+responses honour a single byte range, so a player can seek without downloading
+the whole file first.
 
 An audio file shows as a player rather than a download chip, both under a
 thread entry and inside a message: a Markdown link or image pointing at one of
 the ticket's `/files/` audio uploads renders the same player, labelled with the
 link text, the image's alt text or, failing both, the file name. Every player
 carries a Download link that saves the file instead of opening it. The page's
-security policy allows audio from the UI's own origin only (`media-src
-'self'`), so a player cannot load a recording from somewhere else.
+security policy allows media from the UI's own origin only (`media-src
+'self'`), so a player cannot load audio or video from somewhere else.
+
+A video file (`.mp4`, `.m4v`, `.webm`, `.mov` or `.ogv`) shows the same way: an
+inline `<video>` player rather than a download chip under a thread entry, and a
+Markdown link or image to one of the ticket's `/files/` video uploads renders
+the same player inside a message. It fills the content width with its height
+capped at about 60% of the viewport, and carries the same Download link.
 
 Text documents open as a page instead of downloading: Markdown, diffs and
 plain text or code (`.md`, `.markdown`, `.diff`, `.patch`, `.txt`, `.log`,

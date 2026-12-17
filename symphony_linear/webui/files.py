@@ -5,11 +5,11 @@ package assets: they live under the ticket store and are named by untrusted
 URL parameters.  The store does the realpath containment check; this module
 only decides the response's content type and disposition.
 
-Only the allowlisted image and audio types are served inline.  Every other
-type, notably HTML and SVG, is served as ``application/octet-stream`` with
-``Content-Disposition: attachment``: an HTML file served inline from this
+Only the allowlisted image, audio and video types are served inline.  Every
+other type, notably HTML and SVG, is served as ``application/octet-stream``
+with ``Content-Disposition: attachment``: an HTML file served inline from this
 origin would run script with the user's Basic-auth credentials.  Inline audio
-also answers a single byte range so a browser can seek in a recording without
+and video also answer a single byte range so a browser can seek without
 downloading all of it first.
 """
 
@@ -24,6 +24,7 @@ from symphony_linear.local_tracker import (
     audio_content_type,
     image_content_type,
     upload_path,
+    video_content_type,
 )
 from symphony_linear.tracker import TrackerError
 from symphony_linear.webui.http_types import Request, Response
@@ -76,13 +77,17 @@ def media_type_and_disposition(stored_name: str) -> tuple[str, str | None]:
     """Return the response content type and disposition for a stored name.
 
     This is the one rule every file-serving path uses, browser and agent API
-    alike: only the allowlisted image and audio types are inline, and
+    alike: only the allowlisted image, audio and video types are inline, and
     everything else -- notably HTML and SVG -- is ``application/octet-stream``
     with ``Content-Disposition: attachment``, because inline HTML served from
     this origin would run script with the user's Basic-auth credentials.  The
     disposition is ``None`` exactly when the type is served inline.
     """
-    inline_type = image_content_type(stored_name) or audio_content_type(stored_name)
+    inline_type = (
+        image_content_type(stored_name)
+        or audio_content_type(stored_name)
+        or video_content_type(stored_name)
+    )
     if inline_type is not None:
         return inline_type, None
     return "application/octet-stream", _CONTENT_DISPOSITION.format(stored_name)
@@ -122,7 +127,7 @@ def _parse_range(value: str | None) -> tuple[int | None, int | None] | None:
     )
 
 
-def _whole_audio(data: bytes, content_type: str) -> Response:
+def _whole_inline_media(data: bytes, content_type: str) -> Response:
     return Response(
         body=data,
         content_type=content_type,
@@ -144,8 +149,10 @@ def _range_not_satisfiable(size: int, content_type: str) -> Response:
     )
 
 
-def _serve_audio(data: bytes, content_type: str, range_value: str | None) -> Response:
-    """Serve an inline audio file, honouring one byte range when asked.
+def _serve_inline_media(
+    data: bytes, content_type: str, range_value: str | None
+) -> Response:
+    """Serve an inline audio or video file, honouring one byte range.
 
     Only one range is honoured, which is what a media element sends; a
     multi-range request is answered with the whole file rather than a
@@ -154,7 +161,7 @@ def _serve_audio(data: bytes, content_type: str, range_value: str | None) -> Res
     size = len(data)
     requested = _parse_range(range_value)
     if requested is None:
-        return _whole_audio(data, content_type)
+        return _whole_inline_media(data, content_type)
     if size == 0:
         # No byte of an empty representation can satisfy a range, and the
         # suffix branch below would otherwise compute a negative end.
@@ -179,7 +186,7 @@ def _serve_audio(data: bytes, content_type: str, range_value: str | None) -> Res
         end = size - 1 if end_text is None else min(end_text, size - 1)
         if end < start:
             # A backwards range is malformed, so it is ignored.
-            return _whole_audio(data, content_type)
+            return _whole_inline_media(data, content_type)
 
     return Response(
         status=206,
@@ -199,7 +206,7 @@ class FileChip:
 
     ``url`` is where the chip's link goes: ``/view/`` for a file the document
     viewer shows, and the ``/files/`` URL otherwise (an image thumbnail's
-    source, an audio player's stream or a download).
+    source, an audio or video player's stream or a download).
     """
 
     ticket_id: str
@@ -209,6 +216,7 @@ class FileChip:
     size: str
     image: bool
     audio: bool
+    video: bool
 
 
 def format_size(size: int) -> str:
@@ -243,6 +251,7 @@ def chip_for(ticket_id: str, record: LocalFile) -> FileChip:
         size=format_size(record.size),
         image=image_content_type(record.name) is not None,
         audio=audio_content_type(record.name) is not None,
+        video=video_content_type(record.name) is not None,
     )
 
 
@@ -263,9 +272,9 @@ def serve_file(request: Request) -> Response:
     alias is not served; the store then checks containment and that the name
     is actually registered on the ticket.
 
-    An inline audio file additionally honours one ``Range`` request, which is
-    how a browser seeks in a recording; images and downloads ignore it and
-    always send the whole file.
+    An inline audio or video file additionally honours one ``Range`` request,
+    which is how a browser seeks in a recording; images and downloads ignore
+    it and always send the whole file.
     """
     match = upload_path(request.path)
     if match is None:
@@ -279,8 +288,11 @@ def serve_file(request: Request) -> Response:
 
     content_type, disposition = media_type_and_disposition(stored_name)
     if disposition is None:
-        if audio_content_type(stored_name) is not None:
-            return _serve_audio(data, content_type, request.headers.get("range"))
+        if (
+            audio_content_type(stored_name) is not None
+            or video_content_type(stored_name) is not None
+        ):
+            return _serve_inline_media(data, content_type, request.headers.get("range"))
         return Response(
             body=data,
             content_type=content_type,

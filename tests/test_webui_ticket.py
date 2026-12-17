@@ -37,7 +37,7 @@ from symphony_linear.state import StateManager, TicketStatus, load_state
 from symphony_linear.tracker import ReplyMetadata, TransitionTarget
 from symphony_linear.turn_activity import TurnActivity
 from symphony_linear.webui.server import WebUIServer
-from symphony_linear.webui.ticket import _reply_meta, entry_for
+from symphony_linear.webui.ticket import _reply_meta, build_entries, entry_for
 from tests.test_webui_server import (
     _config,
     _origin,
@@ -1366,6 +1366,20 @@ def test_a_reopened_ticket_accepts_a_reply_once_the_daemon_reaches_needs_input(
 class TestAgentReplyFiles:
     """An agent reply's attachments render inline or as a chip, never both."""
 
+    def test_a_description_linking_a_video_renders_one_player(self) -> None:
+        record = LocalFile(name="abc123-clip.mp4", original_name="clip.mp4", size=9)
+        ticket = LocalTicket(
+            id="SYM-1",
+            description="Watch [clip](/files/SYM-1/abc123-clip.mp4)",
+            files=[record],
+        )
+
+        entries = build_entries(ticket)
+
+        assert len(entries) == 1
+        assert entries[0].html.count("<video ") == 1
+        assert entries[0].files == ()
+
     def test_a_linked_image_is_not_repeated_as_a_chip(self) -> None:
         record = LocalFile(name="abc123-chart.png", original_name="chart.png", size=9)
         comment = LocalComment(
@@ -1398,6 +1412,39 @@ class TestAgentReplyFiles:
         # as an <img> and it has no player; the chip is the only way to hear it.
         assert [chip.name for chip in entry.files] == ["take.mp3"]
         assert entry.files[0].audio
+
+    def test_a_linked_video_is_not_repeated_as_a_chip(self) -> None:
+        record = LocalFile(name="abc123-clip.mp4", original_name="clip.mp4", size=9)
+        comment = LocalComment(
+            id="c-1",
+            body=("![clip](/files/SYM-1/abc123-clip.mp4)\n\n*Symphony · final*"),
+            kind="final",
+            files=[record],
+        )
+
+        entry = entry_for(comment, ticket_id="SYM-1")
+
+        assert entry.kind == "agent"
+        assert entry.files == ()
+
+    def test_a_linked_video_image_still_gets_its_chip(self) -> None:
+        record = LocalFile(name="abc123-clip.mp4", original_name="clip.mp4", size=9)
+        comment = LocalComment(
+            id="c-1",
+            body=(
+                "[![clip](/files/SYM-1/abc123-clip.mp4)](/elsewhere)"
+                "\n\n*Symphony · final*"
+            ),
+            kind="final",
+            files=[record],
+        )
+
+        entry = entry_for(comment, ticket_id="SYM-1")
+
+        # The video image is wrapped in another link, so the renderer leaves it
+        # as an <img> and it has no player; the chip is the only way to play it.
+        assert [chip.name for chip in entry.files] == ["clip.mp4"]
+        assert entry.files[0].video
 
     def test_an_unmentioned_file_still_gets_a_chip(self) -> None:
         record = LocalFile(name="abc123-notes.zip", original_name="notes.zip", size=9)

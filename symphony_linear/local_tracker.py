@@ -126,8 +126,8 @@ REPLY_FILES_NOTE = (
     "link or image whose target is the full path, e.g. "
     "![chart]({outbox}/chart.png). Other local paths do not work, repository "
     "paths included, so copy a repository file into {outbox} to attach it. "
-    "Outbox files are moved when the reply posts. Images show inline, audio files "
-    "(such as .mp3) play inline and .glb and .stl 3D models open in a viewer, so "
+    "Outbox files are moved when the reply posts. Images show inline, audio and "
+    "video files play inline and .glb and .stl 3D models open in a viewer, so "
     "use them where they help."
 )
 
@@ -243,6 +243,17 @@ _AUDIO_CONTENT_TYPES: dict[str, str] = {
     ".weba": "audio/webm",
 }
 
+#: Video types served inline so the browser's video element can play them.
+#: Like the other tables this is an extension allowlist; ``.webm`` and
+#: ``.weba`` stay separate (the latter is audio).
+_VIDEO_CONTENT_TYPES: dict[str, str] = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".ogv": "video/ogg",
+}
+
 #: The tracker's own upload URLs, as seen in a prompt/comment body.  Relative
 #: only: an absolute URL is never one of ours, whatever its path.  The shape
 #: is exactly what this tracker generates, so an unrelated ``/files/`` path is
@@ -285,6 +296,15 @@ def audio_content_type(stored_name: str) -> str | None:
     Nothing about the file's contents is consulted.
     """
     return _AUDIO_CONTENT_TYPES.get(os.path.splitext(stored_name)[1].lower())
+
+
+def video_content_type(stored_name: str) -> str | None:
+    """Return the inline video type for *stored_name*, or ``None``.
+
+    Only the allowlisted video extensions are recognised, case-insensitively.
+    Nothing about the file's contents is consulted.
+    """
+    return _VIDEO_CONTENT_TYPES.get(os.path.splitext(stored_name)[1].lower())
 
 
 def clean_original_name(value: str) -> str:
@@ -3390,8 +3410,11 @@ class LocalTracker:
         string is accepted; a query, fragment, percent-encoded alias or
         absolute URL is not ours.  The store's realpath containment and
         registration check are the security boundary for both untrusted
-        components.  The content type is decided from the stored name's
-        extension, exactly as serving decides it.
+        components.  The content type is the allowlisted image type for an image
+        extension and ``application/octet-stream`` otherwise (audio and video
+        included): this is the agent-attachment path, not the browser's inline
+        media serving, so only ``/files/...`` and the ``/api/v1`` download serve
+        audio and video media types.
         """
         match = upload_path(url)
         if match is None:

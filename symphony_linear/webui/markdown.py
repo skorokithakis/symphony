@@ -41,7 +41,11 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from markdown_it.utils import EnvType, OptionsDict
 
-from symphony_linear.local_tracker import audio_content_type, upload_path
+from symphony_linear.local_tracker import (
+    audio_content_type,
+    upload_path,
+    video_content_type,
+)
 from symphony_linear.webui.files import view_kind
 
 # One parser for the whole process.  Parsing and rendering keep no mutable
@@ -143,7 +147,7 @@ _MD.renderer.rules["code_block"] = _code_block_with_copy
 
 
 # ---------------------------------------------------------------------------
-# Audio players
+# Audio and video players
 # ---------------------------------------------------------------------------
 
 #: One audio player, with the same class names as ``audio_player`` in
@@ -159,16 +163,30 @@ _AUDIO_PLAYER = (
     "</span>"
 )
 
+#: One video player, mirroring the audio player's markup and class names; it
+#: matches ``video_player`` in ``_macros.html``.
+_VIDEO_PLAYER = (
+    '<span class="video">'
+    '<video controls preload="metadata" playsinline src="{url}"></video>'
+    '<span class="video-name">{name}</span>'
+    '<a class="video-dl" href="{url}" download>Download</a>'
+    "</span>"
+)
 
-def _audio_file_name(url: str | None) -> str | None:
-    """Return the stored name when *url* is one of our inline audio uploads.
+_PLAYERS = {"audio": _AUDIO_PLAYER, "video": _VIDEO_PLAYER}
+
+
+def _media_file(
+    url: str | None,
+) -> tuple[Literal["audio", "video"], str] | None:
+    """Return the media kind and stored name for one of our inline uploads.
 
     The URL is matched with ``local_tracker.upload_path``, the same strict rule
     the serving view and the markdown link helper use: only the canonical
     ``/files/<ticket>/<name>`` form counts, never an absolute URL or a
-    percent-encoded alias.  The extension decides whether it is audio, exactly
-    as the serving view decides, so a Markdown link can never promise a player
-    for a file the browser would download instead.
+    percent-encoded alias.  The extension decides whether it is audio or video,
+    exactly as the serving view decides, so a Markdown link can never promise a
+    player for a file the browser would download instead.
     """
     if url is None:
         return None
@@ -176,7 +194,11 @@ def _audio_file_name(url: str | None) -> str | None:
     if matched is None:
         return None
     stored_name = matched[1]
-    return stored_name if audio_content_type(stored_name) is not None else None
+    if audio_content_type(stored_name) is not None:
+        return "audio", stored_name
+    if video_content_type(stored_name) is not None:
+        return "video", stored_name
+    return None
 
 
 def _image_alt(image: Token) -> str:
@@ -191,17 +213,19 @@ def _image_alt(image: Token) -> str:
     return " ".join(text.split())
 
 
-def _audio_token(source: Token, url: str, label: str) -> Token:
-    """Build the inline token that renders one audio player.
+def _media_token(
+    source: Token, url: str, label: str, kind: Literal["audio", "video"]
+) -> Token:
+    """Build the inline token that renders one audio or video player.
 
     The token's content is assembled here from an escaped label and a URL that
-    :func:`_audio_file_name` has already matched against our own upload shape,
-    so it is the renderer's own output and never agent-authored HTML.  A
+    :func:`_media_file` has already matched against our own upload shape, so it
+    is the renderer's own output and never agent-authored HTML.  A
     ``html_inline`` token is still rendered verbatim even with ``html=False``,
     which is why this replacement happens after parsing and only here.
     """
     token = Token("html_inline", "", 0)
-    token.content = _AUDIO_PLAYER.format(
+    token.content = _PLAYERS[kind].format(
         url=html.escape(url, quote=True), name=html.escape(label)
     )
     token.level = source.level
@@ -221,12 +245,12 @@ def _link_close_index(children: Sequence[Token], start: int) -> int | None:
     return None
 
 
-def _replace_audio_media(children: list[Token]) -> list[Token]:
-    """Replace links and images that point at our audio uploads with players.
+def _replace_media_players(children: list[Token]) -> list[Token]:
+    """Replace links and images that point at our audio or video uploads.
 
     A Markdown link's label or an image's alt becomes the visible name, falling
     back to the stored file name when it is empty.  A target that does not match
-    our upload shape, points at a non-audio file, or sits in a code span or
+    our upload shape, points at a non-media file, or sits in a code span or
     fence never reaches this function and renders as it did before.  An image
     wrapped in a link to somewhere else is left alone: the player carries its
     own download link, so replacing it there would nest one anchor in another.
@@ -240,11 +264,12 @@ def _replace_audio_media(children: list[Token]) -> list[Token]:
         child = children[index]
         if child.type == "link_open":
             url = child.attrGet("href")
-            name = _audio_file_name(url)
-            close = _link_close_index(children, index) if name is not None else None
-            if url is not None and name is not None and close is not None:
+            media = _media_file(url)
+            close = _link_close_index(children, index) if media is not None else None
+            if url is not None and media is not None and close is not None:
                 label = " ".join(_inline_text(children[index + 1 : close]).split())
-                replaced.append(_audio_token(child, url, label or name))
+                kind, name = media
+                replaced.append(_media_token(child, url, label or name, kind))
                 index = close + 1
                 continue
             link_depth += 1
@@ -252,9 +277,12 @@ def _replace_audio_media(children: list[Token]) -> list[Token]:
             link_depth -= 1
         elif child.type == "image" and link_depth == 0:
             url = child.attrGet("src")
-            name = _audio_file_name(url)
-            if url is not None and name is not None:
-                replaced.append(_audio_token(child, url, _image_alt(child) or name))
+            media = _media_file(url)
+            if url is not None and media is not None:
+                kind, name = media
+                replaced.append(
+                    _media_token(child, url, _image_alt(child) or name, kind)
+                )
                 index += 1
                 continue
         replaced.append(child)
@@ -262,8 +290,8 @@ def _replace_audio_media(children: list[Token]) -> list[Token]:
     return replaced
 
 
-def _render_audio_media(tokens: list[Token]) -> None:
-    """Turn every audio upload link and image in *tokens* into a player.
+def _render_media_players(tokens: list[Token]) -> None:
+    """Turn every audio and video upload link and image into a player.
 
     The same visit also rewrites links to viewable documents (see
     :func:`_rewrite_view_links`).  Every inline token is visited, at any
@@ -272,7 +300,7 @@ def _render_audio_media(tokens: list[Token]) -> None:
     """
     for token in tokens:
         if token.type == "inline" and token.children:
-            token.children = _replace_audio_media(token.children)
+            token.children = _replace_media_players(token.children)
             _rewrite_view_links(token.children)
 
 
@@ -409,7 +437,7 @@ def render_markdown(text: str, *, copy_buttons: bool = True) -> str:
     """
     env: EnvType = {"code_copy": copy_buttons}
     tokens = _MD.parse(text, env)
-    _render_audio_media(tokens)
+    _render_media_players(tokens)
     return _MD.renderer.render(tokens, _MD.options, env)
 
 
@@ -1247,7 +1275,7 @@ def render_markdown_sections(text: str, anchor: str | None = None) -> str:
     question_list = _question_list_html(tokens, anchor) if anchor else ""
     levels = [level for token in tokens if (level := _heading_level(token)) is not None]
     if not levels:
-        _render_audio_media(tokens)
+        _render_media_players(tokens)
         return _MD.renderer.render(tokens, _MD.options, env) + question_list
 
     shallowest = min(levels)
@@ -1257,7 +1285,7 @@ def render_markdown_sections(text: str, anchor: str | None = None) -> str:
         if _heading_level(token) == shallowest
     ]
 
-    # Read every section's summary and body before replacing audio links with
+    # Read every section's summary and body before replacing media links with
     # players.  Word counts, previews and titles read the link's label through
     # the inline-text helper, which cannot see a player token; replacing first
     # would make an audio link vanish from its own section's summary.  The
@@ -1283,7 +1311,7 @@ def render_markdown_sections(text: str, anchor: str | None = None) -> str:
             )
         )
 
-    _render_audio_media(tokens)
+    _render_media_players(tokens)
 
     rendered: list[str] = [
         _MD.renderer.render(tokens[: starts[0]], _MD.options, env),

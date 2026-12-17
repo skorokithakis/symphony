@@ -17,12 +17,19 @@
 <span class="audio"><audio controls preload="metadata" src="{{ url }}"></audio><span class="audio-name">{{ name }}</span><a class="audio-dl" href="{{ url }}" download>Download</a></span>
 {%- endmacro %}
 
-{# Read-only files under a thread entry: images open the lightbox, audio gets
-    a player, a document the viewer can show opens as a page (``FileChip.url``
-    is then a /view/ address) and everything else is a download link.  The
-    stored file name is never shown; only the original name the user uploaded.
-    ``large`` turns the images into content-width previews; the agent reply
-    keeps the compact thumbnails. #}
+{# One video attachment, mirroring the audio player: ``.video``, ``.video-name``
+   and ``.video-dl`` also match the Markdown renderer's shape for a video link
+   in a message body; change the two together. #}
+{% macro video_player(url, name) -%}
+<span class="video"><video controls preload="metadata" playsinline src="{{ url }}"></video><span class="video-name">{{ name }}</span><a class="video-dl" href="{{ url }}" download>Download</a></span>
+{%- endmacro %}
+
+{# Read-only files under a thread entry: images open the lightbox, audio and
+    video get a player, a document the viewer can show opens as a page
+    (``FileChip.url`` is then a /view/ address) and everything else is a
+    download link.  The stored file name is never shown; only the original name
+    the user uploaded.  ``large`` turns the images into content-width previews;
+    the agent reply keeps the compact thumbnails. #}
 {% macro file_list(files, large=false) -%}
 {% if files %}
 <ul class="files{% if large %} files--large{% endif %}">
@@ -32,6 +39,8 @@
     <button class="thumb" type="button" data-lightbox="{{ f.url }}" aria-label="Open the image {{ f.name }}" title="{{ f.name }}"><img src="{{ f.url }}" alt="" loading="lazy"><span class="sr">{{ f.name }}</span></button>
     {% elif f.audio %}
     {{ audio_player(f.url, f.name) }}
+    {% elif f.video %}
+    {{ video_player(f.url, f.name) }}
     {% else %}
     <a class="file" href="{{ f.url }}">{{ file_icon() }}<span class="file-name">{{ f.name }}</span><span class="file-size">{{ f.size }}</span></a>
     {% endif %}

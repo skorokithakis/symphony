@@ -1456,42 +1456,48 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   is `Cache-Control: no-store` (it shows live secrets, behind the password
   inputs' Show toggle), the page sits behind the ordinary Basic auth with the
   same-origin check on its POST, and it is not a `/api/v1` route.
-- **Only registered uploads are readable, and only allowlisted image and
-  audio types are inline.** `LocalTicketStore.read_file` serves a name only
+- **Only registered uploads are readable, and only allowlisted image, audio
+  and video types are inline.** `LocalTicketStore.read_file` serves a name only
   when it appears in
   the ticket's `files`, its `pending_files` or a comment's `files`;
   `_contained_file` realpath-checks the ticket directory and rejects symlinks,
   and `/files/<ticket>/<stored-name>` is matched against the raw canonical
   string only, so percent-encoded aliases, queries, fragments and absolute
-  URLs are not served. Serving (the browser's `/files/...` and the `/api/v1`
-  download, through `files.media_type_and_disposition`) and
-  `LocalTracker.download_attachment` decide the type from the stored name's
-  extension: the `.png`, `.jpg`, `.jpeg`, `.gif` and `.webp` images and the
-  `.mp3`, `.m4a`, `.aac`, `.ogg`, `.oga`, `.opus`, `.wav`, `.flac` and
-  `.weba` audio types are inline, everything else is
+  URLs are not served. Only the browser's `/files/...` and the `/api/v1`
+  download, through `files.media_type_and_disposition`, decide the type from
+  the stored name's extension: the `.png`, `.jpg`, `.jpeg`, `.gif` and `.webp`
+  images, the `.mp3`, `.m4a`, `.aac`, `.ogg`, `.oga`, `.opus`, `.wav`, `.flac`
+  and `.weba` audio types, and the `.mp4`, `.m4v`, `.webm`, `.mov` and `.ogv`
+  video types are inline, everything else is
   `application/octet-stream` with `Content-Disposition: attachment`, because
   inline HTML or SVG from this origin would run with the user's Basic
-  credentials. `/files/...` honours one `Range: bytes=a-b`/`a-`/`-n` on inline
-  audio with a 206 and `Content-Range`, answers a start past the end with 416
-  and `Content-Range: bytes */<size>`, and sends the whole file for a
-  malformed or multi-range request; every inline audio response carries
-  `Accept-Ranges: bytes`. The `/api/v1` download and images ignore `Range`.
-  The client's file name is display metadata only; the stored
+  credentials. `LocalTracker.download_attachment`, the agent-attachment path,
+  returns only the allowlisted image type or `application/octet-stream`, audio
+  and video included; it never serves the audio or video media types.
+  `/files/...` honours one `Range: bytes=a-b`/`a-`/`-n` on inline audio and
+  video with a 206 and `Content-Range`, answers a start past the end
+  with 416 and `Content-Range: bytes */<size>`, and sends the whole file for a
+  malformed or multi-range request; every inline audio or video response
+  carries `Accept-Ranges: bytes`. The `/api/v1` download and images ignore
+  `Range`. The client's file name is display metadata only; the stored
   name is random-prefixed and sanitised by `stored_file_name`.
-  An audio file is shown as a player, never a download chip: `FileChip.audio`
-  marks it and `_macros.html`'s `audio_player` (used by `file_list`) renders
-  `<audio controls preload="metadata">`, the original name and an
-  `<a download>`, while `markdown._render_audio_media` replaces a link or image
-  whose target matches `upload_path` and whose name is an inline audio type
-  with the same `.audio` / `.audio-name` / `.audio-dl` markup (label from the
-  link text or alt, else the stored name). That is a token replacement made
-  after parsing, so `html=False` still holds and only the renderer emits the
-  `<audio>`; the URL is matched with the same strict rule the serving view
-  uses, so an absolute or encoded alias stays an ordinary link.
-  `ticket._file_chips` hides an audio chip whose `src` is already in the
-  rendered HTML, like an image chip, and the lightbox handler matches only
-  `.md img`, so it never hijacks a player. The page's CSP allows audio from
-  this origin alone (`media-src 'self'`).
+  An audio or video file is shown as a player, never a download chip:
+  `FileChip.audio` and `FileChip.video` mark it, and `_macros.html`'s
+  `audio_player` and `video_player` (both used by `file_list`) render
+  `<audio controls preload="metadata">` and
+  `<video controls preload="metadata" playsinline>`, the original name and an
+  `<a download>`, while `markdown._render_media_players` replaces a link or
+  image whose target matches `upload_path` and whose name is an inline audio or
+  video type with the same `.audio` / `.audio-name` / `.audio-dl` or `.video` /
+  `.video-name` / `.video-dl` markup (label from the link text or alt, else the
+  stored name). That is a token replacement made after parsing, so `html=False`
+  still holds and only the renderer emits the media element; the URL is matched
+  with the same strict rule the serving view uses, so an absolute or encoded
+  alias stays an ordinary link. `ticket._file_chips` hides an audio or video
+  chip whose `src` is already in the rendered HTML (under `<audio>` or
+  `<video>` respectively), like an image chip, and the lightbox handler matches
+  only `.md img`, so it never hijacks a player. The page's CSP allows media
+  from this origin alone (`media-src 'self'`).
 - **Text documents and 3D models open in a viewer page, and one rule decides
   which.**
   `files.view_kind` maps the stored name's extension to `markdown` (`.md`,

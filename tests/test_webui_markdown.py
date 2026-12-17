@@ -113,6 +113,44 @@ def test_raw_html_cannot_spell_an_audio_player() -> None:
     assert "&lt;audio" in rendered
 
 
+def test_a_video_upload_link_renders_a_player() -> None:
+    rendered = render_markdown("Watch [the clip](/files/SYM-1/abc123-clip.mp4).")
+
+    assert (
+        '<video controls preload="metadata" playsinline '
+        'src="/files/SYM-1/abc123-clip.mp4"></video>' in rendered
+    )
+    assert '<span class="video-name">the clip</span>' in rendered
+    assert (
+        '<a class="video-dl" href="/files/SYM-1/abc123-clip.mp4" download>'
+        "Download</a>" in rendered
+    )
+    # The player replaces the link; it is not nested inside one.
+    assert rendered.count("<a ") == 1
+
+
+def test_a_video_upload_image_uses_its_alt_as_the_label() -> None:
+    rendered = render_markdown("![the clip](/files/SYM-1/abc123-clip.mov)")
+
+    assert "<video " in rendered
+    assert '<span class="video-name">the clip</span>' in rendered
+    assert "<img" not in rendered
+
+
+def test_a_percent_encoded_video_alias_stays_a_plain_link() -> None:
+    rendered = render_markdown("[the clip](/files/SYM-1/abc123-clip%2Emp4)")
+
+    assert "<video" not in rendered
+    assert '<a href="/files/SYM-1/abc123-clip%2Emp4">the clip</a>' in rendered
+
+
+def test_raw_html_cannot_spell_a_video_player() -> None:
+    rendered = render_markdown('<video src="/files/SYM-1/abc123-clip.mp4"></video>')
+
+    assert "<video" not in rendered
+    assert "&lt;video" in rendered
+
+
 def test_sections_render_audio_players_too() -> None:
     rendered = render_markdown_sections(
         "# Listen\n\n[the take](/files/SYM-1/abc123-take.mp3)\n"
