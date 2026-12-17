@@ -1617,13 +1617,31 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
    list is inside the composer form, but its items are submit buttons for the
    hidden state forms, so they keep working with script off once shown. */
 .state-menu-wrap { position: relative; display: inline-flex; }
+/* The Change state menu opens rightwards from its button by default, because
+   without a Model select the button sits near the column's left edge: at
+   375 px its left edge is at 78 px (the composer's 12 px padding and 1 px
+   border, the tools row's -4 px margin, two 32 px icon buttons, a 1 px
+   separator and the phone's 2 px gaps), and a 10.5rem (168 px) menu anchored
+   right would start at 78 + 32 - 168 = -58 px, off the left of the screen.
+   The QA menu is wider (Back to Needs Input, 182.9 px), so it would reach
+   -72.9 px.  Anchored left, the menu ends at 78 + 168 = 246 px, or 260.9 px
+   for Back to Needs Input, inside the 375 px column.  On the 1000 px rail
+   layout the same right anchor would put the menu's left edge at 290 px
+   against the thread's 360 px edge.  The :has override below keeps the right
+   anchor when a Model select precedes the button, because the select pushes
+   the button to 194 px on a 375 px phone and the 182.9 px Back to Needs Input
+   menu anchored left would end at 376.9 px, past the viewport.  :has is used
+   rather than a script measurement because the "s" shortcut preview shows
+   this menu through CSS alone.  Adding another tool before the button would
+   change these numbers; the arithmetic is accepted as fragile. */
 .state-menu {
-  position: absolute; right: 0; bottom: calc(100% + var(--s2)); z-index: 3;
+  position: absolute; left: 0; right: auto; bottom: calc(100% + var(--s2)); z-index: 3;
   display: flex; flex-direction: column; gap: 2px;
   min-width: 10.5rem; padding: var(--s1);
   background: var(--surface); border: 1px solid var(--rule-2); border-radius: var(--r2);
   box-shadow: var(--shadow-2);
 }
+.composer-tools:has(.composer-model) .state-menu { left: auto; right: 0; }
 .state-menu[hidden] { display: none; }
 /* While an "s" sequence is armed, the closed menu is shown so its items'
    shortcut badges are visible; otherwise "s" gives no hint of the choices.
