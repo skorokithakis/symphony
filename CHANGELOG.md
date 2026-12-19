@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.14.0](https://github.com/skorokithakis/symphony/compare/v0.13.0...v0.14.0) (2026-12-19)
+
+
+### Features
+
+* Add MCP tools to attach files to a Draft through one-time upload URLs ([33cc9a9](https://github.com/skorokithakis/symphony/commit/33cc9a9a971edd4d13cbeae694319f294262560f))
+* Add per-installation agent instructions from the workspace AGENTS.md ([c9d00dc](https://github.com/skorokithakis/symphony/commit/c9d00dc02deadf06862a75d5b7e263531372078b))
+* Ask for confirmation before removing a project ([7492e91](https://github.com/skorokithakis/symphony/commit/7492e91fc6ad33960499f1ccc8bf7654cd71e97c))
+* Light 3D models with a soft studio environment ([4ed6518](https://github.com/skorokithakis/symphony/commit/4ed6518ab610330d858d04fcb64616eb96a3e8da))
+* Link to the project's secrets page from the ticket page ([25f43ab](https://github.com/skorokithakis/symphony/commit/25f43ab59d7e39fe4b66ac49109523e87710b715))
+* Migrate workspace state to SQLite (SYM-443) ([bb2f9af](https://github.com/skorokithakis/symphony/commit/bb2f9af7bc4590bebb1030fd3fd5589072094ce1))
+* Play uploaded video inline ([72567fc](https://github.com/skorokithakis/symphony/commit/72567fc6e8e0921700810ea10605e186d5aa4774))
+* Render STL files in the 3D model viewer ([bf30950](https://github.com/skorokithakis/symphony/commit/bf30950882399daf7706d402d59a12e134273132))
+* Show project names in neutral pills on ticket lists (SYM-570) ([a02e2b9](https://github.com/skorokithakis/symphony/commit/a02e2b9c887973503c098729239216a182904e7b))
+* Step through ticket images with the arrow keys in the lightbox ([1e5c251](https://github.com/skorokithakis/symphony/commit/1e5c2517d3a5740c1e6c6cfc6cf86eba4efdcdaf))
+
+
+### Bug Fixes
+
+* Keep the state menu inside the column on narrow screens ([0477d64](https://github.com/skorokithakis/symphony/commit/0477d64e529f5ceda2bfebbc7ab72291f8c42c39)), refs [#31](https://github.com/skorokithakis/symphony/issues/31)
+* Learn no default model from a fallback or a cancelled turn ([c751791](https://github.com/skorokithakis/symphony/commit/c751791b7fc5d0c4edd5e76c0d02254f2b8158c8))
+* Post every OpenCode response of a run and report stopped turns to the agent ([4c9d30e](https://github.com/skorokithakis/symphony/commit/4c9d30eca3f80ec226d653bba6d2dd0fec93d619))
+* Send the agent's default model when a ticket returns to Default (SYM-467) ([43df65b](https://github.com/skorokithakis/symphony/commit/43df65b1402b9df53be3a3d05c127a44fc47119a))
+* Stop OpenCode replies repeating themselves after a background wake ([14fa327](https://github.com/skorokithakis/symphony/commit/14fa3271e1d7ec192db7322ec79f6b2199462ebc))
+* Stop password managers offering logins on non-credential fields (SYM-458) ([c0b2019](https://github.com/skorokithakis/symphony/commit/c0b201929f4cb8bfd0ed2d29759574cb6a607fb0))
+
+
+### Reverts
+
+* Remove per-installation agent instructions ([8ebcde6](https://github.com/skorokithakis/symphony/commit/8ebcde6bf0d160eeddd618392f5bbb51200b9a10))
+
 ## [0.13.0](https://github.com/skorokithakis/symphony/compare/v0.12.4...v0.13.0) (2026-12-11)
 
 
