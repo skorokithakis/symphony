@@ -201,10 +201,29 @@ QA_SCRIPTS_NOTE = (
 )
 
 
+# Sent once on the first resume after a turn Symphony stopped before the
+# harness returned (a cancel, timeout, error or daemon restart).  Without this
+# the agent can believe a background job or subagent it started is still
+# running (SYM-560).  The wording promises only that the jobs and subagents
+# were stopped with the turn, not that nothing the turn started still runs:
+# work outside the sandbox's processes, such as containers, can survive.
+PREVIOUS_TURN_STOPPED_NOTE = (
+    "Your previous turn was stopped before it finished, and the background jobs "
+    "and subagents it started were stopped with it: start them again if you "
+    "still need their results."
+)
+
+
 def _with_secrets_note(text: str, secrets_file: str | None) -> str:
     if secrets_file is None:
         return text
     return f"{text}\n\n{SECRETS_FILE_NOTE}"
+
+
+def _with_previous_turn_stopped_note(text: str, previous_turn_unfinished: bool) -> str:
+    if not previous_turn_unfinished:
+        return text
+    return f"{text}\n\n{PREVIOUS_TURN_STOPPED_NOTE}"
 
 
 # A failed .symphony/setup does not stop a new ticket: the human gets the
@@ -2943,6 +2962,9 @@ class Orchestrator:
         # own configuration.  The mark is persisted before the harness starts
         # because a turn killed early may already have stored the model.
         ticket_state.model_override = model is not None
+        # Persisted before the harness starts, so a turn killed or interrupted
+        # before it returns leaves the mark set for the next resume.
+        ticket_state.previous_turn_unfinished = True
         # Agent takes a turn — re-arm the dirty-workspace guard.
         ticket_state.cleanup_refused_state = None
         if not recovering:
@@ -3063,6 +3085,8 @@ class Orchestrator:
                 self._state.upsert(ticket_state)
                 self._state.save()
             return
+
+        self._clear_previous_turn_unfinished(tid)
 
         if self._is_cancelled(tid):
             # The harness finished the turn, but the ticket was cancelled while
@@ -3346,8 +3370,12 @@ class Orchestrator:
                 self._state.upsert(ticket_state)
                 self._state.save()
 
+        rewritten_message = _with_previous_turn_stopped_note(
+            _with_secrets_note(rewritten_message, secrets_file),
+            ticket_state.previous_turn_unfinished,
+        )
         rewritten_message, reply_files = self._with_reply_files_note(
-            _with_secrets_note(rewritten_message, secrets_file), tmp_path
+            rewritten_message, tmp_path
         )
         rewritten_message = self._with_question_format_note(rewritten_message)
 
@@ -3390,6 +3418,10 @@ class Orchestrator:
             # the mark alone: it does not unpin anything.
             if model is not None:
                 ticket_state.model_override = True
+            # Persisted before the harness starts, so a turn killed or
+            # interrupted before it returns leaves the mark set for the next
+            # resume.
+            ticket_state.previous_turn_unfinished = True
             # Agent takes a turn — re-arm the dirty-workspace guard.
             ticket_state.cleanup_refused_state = None
             if replay_message is None:
@@ -3509,6 +3541,8 @@ class Orchestrator:
                 self._state.save()
             return
 
+        self._clear_previous_turn_unfinished(tid)
+
         if self._is_cancelled(tid):
             return
 
@@ -3571,6 +3605,21 @@ class Orchestrator:
     # ==================================================================
     # Shared helpers
     # ==================================================================
+
+    def _clear_previous_turn_unfinished(self, ticket_id: str) -> None:
+        """Clear the interrupted-turn mark once a harness call returns normally.
+
+        Reads and mutates the live entry under ``_state_lock`` and never
+        upserts: step-3 cleanup removes entries without holding the lock, so an
+        upsert could resurrect a cleaned-up ticket.
+        """
+        with self._state_lock:
+            state_entry = self._state.get(ticket_id)
+            if state_entry is None:
+                return
+            state_entry.previous_turn_unfinished = False
+            state_entry.updated_at = _iso_now()
+            self._state.save()
 
     def _salvage_cancelled_session(self, tid: str, session_id: str | None) -> None:
         """Keep a killed turn's session id so the next turn can resume it.

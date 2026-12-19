@@ -237,6 +237,61 @@ class TestAssembleFinalReply:
         result = _assemble_final_reply(events, "ses_test")
         assert result == "Closing reply."
 
+    def test_multiple_responses_are_posted_in_stream_order(self) -> None:
+        """A background wait that wakes the agent starts another response; both
+        responses' closing replies are posted in stream order."""
+        events = [
+            _make_text("First response."),
+            {
+                "type": "step_finish",
+                "sessionID": "ses_test",
+                "part": {"type": "step-finish", "reason": "stop"},
+            },
+            _background_wait(("shell", "sleep 1")),
+            {"type": "step_start", "sessionID": "ses_test", "part": {}},
+            _make_text("Narration before the tool."),
+            _make_tool_use(tool="bash", title="Running shell command"),
+            _make_text("Second response."),
+            {
+                "type": "step_finish",
+                "sessionID": "ses_test",
+                "part": {"type": "step-finish", "reason": "stop"},
+            },
+        ]
+        result = _assemble_final_reply(events, "ses_test")
+        assert result == "First response.\n\nSecond response."
+
+    def test_single_response_is_unchanged(self) -> None:
+        """A single-response stream with a stop finish keeps today's rule."""
+        events = [
+            _make_text("Let me check that for you."),
+            _make_tool_use(tool="bash", title="Running shell command"),
+            _make_text("Done."),
+            {
+                "type": "step_finish",
+                "sessionID": "ses_test",
+                "part": {"type": "step-finish", "reason": "stop"},
+            },
+        ]
+        assert _assemble_final_reply(events, "ses_test") == "Done."
+
+    def test_repeated_response_text_is_not_deduplicated(self) -> None:
+        events = [
+            _make_text("Ok."),
+            {
+                "type": "step_finish",
+                "sessionID": "ses_test",
+                "part": {"type": "step-finish", "reason": "stop"},
+            },
+            _make_text("Ok."),
+            {
+                "type": "step_finish",
+                "sessionID": "ses_test",
+                "part": {"type": "step-finish", "reason": "stop"},
+            },
+        ]
+        assert _assemble_final_reply(events, "ses_test") == "Ok.\n\nOk."
+
     def test_success_path_through_run_initial_returns_trimmed_reply(self) -> None:
         """The _execute success path uses the trimmed assembly end to end."""
         events = [
@@ -339,28 +394,69 @@ class TestStepExtraction:
         [
             json.dumps({"type": "step_start", "sessionID": "ses_main", "part": {}}),
             json.dumps({"type": "step_finish", "sessionID": "ses_main", "part": {}}),
+            json.dumps({"type": "text", "part": {"text": "   "}}),
             json.dumps(
                 {
                     "type": "background_wait",
                     "sessionID": "ses_main",
-                    "jobs": [{"id": "sh_0", "kind": "shell", "title": "sleep 400"}],
+                    "jobs": [],
                 }
             ),
-            json.dumps({"type": "text", "part": {"text": "   "}}),
             "not json",
             "null",
         ],
         ids=[
             "step_start",
             "step_finish",
-            "background_wait",
             "blank_text",
+            "empty_background_wait",
             "corrupt",
             "null",
         ],
     )
     def test_other_lines_are_not_steps(self, line: str) -> None:
         assert _step_from_line(line) is None
+
+    def test_background_wait_names_each_job(self) -> None:
+        step = _step_from_line(
+            json.dumps(
+                _background_wait(
+                    ("shell", "sleep 400"),
+                    ("subagent", "research the API"),
+                )
+            )
+        )
+
+        assert step == AgentStep(
+            kind="tool",
+            tool="waiting",
+            text="shell: sleep 400, subagent: research the API",
+        )
+
+    def test_background_wait_job_title_is_collapsed_and_cut(self) -> None:
+        step = _step_from_line(
+            json.dumps(_background_wait(("shell", "echo a\necho " + "x" * 500)))
+        )
+
+        assert step is not None
+        assert step.kind == "tool"
+        assert step.tool == "waiting"
+        assert "\n" not in step.text
+        assert len(step.text) <= 60
+        assert step.text.endswith("…")
+
+    def test_long_shell_job_does_not_hide_a_later_subagent(self) -> None:
+        step = _step_from_line(
+            json.dumps(
+                _background_wait(
+                    ("shell", "echo " + "x" * 500),
+                    ("subagent", "research the API"),
+                )
+            )
+        )
+
+        assert step is not None
+        assert step.text.endswith(", subagent: research the API")
 
     def test_run_initial_reports_steps_and_keeps_the_grace_stop(self) -> None:
         """The step hook and the background-wait grace share one line hook:
@@ -393,8 +489,10 @@ class TestStepExtraction:
             hook(json.dumps(_background_wait(("shell", "sleep 400"))))
             == _BACKGROUND_WAIT_GRACE_SECONDS
         )
-        # The wait line is not a step, so it added nothing.
-        assert len(steps) == 2
+        assert steps[-1] == AgentStep(
+            kind="tool", tool="waiting", text="shell: sleep 400"
+        )
+        assert len(steps) == 3
 
 
 # ---------------------------------------------------------------------------

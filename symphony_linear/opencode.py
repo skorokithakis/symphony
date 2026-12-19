@@ -124,9 +124,15 @@ Key observations:
 
   * :func:`_assemble_final_reply` (the trimmed reply, success path only)
     first drops events whose top-level ``sessionID`` differs from the main
-    session id, then keeps only the ``"text"`` segments that appear *after*
-    the last ``"tool_use"`` event — i.e. the assistant's closing reply.
-    If nothing survives (the turn ended on a tool call), it falls back to
+    session id.  A single ``opencode run`` process can hold several complete
+    responses: the main agent goes idle while background jobs run and is
+    woken for another response each time one finishes.  Each response ends at
+    a main-session ``step_finish`` whose ``part.reason`` is ``"stop"``, so the
+    events are split at those boundaries and each piece keeps only the
+    ``"text"`` segments that appear *after* its last ``"tool_use"`` event —
+    the assistant's closing reply for that response.  The surviving replies
+    are joined in stream order with a blank line, without deduplication.  If
+    nothing survives (every response ended on a tool call), it falls back to
     the full assembly, so the worst case equals the full trace.
 
 - ``stderr`` is empty on success; with ``--print-logs`` it carries the
@@ -150,12 +156,14 @@ Key observations:
 Steps
 -------------------------------------------------------------------------------
 
-While a turn runs, ``_step_from_line`` turns the two event types that describe
+While a turn runs, ``_step_from_line`` turns the event types that describe
 progress into one step each for the web UI: a ``text`` event carries the whole
-part once that part ends, and a ``tool_use`` event arrives when the tool has
+part once that part ends, a ``tool_use`` event arrives when the tool has
 finished, with the tool's name in ``part.tool`` and its summary built from
-``part.state.input``.  Everything else, including the tool's own output, is
-not a step.
+``part.state.input``, and a ``background_wait`` event becomes a ``waiting``
+tool step listing the kind and title of each job the run waits on, so an idle
+main agent with live jobs does not look frozen.  Everything else, including
+the tool's own output, is not a step.
 
 -------------------------------------------------------------------------------
 Context tokens
@@ -248,6 +256,11 @@ _BACKGROUND_WAIT_GRACE_SECONDS = 120.0
 # of characters long.  The stop line is one line in a tracker comment, so keep
 # it readable rather than pasting the whole script.
 _MAX_JOB_TITLE_LENGTH = 200
+
+# The waiting step lists every job on one line.  Cutting the joined list would
+# let one long shell command hide every later job, including the subagent the
+# human is waiting for, so each job's own label is cut before joining.
+_MAX_WAITING_JOB_LABEL_LENGTH = 60
 
 # Reporting the model costs a second sandboxed process after the turn already
 # finished, so it must never hold a ticket open for long.  Measured against
@@ -581,15 +594,20 @@ def _shell_job_titles(line: str) -> list[str] | None:
 def _step_from_line(line: str) -> AgentStep | None:
     """Return the step an OpenCode stdout line describes, or None.
 
-    Only ``text`` and ``tool_use`` are steps: text arrives once per part when
-    that part ends, and a tool call arrives once the tool has finished, so the
-    tool's own output never enters the list.  A missing or malformed shape is
-    simply not a step; :func:`symphony_linear.turn_activity.report_step`
-    guards the unexpected.
+    ``text``, ``tool_use`` and ``background_wait`` are steps: text arrives once
+    per part when that part ends, a tool call arrives once the tool has
+    finished so the tool's own output never enters the list, and a background
+    wait becomes one ``waiting`` tool step naming its jobs.  A missing or
+    malformed shape is simply not a step;
+    :func:`symphony_linear.turn_activity.report_step` guards the unexpected.
     """
-    # The hook runs for every line of a turn, and most are step_start,
-    # step_finish or background_wait; skip the JSON parse for those.
-    if '"text"' not in line and '"tool_use"' not in line:
+    # The hook runs for every line of a turn, and most are step_start or
+    # step_finish; skip the JSON parse for those.
+    if (
+        '"text"' not in line
+        and '"tool_use"' not in line
+        and '"background_wait"' not in line
+    ):
         return None
     try:
         event = json.loads(line)
@@ -597,17 +615,22 @@ def _step_from_line(line: str) -> AgentStep | None:
         return None
     if not isinstance(event, dict):
         return None
+
+    event_type = event.get("type")
+    if event_type == "background_wait":
+        return _waiting_step(event)
+
     part = event.get("part")
     if not isinstance(part, dict):
         return None
 
-    if event.get("type") == "text":
+    if event_type == "text":
         text = part.get("text")
         if not isinstance(text, str) or not text.strip():
             return None
         return AgentStep(kind="text", text=text)
 
-    if event.get("type") != "tool_use":
+    if event_type != "tool_use":
         return None
     tool = part.get("tool")
     if not isinstance(tool, str) or not tool:
@@ -615,6 +638,42 @@ def _step_from_line(line: str) -> AgentStep | None:
     state = part.get("state")
     arguments = state.get("input") if isinstance(state, dict) else None
     return AgentStep(kind="tool", tool=tool, text=tool_step_summary(arguments))
+
+
+def _waiting_step(event: dict) -> AgentStep | None:
+    """Return the ``waiting`` step a ``background_wait`` event describes.
+
+    The job list uses ``kind: title`` for every job kind, shell included, so a
+    human watching an idle turn can see what it waits on.  A job with no title
+    falls back to its id, and a job with neither contributes its kind alone.
+    Each label is collapsed to one line and cut at
+    ``_MAX_WAITING_JOB_LABEL_LENGTH`` before the labels are joined, so one
+    long job cannot hide the others; the joined list itself is not cut.
+    """
+    jobs = event.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        return None
+    labels: list[str] = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        kind = job.get("kind")
+        if not isinstance(kind, str) or not kind:
+            kind = "job"
+        title = job.get("title")
+        if not isinstance(title, str) or not title.strip():
+            title = job.get("id")
+        if isinstance(title, str) and title.strip():
+            label = f"{kind}: {title}"
+        else:
+            label = kind
+        collapsed = " ".join(label.split())
+        if len(collapsed) > _MAX_WAITING_JOB_LABEL_LENGTH:
+            collapsed = collapsed[: _MAX_WAITING_JOB_LABEL_LENGTH - 1] + "…"
+        labels.append(collapsed)
+    if not labels:
+        return None
+    return AgentStep(kind="tool", tool="waiting", text=", ".join(labels))
 
 
 def _single_line(text: str) -> str:
@@ -943,23 +1002,29 @@ def _assemble_final_reply(events: list[dict], session_id: str) -> str:
 
     The full :func:`_assemble_message` trace makes tracker comments hard to
     read — the reader must scroll past narration and tool titles to reach
-    the answer.  For a successful turn the comment is trimmed to the
-    assistant's closing reply:
+    the answer.  For a successful turn the comment holds the assistant's
+    closing reply for every response the run produced:
 
     * Events whose top-level ``sessionID`` is set and differs from
       *session_id* (subagent chatter) are dropped.
-    * Only ``"text"`` segments that appear *after* the last ``"tool_use"``
-      event are kept — anything said between tool calls is dropped.
+    * A response ends at a main-session ``step_finish`` event whose
+      ``part.reason`` is ``"stop"``.  One ``opencode run`` process can hold
+      several responses while background jobs wake the agent again.
+    * Within each response, only ``"text"`` segments that appear *after* the
+      last ``"tool_use"`` event are kept — anything said between tool calls
+      is dropped.
+    * The surviving responses are joined in stream order with a blank line,
+      without deduplicating repeated text.
 
-    If nothing survives (the turn ended on a tool call, or there was no
+    If nothing survives (every response ended on a tool call, or there was no
     text at all), fall back to :func:`_assemble_message` over the *full*
     event list, so the worst case equals the pre-trimming behaviour.
 
     Only the success path of :func:`_execute` uses this.  The timeout path
     keeps the full trace: it is the only diagnostic on a killed turn.
     """
-    # (a) Drop events whose top-level sessionID is set and differs from the
-    # main session id — this kills subagent chatter.
+    # Drop events whose top-level sessionID is set and differs from the main
+    # session id — this kills subagent chatter.
     filtered: list[dict] = []
     for event in events:
         if not isinstance(event, dict):
@@ -969,14 +1034,44 @@ def _assemble_final_reply(events: list[dict], session_id: str) -> str:
             continue
         filtered.append(event)
 
-    # (b) Find the last tool_use event so only text after it survives.
+    # Split into responses at each main-session stop boundary.  A
+    # step_finish with any other reason (for example "tool") continues the
+    # response it belongs to.
+    responses: list[list[dict]] = [[]]
+    for event in filtered:
+        responses[-1].append(event)
+        if _ends_response(event):
+            responses.append([])
+
+    replies: list[str] = []
+    for response in responses:
+        reply = _response_closing_text(response)
+        if reply:
+            replies.append(reply)
+
+    # Empty result → full assembly fallback.
+    if replies:
+        return "\n\n".join(replies)
+    return _assemble_message(events)
+
+
+def _ends_response(event: dict) -> bool:
+    """Return whether *event* is a main-session ``step_finish`` with reason stop."""
+    if event.get("type") != "step_finish":
+        return False
+    part = event.get("part")
+    return isinstance(part, dict) and part.get("reason") == "stop"
+
+
+def _response_closing_text(events: list[dict]) -> str:
+    """Return the text after the last ``tool_use`` in one response."""
     last_tool_use = -1
-    for i, event in enumerate(filtered):
+    for index, event in enumerate(events):
         if event.get("type") == "tool_use":
-            last_tool_use = i
+            last_tool_use = index
 
     segments: list[str] = []
-    for event in filtered[last_tool_use + 1 :]:
+    for event in events[last_tool_use + 1 :]:
         if event.get("type") != "text":
             continue
         part = event.get("part")
@@ -985,13 +1080,7 @@ def _assemble_final_reply(events: list[dict], session_id: str) -> str:
         text = part.get("text")
         if isinstance(text, str) and text:
             segments.append(text)
-
-    trimmed = "\n\n".join(segments).strip()
-
-    # (c) Empty result (turn ended on a tool call) → full assembly fallback.
-    if trimmed:
-        return trimmed
-    return _assemble_message(events)
+    return "\n\n".join(segments).strip()
 
 
 def _assemble_message(events: list[dict]) -> str:

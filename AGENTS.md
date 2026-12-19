@@ -488,9 +488,15 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   includes `sessionID`; that value is the main session and any event whose
   top-level `sessionID` differs is subagent chatter. The final assistant
   message is assembled differently per path: a *successful* turn is trimmed
-  to the closing reply (`_assemble_final_reply`: subagent-session events are
-  dropped, only `"text"` segments after the last `tool_use` event are kept,
-  and an empty result falls back to the full assembly), while the *timeout*
+  to the closing reply of every response in the run (`_assemble_final_reply`:
+  subagent-session events are dropped, events are split into responses at each
+  main-session `step_finish` whose `part.reason` is `"stop"`, each response
+  keeps only the `"text"` segments after its last `tool_use` event, and the
+  surviving replies are joined in stream order with a blank line without
+  deduplication; an empty result falls back to the full assembly). One
+  `opencode run` process can hold several responses because the main agent
+  goes idle while background jobs run and is woken for another response when
+  one finishes. The *timeout*
   path keeps the full `_assemble_message` trace — every `"text"` segment
   plus one `*tool title*` line per tool call — because it is the only
   diagnostic on a killed turn. Other event types are intentionally ignored.
@@ -1117,8 +1123,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   is neither counted nor revealed. Entries, the block and the working line sit
   in that order, so appended entries land above the steps; the cursor still
   follows the server's step numbers, because the removal is display only.
-  With OpenCode a tool line appears only when the tool ends and nothing
-  appears while a subagent works; pi and OMP report a tool when it starts.
+  With OpenCode a tool line appears only when the tool ends, nothing appears
+  while a subagent works, and a `background_wait` event adds one `waiting`
+  tool step naming the kind and title of each job the run waits on (each
+  label is cut at 60 characters, so a long shell command cannot hide a later
+  subagent; the list as a whole only meets the 2000-character step cut); pi
+  and OMP report a tool when it starts.
 - **Reply summaries are generated only from the post path.** With
   `webui.anthropic_api_key` set, `cli._create_tracker` passes
   `webui/summary.py`'s `agent_reply_hook` as `LocalTracker`'s optional
@@ -1985,6 +1995,27 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `misc/screenshots.py` ends every ticket framing with a two-pixel
   up-then-down scroll of the page's scroll container, so the captures never
   show the bar.
+- **A turn stopped before the harness returns is reported on the next
+  resume.** `TicketState.previous_turn_unfinished` (default `False`, no schema
+  change; on `TicketState` only, not `SessionRecord`) is set in the working
+  write of both pipelines, so it stays set after `AgentCancelled`,
+  `AgentTimeout`, `AgentError` and a daemon restart mid-turn. It is cleared by
+  `Orchestrator._clear_previous_turn_unfinished` (a live-entry write under
+  `_state_lock`, never an upsert) once a harness call returns normally. The
+  resume pipeline reads it while building the message, on the normal and the
+  restart-recovery replay path, and appends `PREVIOUS_TURN_STOPPED_NOTE`
+  (`orchestrator.py`), which tells the agent that the background jobs and
+  subagents the stopped turn started were stopped with it, before the
+  question-format note, which stays last; a normal turn then clears it so the
+  sentence is sent once. It is never stored
+  in a comment or shown in the UI, and the initial pipeline never sends it
+  because a new session has nothing to be wrong about. Accepted gaps: the
+  OpenCode shell-only grace stop is not covered (that turn's response did
+  finish), a turn cancelled between the working write and the harness
+  launch leaves the flag set, so the sentence is sent once although no agent
+  process ran, and in the unsandboxed trial a daemon killed without a clean
+  shutdown can leave the agent and its jobs running, so the sentence can be
+  false there.
 - **The web UI backend asks the agent to format questions, on every message.**
   `LocalTracker.question_format_note` returns `QUESTION_FORMAT_NOTE`, a fixed
   sentence telling the agent to put each question for the human in a

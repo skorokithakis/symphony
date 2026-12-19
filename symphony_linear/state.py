@@ -151,6 +151,14 @@ class TicketState(BaseModel):
         "or pipeline-thread death). Reset to 0 when a turn starts from "
         "genuinely new input; left alone (or incremented) by recovery re-runs",
     )
+    previous_turn_unfinished: bool = Field(
+        False,
+        description="True when the last agent turn did not return normally "
+        "(cancelled, timed out, failed, or the daemon restarted mid-turn). "
+        "The resume pipeline appends one sentence telling the agent that the "
+        "background jobs and subagents the stopped turn started were stopped "
+        "with it; cleared when a harness call returns normally",
+    )
     attachment_count: int = Field(
         0, description="Number of attachment files written so far for this ticket"
     )

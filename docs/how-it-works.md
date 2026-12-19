@@ -21,7 +21,11 @@ states. New tickets enter the **initial pipeline**:
 
 Tickets you've already replied to enter the **resume pipeline** instead:
 the daemon picks up the new human comments, resumes the configured agent's
-session, and posts the result.
+session, and posts the result. If the previous turn was stopped before it
+finished (cancelled, timed out, failed, or the daemon restarted mid-turn), the
+first resume message tells the agent that the background jobs and subagents
+the stopped turn started were stopped with it, so it knows to start any of
+them again that it still needs.
 
 Up to ten turns run in parallel across different tickets, with per-ticket
 serialisation so a single ticket never has two turns in flight. The agent
@@ -153,7 +157,9 @@ change.
   per tool call. Consecutive tool calls share one line, the newest call of the
   run. Only the web UI has this; Linear and GitHub do not. With OpenCode, a
   tool line appears only when the tool finishes, and nothing appears while a
-  subagent works; pi, OMP and Claude Code show a tool when it starts. The
+  subagent works, though a background wait shows a `waiting` line naming the
+  jobs the run waits on; pi, OMP and Claude Code show a tool when it starts.
+  The
   steps are kept in memory only while the turn runs: they disappear when it
   ends, and a daemon restart loses them.
 - **No email or webhook notifications.** The web UI marks unread tickets in the

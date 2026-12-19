@@ -43,6 +43,7 @@ from symphony_linear.opencode import (
     OpenCodeTimeout,
 )
 from symphony_linear.orchestrator import (
+    PREVIOUS_TURN_STOPPED_NOTE,
     SECRETS_FILE_NOTE,
     Orchestrator,
     _ActiveServe,
@@ -615,6 +616,40 @@ class TestNewTicketPipeline:
         assert kw.get("on_subprocess") is not None
         assert kw.get("auto_branch") is True  # global default
 
+    def test_previous_turn_unfinished_is_marked_while_running_and_cleared_on_return(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        seen: list[bool] = []
+
+        def run_initial(**_kwargs: Any) -> tuple[str, str, None]:
+            current = orchestrator._state.get("ticket-1")
+            assert current is not None
+            seen.append(current.previous_turn_unfinished)
+            return ("ses-abc", "Done!", None)
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as mock_clone,
+            mock.patch(
+                "symphony_linear.orchestrator.finalize_workspace"
+            ) as mock_finalize,
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config"
+            ) as mock_load_config,
+            mock.patch("symphony_linear.orchestrator.run_initial") as mock_run_initial,
+        ):
+            issue = self._setup_mocks(
+                mock_clone, mock_finalize, mock_load_config, mock_run_initial, linear
+            )
+            mock_run_initial.side_effect = run_initial
+            orchestrator._new_ticket_pipeline(issue)
+
+        assert seen == [True]
+        prompt = mock_run_initial.call_args.kwargs["prompt"]
+        assert PREVIOUS_TURN_STOPPED_NOTE not in prompt
+        ts = orchestrator._state.get("ticket-1")
+        assert ts is not None
+        assert ts.previous_turn_unfinished is False
+
     def test_failed_setup_runs_first_turn_with_error_in_prompt(
         self, orchestrator: Orchestrator, linear: FakeLinearClient
     ) -> None:
@@ -1159,6 +1194,7 @@ class TestNewTicketPipeline:
         assert ts.status == TicketStatus.failed
         assert ts.session_id == "ses_salvaged"
         assert ts.agent == "opencode"
+        assert ts.previous_turn_unfinished is True
 
     def test_cancelled_turn_persists_salvaged_session_id(
         self,
@@ -1192,6 +1228,7 @@ class TestNewTicketPipeline:
         assert state_entry.session_id == "ses-cancelled"
         assert state_entry.agent == "opencode"
         assert state_entry.status == TicketStatus.working
+        assert state_entry.previous_turn_unfinished is True
         assert ("ticket-1", "Needs Input") not in linear.calls.get(
             "transition_to_state", []
         )
@@ -2786,6 +2823,103 @@ class TestResumePipeline:
         updated = orchestrator._state.get("ticket-1")
         assert updated is not None
         assert updated.model_override is False
+
+    def test_previous_turn_unfinished_is_marked_while_running_and_cleared_on_return(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        state_mgr: StateManager,
+    ) -> None:
+        ts = self._make_ts()
+        orchestrator._state.upsert(ts)
+        linear.set_response("list_comments_since", [_make_comment("c1", "Fix please")])
+        seen: list[bool] = []
+
+        def run_resume(**_kwargs: Any) -> tuple[str, None]:
+            current = orchestrator._state.get("ticket-1")
+            assert current is not None
+            seen.append(current.previous_turn_unfinished)
+            return ("Done!", None)
+
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", side_effect=run_resume
+        ):
+            orchestrator._resume_pipeline(ts)
+
+        assert seen == [True]
+        state_mgr.load()
+        updated = state_mgr.get("ticket-1")
+        assert updated is not None
+        assert updated.previous_turn_unfinished is False
+
+    @pytest.mark.parametrize("stop", ["cancelled", "timed-out", "failed"])
+    def test_next_resume_reports_the_previous_stopped_turn(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        state_mgr: StateManager,
+        stop: str,
+    ) -> None:
+        error: Exception = {
+            "cancelled": OpenCodeCancelled("cancelled", session_id="ses-abc"),
+            "timed-out": OpenCodeTimeout(
+                "timeout", reason="produced no output for 1200s"
+            ),
+            "failed": OpenCodeError("failed"),
+        }[stop]
+        ts = self._make_ts()
+        orchestrator._state.upsert(ts)
+        linear.set_response("list_comments_since", [_make_comment("c1", "Go")])
+        with mock.patch("symphony_linear.orchestrator.run_resume", side_effect=error):
+            orchestrator._resume_pipeline(ts)
+
+        stopped = orchestrator._state.get("ticket-1")
+        assert stopped is not None
+        assert stopped.previous_turn_unfinished is True
+        state_mgr.load()
+        stopped = state_mgr.get("ticket-1")
+        assert stopped is not None
+        assert stopped.previous_turn_unfinished is True
+
+        linear.set_response("list_comments_since", [_make_comment("c2", "Again")])
+        with (
+            mock.patch.object(
+                LinearTracker, "question_format_note", QUESTION_FORMAT_NOTE
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+            ) as next_run,
+        ):
+            orchestrator._resume_pipeline(stopped)
+        message = next_run.call_args.kwargs["message"]
+        assert PREVIOUS_TURN_STOPPED_NOTE in message
+        assert message.endswith(f"\n\n{QUESTION_FORMAT_NOTE}")
+        state_mgr.load()
+        cleared = state_mgr.get("ticket-1")
+        assert cleared is not None
+        assert cleared.previous_turn_unfinished is False
+
+    def test_previous_turn_stopped_note_is_sent_once(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        ts = self._make_ts(previous_turn_unfinished=True)
+        orchestrator._state.upsert(ts)
+        linear.set_response("list_comments_since", [_make_comment("c1", "First")])
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+        ) as first:
+            orchestrator._resume_pipeline(ts)
+        assert PREVIOUS_TURN_STOPPED_NOTE in first.call_args.kwargs["message"]
+
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.previous_turn_unfinished is False
+        linear.set_response("list_comments_since", [_make_comment("c2", "Second")])
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+        ) as second:
+            orchestrator._resume_pipeline(updated)
+        assert PREVIOUS_TURN_STOPPED_NOTE not in second.call_args.kwargs["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -5671,6 +5805,23 @@ class TestRerunInterruptedTurn:
         # The replay path fixed its input via a fresh baseline fetch: the
         # turn marker is the newest comment id at that moment.
         assert orchestrator._turn_input_marker.get("ticket-1") == "cmt-new"
+
+    def test_replay_includes_previous_turn_stopped_note(
+        self, orchestrator: Orchestrator, linear: FakeLinearClient
+    ) -> None:
+        self._add_working(orchestrator, previous_turn_unfinished=True)
+        linear.set_response(
+            "list_comments_since", [_make_comment("cmt-new", "please continue")]
+        )
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+        ) as m_run_resume:
+            orchestrator._rerun_interrupted_turn(
+                orchestrator._state.get("ticket-1"), _make_issue()
+            )
+        msg = m_run_resume.call_args.kwargs["message"]
+        assert PREVIOUS_TURN_STOPPED_NOTE in msg
+        assert msg.index("please continue") < msg.index(PREVIOUS_TURN_STOPPED_NOTE)
 
     def test_resume_rerun_resolves_model_from_labels(
         self, orchestrator: Orchestrator, linear: FakeLinearClient
