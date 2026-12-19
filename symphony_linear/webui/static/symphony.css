@@ -30,6 +30,8 @@
   --ink: #17172b;          /* text, primary button */
   --ink-2: #42425a;        /* secondary text */
   --ink-3: #5b5b74;        /* muted text */
+  --pill-bg: #dfe0ed;      /* neutral metadata pill fill */
+  --pill-ink: #17172b;     /* text on the neutral pill, stronger than --ink-2 */
   --accent: #ff9838;       /* attention: Needs Input, unread, warnings. Fill only, never text. */
   --on-accent: #1f1305;
   --danger: #a3301e;       /* errors and destructive actions */
@@ -107,6 +109,8 @@
     --ink: #dfdfee;
     --ink-2: #ababc2;
     --ink-3: #8c8ca5;
+    --pill-bg: #303047;
+    --pill-ink: #ececf9;
     --accent: #ff9838;
     --on-accent: #1f1305;
     --danger: #f29480;
@@ -138,6 +142,8 @@
   --ink: #dfdfee;
   --ink-2: #ababc2;
   --ink-3: #8c8ca5;
+  --pill-bg: #303047;
+  --pill-ink: #ececf9;
   --accent: #ff9838;
   --on-accent: #1f1305;
   --danger: #f29480;
@@ -599,11 +605,26 @@ body.sym { min-height: 100svh; }
   background: var(--accent); color: var(--on-accent);
 }
 .row-sub {
-  grid-area: sub; min-width: 0;
-  display: flex; flex-wrap: wrap; column-gap: var(--s3);
+  grid-area: sub; min-width: 0; align-self: last baseline;
+  display: flex; flex-wrap: wrap; align-items: last baseline; column-gap: var(--s3); row-gap: var(--s1);
   font: 400 var(--t-xs)/1.5 var(--font-mono); color: var(--ink-2);
 }
-.row-time { grid-area: time; align-self: end; font: 400 var(--t-xs)/1.5 var(--font-mono); color: var(--ink-3); white-space: nowrap; }
+/* A quiet neutral pill separates the project name from the id and the flags
+   without competing with the ticket title.  It fits its own text in the wide
+   row, wraps inside the pill on a narrow row, and is capped at the cell so a
+   long name cannot push the row sideways.  The radius is half a single-line
+   pill's height, so one line stays fully round and a wrapped label stays a
+   rounded rectangle instead of a lozenge. */
+.row-repo {
+  justify-self: start;
+  max-width: 100%; min-width: 0;
+  padding: 3px 6px;
+  border-radius: 12px;
+  background: var(--pill-bg); color: var(--pill-ink);
+  font: 600 var(--t-xs)/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.row-time { grid-area: time; align-self: last baseline; font: 400 var(--t-xs)/1.5 var(--font-mono); color: var(--ink-3); white-space: nowrap; }
 .row-flag { color: var(--ink); }
 .row-flag--failed { color: var(--danger); font-weight: 600; }
 
@@ -640,7 +661,8 @@ body.sym { min-height: 100svh; }
   .row-flag { grid-area: flag; font: 400 var(--t-xs)/1.5 var(--font-mono); }
   .row-flag--failed { font-weight: 600; }
   .row-repo {
-    grid-area: repo; font: 400 var(--t-xs)/1.5 var(--font-mono); color: var(--ink-2);
+    grid-area: repo;
+    padding: 3px 8px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .row-time { align-self: baseline; text-align: right; }
@@ -688,9 +710,18 @@ body.sym { min-height: 100svh; }
   .row--search .row-repo,
   .row--search .row-flag { grid-area: auto; }
   .row--search .row-repo {
+    padding: 3px 6px;
     overflow: visible; text-overflow: clip; white-space: normal;
   }
-  .row--search .row-time { align-self: end; text-align: initial; }
+  .row--search .row-time { align-self: last baseline; text-align: initial; }
+}
+/* A ticket with no project keeps the row-repo slot and its truncation, but
+   its "No project" fallback reads as plain metadata rather than a pill. */
+.row-repo.row-repo--plain {
+  padding: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-weight: 400;
 }
 
 /* ---------- 7. Ticket page: header ---------- */

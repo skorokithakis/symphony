@@ -461,6 +461,24 @@ class TestHomePage:
         )
         assert saved_header in ticket_body.decode()
 
+    def test_no_project_fallback_is_plain_but_a_project_named_no_project_is_a_pill(
+        self, tmp_path: Path
+    ) -> None:
+        with _running_server(tmp_path) as (port, tracker, _state):
+            tracker.store.add_repo("https://github.com/acme/unnamed.git", "No project")
+            tracker.store.create_started_draft(
+                title="Named project", repo="https://github.com/acme/unnamed.git"
+            )
+            tracker.store.create_started_draft(title="No project", repo="")
+            _status, _headers, body = _request(port, "GET", "/")
+
+        text = body.decode()
+        assert '<span class="row-repo row-repo--plain">No project</span>' in text
+        assert (
+            '<span class="row-repo" title="https://github.com/acme/unnamed.git">'
+            "No project</span>" in text
+        )
+
     def test_failed_status_and_setup_error_use_failed_variant(
         self, tmp_path: Path
     ) -> None:
