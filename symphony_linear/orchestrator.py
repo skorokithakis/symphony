@@ -267,15 +267,31 @@ def _tidy_setup_failure(error: str) -> str:
     return "…" + cleaned[-_SETUP_FAILURE_MAX_CHARS:]
 
 
-def _build_initial_prompt(title: str, description: str | None) -> str:
+def _build_initial_prompt(title: str, description: str | None, agent: str) -> str:
     desc = description.strip() if description else "(no description)"
+    if agent == "opencode":
+        # Only OpenCode posts every response of a run joined together
+        # (opencode._assemble_final_reply); Claude Code posts its last result
+        # event and pi/OMP their last turn_end, so their prompt keeps the
+        # single-message rule. Telling OpenCode otherwise makes an agent woken
+        # by a background job restate its whole answer.
+        reply_rule = (
+            "Text between tool calls is dropped, but each reply you finish is "
+            "posted. If you are woken again in the same turn, for example by a "
+            "finished subagent or background job, your new reply is posted after "
+            "the earlier one, so do not repeat it; say only what is new."
+        )
+    else:
+        reply_rule = (
+            "Only your last message is posted. Anything you say between tool "
+            "calls is dropped, so put the whole answer in your final message — "
+            "do not spread it across the turn."
+        )
     return (
         "You're working on a Linear ticket. Anything you say will be posted as a "
         "comment on the ticket. The human will reply by commenting on the ticket, "
         "and their replies will be delivered to you as user messages. There's no "
-        "other way to talk to them. Only your last message is posted. Anything you "
-        "say between tool calls is dropped, so put the whole answer in your final "
-        "message — do not spread it across the turn.\n\n"
+        f"other way to talk to them. {reply_rule}\n\n"
         "You are running on the human's own machine, with their home directory "
         "readable. Unless the ticket actually calls for it, don't read files "
         "that usually hold secrets — credential and token files, environment "
@@ -2933,7 +2949,9 @@ class Orchestrator:
                 self._state.upsert(ticket_state)
                 self._state.save()
 
-        prompt = _build_initial_prompt(issue.title, rewritten_description)
+        prompt = _build_initial_prompt(
+            issue.title, rewritten_description, self._config.agent
+        )
         if prepared.setup_failure is not None:
             prompt += (
                 f"\n\n---\n\n{_build_setup_failure_section(prepared.setup_failure)}"

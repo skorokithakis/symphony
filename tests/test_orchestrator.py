@@ -48,6 +48,7 @@ from symphony_linear.orchestrator import (
     Orchestrator,
     _ActiveServe,
     _IGNORED_COMMENT_BODY,
+    _build_initial_prompt,
     _format_comments_message,
     _tidy_setup_failure,
     _agent_callables,
@@ -319,6 +320,28 @@ class TestAgentCallables:
     def test_unknown_agent_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="Unsupported coding agent"):
             _agent_callables("other")
+
+
+class TestBuildInitialPrompt:
+    def test_opencode_is_told_each_reply_is_posted_without_repeating(self) -> None:
+        prompt = _build_initial_prompt("Title", "Desc", "opencode")
+        assert (
+            "Text between tool calls is dropped, but each reply you finish is "
+            "posted. If you are woken again in the same turn, for example by a "
+            "finished subagent or background job, your new reply is posted after "
+            "the earlier one, so do not repeat it; say only what is new."
+        ) in prompt
+        assert "Only your last message is posted." not in prompt
+
+    @pytest.mark.parametrize("agent", ["omp", "pi", "claude"])
+    def test_other_agents_keep_the_single_message_rule(self, agent: str) -> None:
+        prompt = _build_initial_prompt("Title", "Desc", agent)
+        assert (
+            "Only your last message is posted. Anything you say between tool "
+            "calls is dropped, so put the whole answer in your final message — "
+            "do not spread it across the turn."
+        ) in prompt
+        assert "each reply you finish is posted" not in prompt
 
 
 # ---------------------------------------------------------------------------

@@ -259,7 +259,7 @@ class TestAssembleFinalReply:
             },
         ]
         result = _assemble_final_reply(events, "ses_test")
-        assert result == "First response.\n\nSecond response."
+        assert result == "First response.\n\n---\n\nSecond response."
 
     def test_single_response_is_unchanged(self) -> None:
         """A single-response stream with a stop finish keeps today's rule."""
@@ -290,7 +290,7 @@ class TestAssembleFinalReply:
                 "part": {"type": "step-finish", "reason": "stop"},
             },
         ]
-        assert _assemble_final_reply(events, "ses_test") == "Ok.\n\nOk."
+        assert _assemble_final_reply(events, "ses_test") == "Ok.\n\n---\n\nOk."
 
     def test_success_path_through_run_initial_returns_trimmed_reply(self) -> None:
         """The _execute success path uses the trimmed assembly end to end."""

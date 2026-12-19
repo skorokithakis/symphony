@@ -492,7 +492,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   subagent-session events are dropped, events are split into responses at each
   main-session `step_finish` whose `part.reason` is `"stop"`, each response
   keeps only the `"text"` segments after its last `tool_use` event, and the
-  surviving replies are joined in stream order with a blank line without
+  surviving replies are joined in stream order with a horizontal rule without
   deduplication; an empty result falls back to the full assembly). One
   `opencode run` process can hold several responses because the main agent
   goes idle while background jobs run and is woken for another response when

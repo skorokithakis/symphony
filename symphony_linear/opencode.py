@@ -131,7 +131,7 @@ Key observations:
     events are split at those boundaries and each piece keeps only the
     ``"text"`` segments that appear *after* its last ``"tool_use"`` event —
     the assistant's closing reply for that response.  The surviving replies
-    are joined in stream order with a blank line, without deduplication.  If
+    are joined in stream order with a horizontal rule, without deduplication.  If
     nothing survives (every response ended on a tool call), it falls back to
     the full assembly, so the worst case equals the full trace.
 
@@ -1013,8 +1013,8 @@ def _assemble_final_reply(events: list[dict], session_id: str) -> str:
     * Within each response, only ``"text"`` segments that appear *after* the
       last ``"tool_use"`` event are kept — anything said between tool calls
       is dropped.
-    * The surviving responses are joined in stream order with a blank line,
-      without deduplicating repeated text.
+    * The surviving responses are joined in stream order with a horizontal
+      rule (``"\\n\\n---\\n\\n"``), without deduplicating repeated text.
 
     If nothing survives (every response ended on a tool call, or there was no
     text at all), fall back to :func:`_assemble_message` over the *full*
@@ -1051,7 +1051,7 @@ def _assemble_final_reply(events: list[dict], session_id: str) -> str:
 
     # Empty result → full assembly fallback.
     if replies:
-        return "\n\n".join(replies)
+        return "\n\n---\n\n".join(replies)
     return _assemble_message(events)
 
 
