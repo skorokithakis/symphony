@@ -429,6 +429,16 @@ class TestTicketPage:
         assert script.search(finished) is not None
         assert 'id="note-count"' not in finished
 
+    def test_the_ticket_page_is_not_cached(self, tmp_path: Path) -> None:
+        # The page embeds one-time send tokens; a cached copy restored after
+        # Back would carry tokens the server has already accepted.
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = _ticket(tracker.store)
+            status, headers, _body = _request(port, "GET", f"/tickets/{ticket.id}")
+
+        assert status == 200
+        assert headers["Cache-Control"] == "no-store"
+
     def test_draft_redirects_to_the_editor(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = tracker.store.create_draft(description="draft")

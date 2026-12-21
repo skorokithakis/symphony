@@ -1191,7 +1191,10 @@ def ticket_page(request: Request) -> Response:
             dictation_enabled=request.app.dictation_enabled,
             speech_enabled=request.app.speech_enabled,
             push_public_key=request.app.push_public_key,
-        )
+        ),
+        # The page carries one-time send tokens; a cached copy restored after
+        # Back would hold tokens the server has already accepted.
+        headers=(("Cache-Control", "no-store"),),
     )
 
 

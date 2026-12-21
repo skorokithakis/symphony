@@ -349,8 +349,9 @@
     toneAudio.load();
   };
 
-  /* Every JSON request has a deadline.  A request that never settles would
-   * otherwise hold the single-flight polling, autosave or Send forever; on
+  /* Every JSON request has a deadline, and it runs until the response body
+   * has been read as well as until the headers arrive: a stalled body would
+   * otherwise hold the single-flight polling, autosave or Send forever.  On
    * timeout it fails like any network error and the retry / "Connection
    * lost" paths take over.  File uploads do not use this helper: a 50 MB
    * upload on a phone may legitimately take longer. */
@@ -410,9 +411,13 @@
     return fetch(url, options)
       .then(function (response) {
         // Compare before the caller parses or describes the body: the restart
-        // is worth acting on even when the response is an error.
+        // is worth acting on even when the response is an error.  The body
+        // read happens here, inside the deadline.
         noteBuild(response);
-        return response;
+        if (!response.ok) {
+          return describeError(response);
+        }
+        return response.json();
       })
       .catch(function (error) {
         if (error && error.name === "AbortError") {
@@ -428,7 +433,10 @@
   function describeError(response) {
     return response
       .json()
-      .catch(function () {
+      .catch(function (error) {
+        if (error && error.name === "AbortError") {
+          throw new Error("The request timed out.");
+        }
         return {};
       })
       .then(function (payload) {
@@ -443,11 +451,6 @@
     return fetchJSON(url, {
       headers: { Accept: "application/json" },
       cache: "no-store",
-    }).then(function (response) {
-      if (!response.ok) {
-        return describeError(response);
-      }
-      return response.json();
     });
   };
 
@@ -460,11 +463,6 @@
       },
       cache: "no-store",
       body: JSON.stringify(payload),
-    }).then(function (response) {
-      if (!response.ok) {
-        return describeError(response);
-      }
-      return response.json();
     });
   };
 

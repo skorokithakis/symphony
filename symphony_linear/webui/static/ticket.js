@@ -102,6 +102,17 @@
   var stateSendDisabled = false;
   var retryFlag = main.getAttribute("data-retry-flag") === "1";
 
+  /* Fresh tokens per page load, held here rather than read from the hidden
+   * inputs: a page restored from the HTTP cache after Back holds tokens the
+   * server already accepted, so its next Send would be dropped as a duplicate.
+   * The hidden inputs stay for the no-JavaScript form posts. */
+  var sendToken = newSendToken();
+  var retryToken = newSendToken();
+  /* The alert element the current retryToken was last used for, so a new
+   * error alert gets its own token while a retry after a lost response on the
+   * same alert reuses it. */
+  var retryTokenAlert = undefined;
+
   /* Fragments compared across the initial DOM and the poll's raw template
      markup must be serialized the same way: the browser turns a bare
      attribute such as `hidden` into `hidden=""`, so comparing raw markup with
@@ -699,6 +710,20 @@
 
   /* ---------- sending ---------- */
 
+  /* The reply endpoint accepts any unused client token, so the page mints its
+   * own; the daemon stores the accepted ones to make a retried request a
+   * duplicate instead of a second comment.  24 random bytes keep it far under
+   * the server's 200-character cap. */
+  function newSendToken() {
+    var bytes = new Uint8Array(24);
+    window.crypto.getRandomValues(bytes);
+    var token = "";
+    for (var index = 0; index < bytes.length; index += 1) {
+      token += bytes[index].toString(16).padStart(2, "0");
+    }
+    return token;
+  }
+
   function sendButton() {
     return document.getElementById("act-send");
   }
@@ -909,8 +934,7 @@
     draftDirty = false;
     draftQueued = false;
     var model = chosenModel();
-    var tokenField = composer.querySelector('input[name="token"]');
-    var token = tokenField ? tokenField.value : "";
+    var token = sendToken;
     // Keep the first text and the reply it answered for this token across
     // retries, so a duplicate response retires the reply that actually
     // committed rather than whatever reply is on screen now.
@@ -921,7 +945,6 @@
       sendAttempt && sendAttempt.token === token
         ? sendAttempt.replyId
         : currentReply;
-    sendAttempt = { token: token, text: firstText, replyId: attemptReply };
 
     // Let an in-flight autosave finish first: the server clears the draft as
     // part of sending, and a late save must not put the sent text back.
@@ -933,13 +956,16 @@
          * check that Send still exists right before the request.  It is
          * disabled by this very send, so only its presence is meaningful. */
         if (!sendButton()) {
-          sendAttempt = null;
           draftDirty = true;
           return null;
         }
+        // Recorded only now, right before a request is really made: an
+        // attempt stopped here must not make a later Send of edited text
+        // treat that edited text as the one that committed.
+        sendAttempt = { token: token, text: firstText, replyId: attemptReply };
         var payload = {
           body: body,
-          token: tokenField ? tokenField.value : "",
+          token: token,
         };
         if (model !== null) {
           payload.model = model;
@@ -989,10 +1015,10 @@
           pendingList.innerHTML = "";
           pendingList.hidden = true;
         }
-        if (tokenField && data && data.token) {
+        if (data && data.token) {
           // Never reuse an accepted token: the next reply would be dropped as
           // a duplicate of this one.
-          tokenField.value = data.token;
+          sendToken = data.token;
         }
         sendAttempt = null;
         Sym.clearError();
@@ -1047,8 +1073,14 @@
     if (button && button.disabled) {
       return;
     }
-    var tokenField = composer.querySelector('input[name="retry_token"]');
-    var payload = { retry_token: tokenField ? tokenField.value : "" };
+    /* Retry tokens belong to the alert that used them: a newer alert is a new
+     * failure and must not replay an older alert's token, which the server
+     * would treat as a duplicate of a retry whose response was lost. */
+    if (retryTokenAlert !== alert) {
+      retryToken = newSendToken();
+      retryTokenAlert = alert;
+    }
+    var payload = { retry_token: retryToken };
     var model = chosenModel();
     if (model !== null) {
       payload.model = model;
@@ -1057,8 +1089,8 @@
     applyBusyState();
     sendInFlight = Sym.postJSON(retryUrl, payload)
       .then(function (data) {
-        if (tokenField && data && data.retry_token) {
-          tokenField.value = data.retry_token;
+        if (data && data.retry_token) {
+          retryToken = data.retry_token;
         }
         Sym.clearError();
         // This alert has had its retry; a poll that still reports the failed
