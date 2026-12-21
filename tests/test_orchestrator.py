@@ -10693,7 +10693,7 @@ class TestProjectlessTickets:
         assert kwargs["secrets_file"] is None
         prompt = kwargs["prompt"]
         assert PROJECTLESS_WORKSPACE_NOTE in prompt
-        assert "Do not clone, commit or push" in prompt
+        assert "Do not push anything without" in prompt
         assert SECRETS_FILE_NOTE not in prompt
         assert QA_SCRIPTS_NOTE not in prompt
         assert "repository paths included" not in prompt
@@ -10734,7 +10734,7 @@ class TestProjectlessTickets:
         assert Path(kwargs["workspace_path"]).resolve() == repo_dir.resolve()
         message = kwargs["message"]
         assert PROJECTLESS_WORKSPACE_NOTE in message
-        assert "Do not clone, commit or push" in message
+        assert "Do not push anything without" in message
         assert SECRETS_FILE_NOTE not in message
         assert "repository paths included" not in message
         stored = state_mgr.get(ticket.id)

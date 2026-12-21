@@ -218,8 +218,8 @@ PREVIOUS_TURN_STOPPED_NOTE = (
 
 PROJECTLESS_WORKSPACE_NOTE = (
     "This ticket has no repository: you are working directly in this ticket's "
-    "own working directory, which is preserved between turns. Do not clone, "
-    "commit or push, and do not run Git commands."
+    "own working directory, which is preserved between turns. Do not push "
+    "anything without the human's explicit confirmation."
 )
 
 _PROJECTLESS_REPLY_FILES_NOTE = (

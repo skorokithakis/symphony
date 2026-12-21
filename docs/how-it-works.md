@@ -22,7 +22,8 @@ states. New tickets enter the **initial pipeline**:
 A web UI ticket can instead choose **No project**. That ticket uses the same
 `repo` path as its working directory, created empty and kept across turns and
 restarts, and skips the clone, branch, project config, setup script, project
-secrets and QA. The agent is told on every turn not to clone, commit or push.
+secrets and QA. The agent is told on every turn not to push anything without your explicit
+confirmation.
 
 Tickets you've already replied to enter the **resume pipeline** instead:
 the daemon picks up the new human comments, resumes the configured agent's
