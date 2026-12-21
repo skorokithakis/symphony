@@ -14,6 +14,10 @@
   }
 
   var SAVE_INTERVAL = 800;
+  /* The Project select's value for No project; it must match
+   * NO_PROJECT_VALUE in editor.py, which reads it from a form posted without
+   * script. */
+  var NO_PROJECT_VALUE = ":none";
 
   var title = document.getElementById("title");
   var description = document.getElementById("description");
@@ -22,7 +26,6 @@
   var repoButtonLabel = document.getElementById("repo-button-label");
   var repoNewUrl = document.getElementById("repo_new_url");
   var repoNewName = document.getElementById("repo_new_name");
-  var noProjectCheck = document.getElementById("no_project");
   var tid = document.getElementById("editor-tid");
   var dialog = document.getElementById("discard-dialog");
   var startButton = document.getElementById("act-start");
@@ -33,7 +36,6 @@
   var startUrl = form.getAttribute("data-api-start");
   var discardUrl = form.getAttribute("data-api-discard");
   var uploadNewUrl = form.getAttribute("data-api-upload-new") || "/api/new/files";
-  var pickerReady = false;
 
   var timer = null;
   var dirty = false;
@@ -60,7 +62,7 @@
     var modelSelect = form.querySelector('select[name="model"]');
     var selectedRepo = repoSelect ? repoSelect.value : "";
     var newUrl = newRepoUrl ? newRepoUrl.value.trim() : "";
-    var noProject = Boolean(noProjectCheck && noProjectCheck.checked);
+    var noProject = selectedRepo === NO_PROJECT_VALUE;
     return {
       title: title ? title.value : "",
       description: description ? description.value : "",
@@ -89,33 +91,8 @@
     if (!repoButtonLabel || !repo) {
       return;
     }
-    if (noProjectCheck && noProjectCheck.checked) {
-      repoButtonLabel.textContent = "No project";
-      return;
-    }
     var option = repo.options[repo.selectedIndex];
     repoButtonLabel.textContent = option ? option.textContent.trim() : "";
-  }
-
-  function syncNoProject() {
-    if (!noProjectCheck) {
-      return;
-    }
-    var checked = noProjectCheck.checked;
-    if (repo) {
-      repo.disabled = checked;
-    }
-    if (repoButton) {
-      repoButton.disabled = checked;
-      if (pickerReady) {
-        repoButton.hidden = checked;
-      }
-    }
-    var keyHint = document.getElementById("repo-key-hint");
-    if (keyHint) {
-      keyHint.hidden = checked || !pickerReady;
-    }
-    updateRepoButton();
   }
 
   function applyActions(actions) {
@@ -438,13 +415,6 @@
   if (repo) {
     repo.addEventListener("change", updateRepoButton);
   }
-  if (noProjectCheck) {
-    noProjectCheck.addEventListener("change", function () {
-      syncNoProject();
-      schedule();
-    });
-    syncNoProject();
-  }
 
   form.addEventListener("submit", function (event) {
     if (event.submitter && event.submitter.id === "act-start") {
@@ -541,8 +511,13 @@
     function pickerMatches() {
       var query = pickerInput.value.trim().toLowerCase();
       var add = null;
+      var noProject = null;
       var ranked = [];
       pickerEntries.forEach(function (entry, index) {
+        if (entry.isNoProject) {
+          noProject = entry;
+          return;
+        }
         if (entry.isAdd) {
           add = entry;
           return;
@@ -581,8 +556,11 @@
       var matches = ranked.map(function (item) {
         return item.entry;
       });
-      /* "Add a project…" is the escape hatch, so it stays reachable no
-         matter what the filter says. */
+      /* "No project" and "Add a project…" are the escape hatches, so both
+         stay reachable no matter what the filter says. */
+      if (noProject) {
+        matches.unshift(noProject);
+      }
       if (add) {
         matches.push(add);
       }
@@ -618,7 +596,7 @@
         /* The server's option text, not a second label that could drift. */
         name.textContent = entry.name;
         row.appendChild(name);
-        if (!entry.isAdd && entry.url !== entry.name) {
+        if (!entry.isAdd && !entry.isNoProject && entry.url !== entry.name) {
           var url = document.createElement("span");
           url.className = "repo-picker-url";
           url.textContent = entry.url;
@@ -629,7 +607,21 @@
         });
         pickerList.appendChild(row);
       });
-      setPickerActive(pickerVisible.length ? 0 : -1);
+      /* No project stays first visually, but with a typed filter Enter should
+         pick the best repository match, or "Add a project…" (always last)
+         when nothing matches, as it did before No project was pinned.  With
+         no query the first row, No project, is active. */
+      var active = 0;
+      if (pickerInput.value.trim()) {
+        active = pickerVisible.length - 1;
+        for (var i = 0; i < pickerVisible.length; i += 1) {
+          if (!pickerVisible[i].isNoProject && !pickerVisible[i].isAdd) {
+            active = i;
+            break;
+          }
+        }
+      }
+      setPickerActive(pickerVisible.length ? active : -1);
     }
 
     function closePicker() {
@@ -648,10 +640,6 @@
       /* Setting the option does not fire a change event, so both the
          autosave listener and app.js's new-repository toggle need this one
          dispatched event to run. */
-      if (noProjectCheck && noProjectCheck.checked) {
-        noProjectCheck.checked = false;
-        syncNoProject();
-      }
       entry.option.selected = true;
       repo.dispatchEvent(new Event("change", { bubbles: true }));
       closePicker();
@@ -697,9 +685,6 @@
        click does not focus the button in every browser, and activeElement
        would then be a field the user left long ago. */
     function openPicker(opener) {
-      if (noProjectCheck && noProjectCheck.checked) {
-        return;
-      }
       pickerReturnTo = opener;
       pickerCaret =
         pickerReturnTo === title || pickerReturnTo === description
@@ -727,6 +712,7 @@
             name: option.textContent.trim(),
             url: option.value,
             isAdd: option.value === "",
+            isNoProject: option.value === NO_PROJECT_VALUE,
           };
         });
       pickerInput.value = "";
@@ -750,9 +736,6 @@
          search bar in Firefox) instead of letting it pull focus out of a
          modal.  The help, discard and picker dialogs all count. */
       event.preventDefault();
-      if (noProjectCheck && noProjectCheck.checked) {
-        return;
-      }
       if (document.querySelector("dialog[open]")) {
         return;
       }
@@ -831,9 +814,8 @@
     if (repoButton && repoButtonLabel) {
       var repoLabel = document.querySelector('label[for="repo"]');
       var repoKeyHint = document.getElementById("repo-key-hint");
-      pickerReady = true;
       repo.hidden = true;
-      repoButton.hidden = Boolean(noProjectCheck && noProjectCheck.checked);
+      repoButton.hidden = false;
       updateRepoButton();
       /* The label names the visible control; the select is out of the tree,
          so it needs no name of its own. */
@@ -856,14 +838,13 @@
           navigator.platform ||
           "";
         repoKeyHint.textContent = /mac/i.test(platform) ? "\u2318K" : "Ctrl+K";
-        repoKeyHint.hidden = Boolean(noProjectCheck && noProjectCheck.checked);
+        repoKeyHint.hidden = false;
       }
       /* The button is the opener whatever the browser did with focus, so a
          pick cannot send the caret back to a field the user left earlier. */
       repoButton.addEventListener("click", function () {
         openPicker(repoButton);
       });
-      syncNoProject();
     }
   }
 

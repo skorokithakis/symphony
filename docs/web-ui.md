@@ -445,11 +445,15 @@ as an extra option. Removing an entry from `/projects` never changes tickets
 that already use it. The list lives in the workspace database, so the
 sandbox's workspace masking keeps it out of the agent's reach.
 
-The Project field has a **No project** checkbox, separate from
-**Add a project…**. While it is checked, the project button is hidden and the
-picker and `Ctrl+K` shortcut are unavailable; uncheck it to choose a project.
-A No project ticket runs in its own empty working directory instead of cloning
-a repository: there is no Git checkout, project config, `.symphony` script,
+**No project** is the Project field's first option, in both the select and the
+picker, and the picker always shows it at the top whatever the filter. In the
+picker the URL line appears under repository rows only. Picking No project
+works like picking a project: choosing a project afterwards switches back, and
+with JavaScript the new-project fields stay hidden while it is selected
+(without JavaScript they stay visible, so a typed URL can override the
+select). A No project ticket runs in its own empty working directory instead
+of cloning a repository: there is no Git checkout, project config,
+`.symphony` script,
 project secrets or QA, and the working directory keeps its files between turns
 and restarts. Choose it for a task that needs a sandbox and a coding agent but
 no repository. A ticket cannot have both a project and No project, and the

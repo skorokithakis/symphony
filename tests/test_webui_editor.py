@@ -164,12 +164,9 @@ class TestNewPage:
         assert 'id="act-save"' not in text
         assert 'id="act-start"' in text
         assert 'id="act-discard"' in text
-        # No project is a separate mode field, not a repository option value.
-        assert (
-            '<input type="checkbox" id="no_project" name="no_project" value="1">'
-            in text
-        )
-        assert "> No project</label>" in text
+        # No project is the Project select's first option.
+        assert '<option value=":none">No project</option>' in text
+        assert 'id="no_project"' not in text
         assert "data-no-project" not in text
         # An abandoned form leaves no ticket and no id counter behind.
         assert _tickets(tmp_path) == []
@@ -261,7 +258,9 @@ class TestNewPage:
             text.index('<option value="old/repo">old/repo</option>')
         )
         assert text.count('value="old/repo"') == 1
-        # The "Add a project…" option is last, and the fields work without JS.
+        # "No project" is first, "Add a project…" is last, and the fields work
+        # without JS.
+        assert text.index(">No project</option>") < text.index('value="new/repo"')
         assert text.index(">Add a project…</option>") > text.index('value="old/repo"')
         assert '<option value=""' in text
         assert 'name="repo_new_url"' in text
@@ -449,7 +448,7 @@ class TestEditPage:
         assert '<option value="" selected>Default</option>' in text
         assert '<option value="sonnet-4.5"' not in text
 
-    def test_a_no_project_draft_renders_no_project_checked(
+    def test_a_no_project_draft_renders_no_project_selected(
         self, tmp_path: Path
     ) -> None:
         with _server(tmp_path) as (port, tracker, _wake):
@@ -458,12 +457,10 @@ class TestEditPage:
             )
             _status, text = _get(port, f"/tickets/{ticket.id}/edit")
 
-        assert (
-            '<input type="checkbox" id="no_project" name="no_project" value="1" '
-            "checked>" in text
-        )
+        assert '<option value=":none" selected>No project</option>' in text
         assert 'id="repo-button-label">No project</span>' in text
-        assert '<option value="" selected>Add a project…</option>' in text
+        assert '<option value="" selected>Add a project…</option>' not in text
+        assert 'id="no_project"' not in text
 
     def test_a_draft_repo_not_in_the_list_is_an_extra_option(
         self, tmp_path: Path
@@ -593,6 +590,104 @@ class TestSave:
         assert headers["Location"] == f"/tickets/{stored[0].id}/edit"
         assert stored[0].repo == "__no_project__"
         assert stored[0].no_project is False
+
+    def test_the_select_no_project_marker_stores_no_project(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, _tracker, _wake):
+            status, headers, _body = _post(
+                port,
+                "/new",
+                {
+                    "title": "No project ticket",
+                    "description": "Some text",
+                    "repo": ":none",
+                },
+            )
+
+        stored = _created(tmp_path).store.list_tickets()
+        assert status == 303
+        assert headers["Location"] == f"/tickets/{stored[0].id}/edit"
+        assert stored[0].no_project is True
+        assert stored[0].repo == ""
+
+    def test_a_new_repo_url_wins_over_the_no_project_marker(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, _tracker, _wake):
+            status, _headers, _body = _post(
+                port,
+                "/new",
+                {
+                    "title": "Typed repo",
+                    "description": "Some text",
+                    "repo": ":none",
+                    "repo_new_url": "owner/typed",
+                },
+            )
+
+        stored = _created(tmp_path).store.list_tickets()
+        assert status == 303
+        assert stored[0].repo == "owner/typed"
+        assert stored[0].no_project is False
+
+    def test_a_typed_marker_in_repo_new_url_is_an_ordinary_repository(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, _tracker, _wake):
+            status, _headers, _body = _post(
+                port,
+                "/new",
+                {
+                    "title": "Marker URL",
+                    "description": "Some text",
+                    "repo": "",
+                    "repo_new_url": ":none",
+                },
+            )
+
+        stored = _created(tmp_path).store.list_tickets()
+        assert status == 303
+        assert stored[0].repo == ":none"
+        assert stored[0].no_project is False
+
+    def test_a_saved_marker_repo_reopens_as_a_new_repo_and_survives_saving(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _wake):
+            _post(
+                port,
+                "/new",
+                {
+                    "title": "Marker URL",
+                    "description": "Some text",
+                    "repo": "",
+                    "repo_new_url": ":none",
+                },
+            )
+            ticket = tracker.store.list_tickets()[0]
+            _status, text = _get(port, f"/tickets/{ticket.id}/edit")
+
+            assert '<option value="" selected>Add a project…</option>' in text
+            assert 'id="repo-button-label">Add a project…</span>' in text
+            assert text.count('<option value=":none"') == 1
+            assert 'placeholder="owner/name or a clone URL" value=":none"' in text
+
+            _post(
+                port,
+                f"/tickets/{ticket.id}/edit",
+                {
+                    "title": "Marker URL",
+                    "description": "Some text",
+                    "repo": "",
+                    "repo_new_url": ":none",
+                },
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert stored is not None
+        assert stored.repo == ":none"
+        assert stored.no_project is False
 
     def test_saving_a_draft_switches_to_no_project_and_back(
         self, tmp_path: Path
@@ -1018,6 +1113,30 @@ class TestStart:
                     "description": "Some text",
                     "repo": "",
                     "no_project": "1",
+                },
+            )
+
+        stored = _created(tmp_path).store.list_tickets()
+        assert status == 303
+        assert len(stored) == 1
+        assert headers["Location"] == f"/tickets/{stored[0].id}"
+        assert stored[0].state == STATE_IN_PROGRESS
+        assert stored[0].no_project is True
+        assert stored[0].repo == ""
+        assert _created(tmp_path).store.list_repos() == []
+        wake.assert_called_once()
+
+    def test_direct_start_with_the_no_project_marker_starts_projectless(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, _tracker, wake):
+            status, headers, _body = _post(
+                port,
+                "/new/start",
+                {
+                    "title": "No project",
+                    "description": "Some text",
+                    "repo": ":none",
                 },
             )
 

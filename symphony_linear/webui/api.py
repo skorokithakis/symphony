@@ -559,7 +559,7 @@ def api_create_draft(request: Request) -> Response:
         return _error("Bad request.", status=400)
     form = _form(payload)
     title, description, repo, no_project, model = editor.editor_values(
-        request, form, None
+        request, form, None, accept_select_marker=False
     )
     if not (title or description.strip()):
         # An editor with no text stays just an editor; nothing is stored.  The
@@ -591,7 +591,7 @@ def api_save_draft(request: Request) -> Response:
         return _error("Bad request.", status=400)
     form = _form(payload)
     title, description, repo, no_project, model = editor.editor_values(
-        request, form, ticket
+        request, form, ticket, accept_select_marker=False
     )
     try:
         updated = request.app.store.update_draft(
@@ -619,7 +619,7 @@ def api_start_new(request: Request) -> Response:
     if payload is None:
         return _error("Bad request.", status=400)
     form = _form(payload)
-    values = editor.editor_values(request, form, None)
+    values = editor.editor_values(request, form, None, accept_select_marker=False)
     title, description, repo, no_project, model = values
     errors = editor.validation_errors(request, title, description, repo, no_project)
     if errors:
@@ -652,7 +652,7 @@ def api_start_draft(request: Request) -> Response:
     if payload is None:
         return _error("Bad request.", status=400)
     form = _form(payload)
-    values = editor.editor_values(request, form, ticket)
+    values = editor.editor_values(request, form, ticket, accept_select_marker=False)
     title, description, repo, no_project, model = values
     errors = editor.validation_errors(request, title, description, repo, no_project)
     if errors:

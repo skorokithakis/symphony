@@ -17,14 +17,14 @@ The page is a plain HTML form, so it works without JavaScript:
   own form carries ``confirm=1`` and is the request that deletes the Draft.
   With JavaScript, ``app.js`` opens the dialog in place instead of posting.
 * The repository control is a ``<select>`` over the managed repository list,
-  sorted by display name, with a distinct "No project" option and an
-  "Add a project…" option that reveals two text fields.  A repository used by
-  a recent ticket also appears in a "Recent" group above the full list, so the
-  usual choice is near the top.  Without JavaScript both fields stay visible;
-  either way a non-empty new URL wins over the select.  Starting the ticket
-  adds it to the managed list; saving and autosave only store it on the Draft.
-  Any stored repository that is not in the list is shown as an extra option, so
-  it is never lost.
+  sorted by display name, with "No project" as its first option (the reserved
+  value ``NO_PROJECT_VALUE``) and an "Add a project…" option that reveals two
+  text fields.  A repository used by a recent ticket also appears in a
+  "Recent" group above the full list, so the usual choice is near the top.
+  Without JavaScript both fields stay visible; either way a non-empty new URL
+  wins over the select.  Starting the ticket adds it to the managed list;
+  saving and autosave only store it on the Draft.  Any stored repository that
+  is not in the list is shown as an extra option, so it is never lost.
 * The model control is a native ``<select>``, so it works without JavaScript.
   Its first option, Default, stores no model and means the agent's default;
   the rest are the configured aliases in configuration order.
@@ -65,6 +65,15 @@ _EDITABLE_STATES = frozenset({STATE_DRAFT})
 #: How many repositories the "Recent" group holds, and the managed-list size
 #: that makes the group worth showing at all.
 _RECENT_REPOS = 5
+
+#: The Project select's value for No project.  A native ``<select>`` posts only
+#: its own value and the editor must work without script, so the choice travels
+#: in the select itself rather than relying on the ``no_project`` field that
+#: the JSON adapter uses.  It means No project only there: a non-empty
+#: ``repo_new_url`` still wins, and a typed ``:none`` in that field is an
+#: ordinary repository.  Accepted risk: a managed project whose URL is
+#: literally ``:none`` reads as No project.
+NO_PROJECT_VALUE = ":none"
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
@@ -238,6 +247,12 @@ def _page(
     save_action, start_action, discard_action, keep_action = action_paths(ticket_id)
     # An empty alias is not a selectable choice: "" is the Default option.
     aliases = tuple(alias for alias in request.app.config.models if alias)
+    # A draft can hold the reserved marker as a typed new URL.  Rendering it
+    # as an extra option would collide with the No project option, so show it
+    # as an inline new URL again instead.
+    if repo == NO_PROJECT_VALUE and not no_project and not repo_new_url:
+        repo = ""
+        repo_new_url = NO_PROJECT_VALUE
     entries = request.app.store.list_repos()
     repos = _repo_options(entries)
     repo_extra = (
@@ -359,35 +374,57 @@ def new_repo_from_form(form: dict[str, list[str]]) -> tuple[str, str] | None:
     return url, _field(form, "repo_new_name").strip()
 
 
-def no_project_from_form(form: dict[str, list[str]]) -> bool:
-    """Return whether the form explicitly chose No project.
+def no_project_from_form(
+    form: dict[str, list[str]], *, accept_select_marker: bool = True
+) -> bool:
+    """Return whether the form chose No project.
 
-    The dedicated ``no_project`` field is independent of the repository value,
-    so any repository string, including one that looks like a marker, is
-    treated as a project.
+    The Project select posts ``NO_PROJECT_VALUE`` for No project, and the
+    dedicated ``no_project`` field is still accepted for the JSON adapter.  A
+    non-empty ``repo_new_url`` wins over the select marker only; an explicit
+    ``no_project`` flag with a typed URL is still a conflict that validation
+    refuses.  A typed value of ``NO_PROJECT_VALUE`` is an ordinary repository.
+    The JSON adapter
+    passes ``accept_select_marker=False`` because its ``repo`` is not a select
+    value.
     """
     explicit = _field(form, "no_project").strip().lower()
-    return explicit in {"1", "true", "on", "yes"}
+    if explicit in {"1", "true", "on", "yes"}:
+        return True
+    if not accept_select_marker:
+        return False
+    if new_repo_from_form(form) is not None:
+        return False
+    return _field(form, "repo").strip() == NO_PROJECT_VALUE
 
 
-def _selected_repo(form: dict[str, list[str]]) -> str:
+def _selected_repo(
+    form: dict[str, list[str]], *, accept_select_marker: bool = True
+) -> str:
     """Resolve the repository from the select and the inline add fields.
 
     A non-empty ``repo_new_url`` wins over the select.  The select's
     "Add a project…" option has an empty value, so it resolves to an empty
-    string until a new URL is typed.  This stores the value on the ticket
-    only; the list write happens inside the store's Start methods.
+    string until a new URL is typed; its No project option resolves to an
+    empty string because that choice stores no repository.  This stores the
+    value on the ticket only; the list write happens inside the store's Start
+    methods.
     """
     new_repo = new_repo_from_form(form)
     if new_repo is not None:
         return new_repo[0]
-    return _field(form, "repo").strip()
+    repo = _field(form, "repo").strip()
+    if accept_select_marker and repo == NO_PROJECT_VALUE:
+        return ""
+    return repo
 
 
 def editor_values(
     request: Request,
     form: dict[str, list[str]],
     ticket: LocalTicket | None,
+    *,
+    accept_select_marker: bool = True,
 ) -> tuple[str, str, str, bool, str | None]:
     """Read the editable values from *form*, applying the variant rules.
 
@@ -401,8 +438,8 @@ def editor_values(
         title = ticket.title if ticket is not None else ""
 
     description = _field(form, "description")
-    repo = _selected_repo(form)
-    no_project = no_project_from_form(form)
+    repo = _selected_repo(form, accept_select_marker=accept_select_marker)
+    no_project = no_project_from_form(form, accept_select_marker=accept_select_marker)
     return title, description, repo, no_project, model_from_form(request, form)
 
 
@@ -483,6 +520,7 @@ def _render(request: Request, page: EditorPage, *, status: int = 200) -> Respons
             "editor.html",
             app_class="app app--editor",
             page=page,
+            no_project_value=NO_PROJECT_VALUE,
             needs_input_count=needs_input_count(request),
             dictation_enabled=request.app.dictation_enabled,
             speech_enabled=request.app.speech_enabled,

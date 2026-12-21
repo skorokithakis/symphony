@@ -675,11 +675,9 @@
   if (repoSelect && repoSelect.tagName === "SELECT" && newRepoFields) {
     var repoNewUrl = document.getElementById("repo_new_url");
     var repoNewName = document.getElementById("repo_new_name");
-    var noProjectBox = document.getElementById("no_project");
     var newRepoValue = "";
     var syncNewRepoFields = function () {
-      var noProjectChosen = Boolean(noProjectBox && noProjectBox.checked);
-      var adding = repoSelect.value === newRepoValue && !noProjectChosen;
+      var adding = repoSelect.value === newRepoValue;
       newRepoFields.hidden = !adding;
       if (!adding) {
         // A stale URL must not win over the repository the user picked.
@@ -692,9 +690,6 @@
       }
     };
     repoSelect.addEventListener("change", syncNewRepoFields);
-    if (noProjectBox) {
-      noProjectBox.addEventListener("change", syncNewRepoFields);
-    }
     syncNewRepoFields();
   }
 

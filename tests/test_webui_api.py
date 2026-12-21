@@ -1284,6 +1284,26 @@ class TestEditorApi:
         assert stored.repo == "owner/new"
         assert repos == []
 
+    def test_a_marker_repo_in_json_stays_a_repository(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            status, payload = _post_json(
+                port,
+                "/api/new",
+                {
+                    "title": "Marker URL",
+                    "description": "Body",
+                    "repo": ":none",
+                    "no_project": False,
+                },
+            )
+            stored = tracker.store.get("SYM-1")
+
+        assert status == 200
+        assert payload["no_project"] is False
+        assert stored is not None
+        assert stored.repo == ":none"
+        assert stored.no_project is False
+
     def test_api_start_adds_the_new_repository(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             status, _payload = _post_json(
