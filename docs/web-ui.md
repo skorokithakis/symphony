@@ -36,7 +36,16 @@ webui:
   # Optional. Public base URL of this UI, sent as the contact claim of a
   # Web Push notification's token (see Notifications below).
   # public_url: https://symphony.example.com
+  # Optional. Sentry issue alert webhook; creates tickets for mapped projects
+  # (see Sentry integration).
+  # sentry:
+  #   client_secret: ${SENTRY_CLIENT_SECRET}
+  #   projects:
+  #     12345: your-org/your-repo
 ```
+
+The optional `sentry` block creates tickets from Sentry issue alerts; see
+[Sentry integration](sentry.md).
 
 Open `http://127.0.0.1:8080/`. The browser asks for a username and the
 password once, using HTTP Basic auth; there is no login page. The username is

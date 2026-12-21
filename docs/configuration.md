@@ -14,8 +14,9 @@ With the built-in web UI backend, its **Settings** page (`/settings`) edits a
 fixed subset of this file from the browser — the `agent` setting, the poll and
 turn timeouts, `auto_branch`, the `webui` credentials and options, and the
 `models:` aliases — and restarts the daemon after a successful save. See [the
-settings page](web-ui.md#settings). Everything else, including `webui.port` and
-`webui.host`, is edited only here.
+settings page](web-ui.md#settings). Everything else, including `webui.port`,
+`webui.host` and the optional `webui.sentry` webhook block, is edited only
+here; for Sentry, see [Sentry integration](sentry.md).
 
 ## Minimal config
 
@@ -149,6 +150,12 @@ linear:
 #   # Optional. Public base URL of this UI, sent as the contact claim of a
 #   # Web Push notification's token.
 #   # public_url: https://symphony.example.com
+#   # Optional. Sentry issue alert webhook; creates tickets for mapped
+#   # projects. See Sentry integration in docs/sentry.md.
+#   # sentry:
+#   #   client_secret: ${SENTRY_CLIENT_SECRET}
+#   #   projects:
+#   #     12345: your-org/your-repo
 #   # Web Push notifications need no configuration; the header's bell
 #   # subscribes the browser (see Notifications).
 

@@ -42,6 +42,14 @@ request lines:
   protection).  A bearer-authenticated ``/api/v1`` request is exempt because
   browsers never attach a bearer token by themselves, so there is no
   ambient credential for a cross-site request to ride;
+* the Sentry issue alert hook is exempt from both Basic auth and the
+  same-origin check, but only for a POST whose parsed, still percent-encoded
+  request path equals ``/hooks/sentry`` (so a trailing slash or a
+  percent-encoded alias does not match) while ``webui.sentry`` is configured.
+  Sentry cannot send a Basic credential or a custom header, so the view
+  verifies the payload's HMAC signature itself before parsing anything; every
+  other request, including a GET to that path or a POST when the feature is
+  unconfigured, goes through the ordinary guards;
 * the request-body cap, which is a per-route value (1 MiB by default), and
   the socket read timeout, in the style of ``webhook.py``;
 * the security headers, emitted by :meth:`_WebUIHandler.end_headers` so even
@@ -91,6 +99,7 @@ from symphony_linear.webui.http_types import (
     speech_is_enabled,
 )
 from symphony_linear.webui.routes import routes_for
+from symphony_linear.webui.sentry import SENTRY_HOOK_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +310,18 @@ class _WebUIHandler(BaseHTTPRequestHandler):
     def _dispatch(self) -> None:
         path, query = self._split_target()
         agent_api = path is not None and is_agent_api_path(path)
+        # The Sentry hook is the one route whose credential is the payload's
+        # own HMAC signature, so it skips Basic auth and the same-origin check
+        # here.  Matching the parsed, still percent-encoded path against
+        # exactly /hooks/sentry (so a trailing slash or a percent-encoded alias
+        # does not match) and restricting it to POST keeps every alias,
+        # alternate verb and the unconfigured case on the ordinary guards, and
+        # the route is only registered when configured.
+        sentry_hook = (
+            self.command == "POST"
+            and path == SENTRY_HOOK_PATH
+            and self._sentry_configured
+        )
 
         if agent_api:
             # The bearer exception to both guards; the module docstring and
@@ -321,7 +342,7 @@ class _WebUIHandler(BaseHTTPRequestHandler):
             if refusal is not None:
                 self._send(refusal)
                 return
-        else:
+        elif not sentry_hook:
             if not self._authenticated():
                 self._send(_UNAUTHORIZED)
                 return
@@ -557,6 +578,11 @@ class _WebUIHandler(BaseHTTPRequestHandler):
         server = self.server
         assert isinstance(server, _WebUIServer)
         return server.api_token
+
+    @property
+    def _sentry_configured(self) -> bool:
+        webui = self._app.config.webui
+        return webui is not None and webui.sentry is not None
 
     # ------------------------------------------------------------------
     # Same-origin (CSRF) guard

@@ -110,6 +110,7 @@ from symphony_linear.webui.secrets_page import (
     post_secret,
     secrets_page,
 )
+from symphony_linear.webui.sentry import SENTRY_HOOK_PATH, sentry_hook
 from symphony_linear.webui.static import serve_static
 from symphony_linear.webui.ticket import (
     post_reply,
@@ -384,16 +385,26 @@ SPEECH_TEXT_AUDIO_ROUTE: Route = Route(
     "GET", _API_SPEECH_TEXT_AUDIO, api_speech_text_audio
 )
 
+#: The Sentry issue alert webhook.  Its only credential is the HMAC signature
+#: of the raw body, so the server exempts a POST whose parsed, still
+#: percent-encoded request path equals this path from Basic auth and the
+#: same-origin check; see webui/sentry.py.
+SENTRY_HOOK_ROUTE: Route = Route(
+    "POST", re.compile(f"^{re.escape(SENTRY_HOOK_PATH)}$"), sentry_hook
+)
+
 
 def routes_for(config: AppConfig) -> tuple[Route, ...]:
     """Return the routes enabled by *config*.
 
-    Three routes are conditional today.  Without ``webui.soniox_api_key`` the
+    Four routes are conditional today.  Without ``webui.soniox_api_key`` the
     temporary-key route is absent, so ``/api/soniox-key`` is an unknown route
     and the page never renders the microphone button.  The speak routes, the
     voice page and its endpoints are present only when both
     ``webui.anthropic_api_key`` and ``webui.soniox_api_key`` are set, for the
     same reason: a click must not reach an endpoint that cannot produce audio.
+    The Sentry hook is registered only when ``webui.sentry`` is configured, so
+    an unconfigured daemon keeps answering 404 for its path.
     """
     webui = config.webui
     routes = ROUTES
@@ -412,4 +423,6 @@ def routes_for(config: AppConfig) -> tuple[Route, ...]:
             SPEECH_TEXT_ROUTE,
             SPEECH_TEXT_AUDIO_ROUTE,
         )
+    if webui is not None and webui.sentry is not None:
+        routes = (*routes, SENTRY_HOOK_ROUTE)
     return routes

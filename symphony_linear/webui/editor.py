@@ -411,6 +411,33 @@ def validation_errors(
     return errors
 
 
+def create_started_ticket(
+    request: Request,
+    *,
+    title: str,
+    description: str,
+    repo: str,
+    model: str | None = None,
+    new_repo: tuple[str, str] | None = None,
+) -> LocalTicket:
+    """Create a started ticket and run the post-Start side effects.
+
+    Shared by the agent API's ``start: true`` path and the Sentry webhook so
+    both add the repository, schedule the automatic title and wake the
+    orchestrator in the same way.  Callers validate the fields first.
+    """
+    ticket = request.app.store.create_started_draft(
+        title=title,
+        description=description,
+        repo=repo,
+        model=model,
+        new_repo=new_repo,
+    )
+    schedule_generation(request.app.store, ticket.id, request.app.config)
+    request.app.on_wake()
+    return ticket
+
+
 # ---------------------------------------------------------------------------
 # Response helpers
 # ---------------------------------------------------------------------------

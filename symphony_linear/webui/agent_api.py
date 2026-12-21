@@ -718,7 +718,8 @@ def api_ticket_create(request: Request) -> Response:
                 "Send a corrected POST /api/v1/tickets with the same fields "
                 'and "start": true.',
             )
-        ticket = request.app.store.create_started_draft(
+        ticket = editor.create_started_ticket(
+            request,
             title=title,
             description=description,
             repo=repo,
@@ -728,8 +729,6 @@ def api_ticket_create(request: Request) -> Response:
             # rejected above by validation_errors.
             new_repo=(repo, ""),
         )
-        schedule_generation(request.app.store, ticket.id, request.app.config)
-        request.app.on_wake()
         return json_response(_detail(request, ticket), status=201)
 
     ticket = request.app.store.create_draft(

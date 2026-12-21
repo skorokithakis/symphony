@@ -585,6 +585,70 @@ class TestWebUIConfig:
             load_config(tmp_path)
 
 
+class TestSentryConfig:
+    def test_a_sentry_block_loads_with_numeric_project_ids(
+        self, tmp_path: Path
+    ) -> None:
+        _write_yaml(
+            tmp_path / "config.yaml",
+            {
+                "webui": _webui_block(
+                    sentry={
+                        "client_secret": "sentry-secret",
+                        "projects": {42: " acme/widgets "},
+                    }
+                )
+            },
+        )
+
+        config = load_config(tmp_path)
+        assert config.webui is not None
+        assert config.webui.sentry is not None
+        assert config.webui.sentry.client_secret == "sentry-secret"
+        assert config.webui.sentry.start is False
+        assert config.webui.sentry.projects == {"42": "acme/widgets"}
+
+    @pytest.mark.parametrize(
+        ("sentry", "message"),
+        [
+            (
+                {"client_secret": "  ", "projects": {1: "acme/widgets"}},
+                "non-empty",
+            ),
+            ({"client_secret": "secret", "projects": {}}, "at least one"),
+            (
+                {"client_secret": "secret", "projects": {1: "  "}},
+                "non-empty",
+            ),
+            (
+                {"client_secret": "secret", "projects": {"abc": "acme/widgets"}},
+                "project id",
+            ),
+            (
+                {"client_secret": "secret", "projects": {1: "acme/widgets"}, "x": 1},
+                "Extra inputs are not permitted",
+            ),
+        ],
+        ids=[
+            "empty-secret",
+            "no-projects",
+            "empty-repo",
+            "non-numeric-project",
+            "unknown-field",
+        ],
+    )
+    def test_invalid_sentry_blocks_are_rejected(
+        self, tmp_path: Path, sentry: dict[str, object], message: str
+    ) -> None:
+        _write_yaml(
+            tmp_path / "config.yaml",
+            {"webui": _webui_block(sentry=sentry)},
+        )
+
+        with pytest.raises(ValueError, match=message):
+            load_config(tmp_path)
+
+
 class TestNullSubconfigs:
     @pytest.mark.parametrize("key", ["webui", "webhook"])
     def test_a_null_block_is_treated_as_absent(self, tmp_path: Path, key: str) -> None:

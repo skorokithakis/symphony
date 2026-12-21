@@ -85,6 +85,8 @@ symphony_linear/
                     markdown.py (safe Markdown), title.py (optional Anthropic
                     titles), summary.py (optional one-line reply summaries),
                     secrets_page.py (the per-project secrets page),
+                    sentry.py (the Sentry issue alert webhook: HMAC
+                    verification and ticket creation),
                     settings.py / settings_page.py (the config.yaml editor and
                     its page), agent_api.py + agent_api.md (the
                     bearer-authenticated /api/v1 API and its guide),
@@ -1423,6 +1425,22 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the body cap and the security headers come from the `/api/v1` choke point, so
   the namespace's no-token 404 and bearer 401 cover this route too. `get_guide`
   returns the same Markdown guide, which documents the endpoint.
+- **The Sentry webhook is an anonymous auth exception whose only credential is
+  the HMAC.** `POST /hooks/sentry` is exempt from Basic auth and the
+  same-origin check in `_dispatch` only when the request's parsed, still
+  percent-encoded path equals `/hooks/sentry` (so a trailing slash or a
+  percent-encoded alias does not match), only for POST, and only while
+  `webui.sentry` is configured; every other request goes through the ordinary
+  guards. The route is registered
+  conditionally in `routes_for`. The view (`webui/sentry.py`) verifies
+  `Sentry-Hook-Signature` as the hex HMAC-SHA256 of the raw request body bytes
+  with `webui.sentry.client_secret` using `hmac.compare_digest` before parsing
+  JSON; missing or wrong is 401. Only `Sentry-Hook-Resource: event_alert` is
+  acted on; other resources and unmapped project ids answer 200 and create
+  nothing, and a malformed payload after a valid signature is 400. `start`
+  defaults to false because the payload is attacker-controlled text that a
+  started ticket sends to the agent, and `webui.sentry` is not on the settings
+  page. Never log the client secret or the signature.
 - **The settings page is the only web UI path that writes `config.yaml`.**
   `webui/settings.py` is the core (reading, checking, saving) and
   `webui/settings_page.py` the `GET /settings` and `POST /settings` handlers;

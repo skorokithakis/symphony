@@ -70,6 +70,37 @@ def _expand_values(obj: Any) -> Any:
     return obj
 
 
+#: Longest Sentry project id accepted, in ASCII decimal digits.  20 digits is
+#: far beyond any real id and keeps the parser away from unbounded integers.
+_SENTRY_PROJECT_ID_MAX_DIGITS = 20
+
+
+def normalise_sentry_project_id(value: Any) -> str | None:
+    """Return the canonical decimal string for a Sentry project id, or None.
+
+    Sentry's webhook payload sends the id as a number, while YAML project keys
+    are naturally written as numbers too.  Both sides are compared as the same
+    decimal string so ``7`` and ``"7"`` match.  Booleans are refused because
+    ``True`` is an ``int`` in Python and would otherwise read as project 1.
+    Only ASCII decimal digits are accepted, and strings are canonicalised
+    textually so a hostile id can neither smuggle in another digit script nor
+    reach ``int()`` with an arbitrarily long value.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        if value < 0:
+            return None
+        text = str(value)
+    elif isinstance(value, str):
+        text = value.strip()
+    else:
+        return None
+    if re.fullmatch(f"[0-9]{{1,{_SENTRY_PROJECT_ID_MAX_DIGITS}}}", text) is None:
+        return None
+    return text.lstrip("0") or "0"
+
+
 def _normalise_base_url(value: str | None) -> str | None:
     """Validate an absolute http(s) base URL and strip any trailing slash.
 
@@ -267,6 +298,67 @@ class _WebhookConfig(BaseModel):
     )
 
 
+class _SentryConfig(BaseModel):
+    """Sentry issue alert webhook configuration for the built-in tracker."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_secret: str = Field(
+        ...,
+        description="Sentry internal integration client secret for HMAC verification",
+    )
+    start: bool = Field(
+        False,
+        description=(
+            "Whether a Sentry alert starts its ticket immediately instead of "
+            "leaving it as a Draft.  Starting runs the agent on untrusted "
+            "Sentry payload text; leave it off unless that is intended."
+        ),
+    )
+    projects: dict[str, str] = Field(
+        ...,
+        description=(
+            "Map of numeric Sentry project id to the ticket's repository, in "
+            "the editor's repository field form (a clone URL or owner/name)."
+        ),
+    )
+
+    @field_validator("client_secret")
+    @classmethod
+    def _validate_client_secret(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("must be a non-empty string")
+        return v
+
+    @field_validator("projects", mode="before")
+    @classmethod
+    def _normalise_projects(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            return v
+        projects: dict[str, str] = {}
+        for key, repository in v.items():
+            project = normalise_sentry_project_id(key)
+            if project is None:
+                raise ValueError(
+                    f"project id {key!r} must be a non-negative integer of at "
+                    f"most {_SENTRY_PROJECT_ID_MAX_DIGITS} digits"
+                )
+            projects[project] = repository
+        return projects
+
+    @field_validator("projects")
+    @classmethod
+    def _validate_projects(cls, v: dict[str, str]) -> dict[str, str]:
+        if not v:
+            raise ValueError("must map at least one Sentry project id to a repository")
+        for project, repository in v.items():
+            if not repository.strip():
+                raise ValueError(
+                    f"repository for project {project} must be a non-empty string"
+                )
+        return {project: repository.strip() for project, repository in v.items()}
+
+
 class _WebUIConfig(BaseModel):
     """Built-in web UI and local tracker backend configuration."""
 
@@ -338,6 +430,13 @@ class _WebUIConfig(BaseModel):
         description=(
             "Optional public base URL of this web UI; when set, it is sent as "
             "the Web Push VAPID 'sub' contact claim"
+        ),
+    )
+    sentry: _SentryConfig | None = Field(
+        None,
+        description=(
+            "Optional Sentry issue alert webhook configuration.  When set, "
+            "POST /hooks/sentry creates tickets for mapped projects."
         ),
     )
 
