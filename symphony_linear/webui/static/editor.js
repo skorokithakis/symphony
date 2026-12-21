@@ -607,18 +607,16 @@
         });
         pickerList.appendChild(row);
       });
-      /* No project stays first visually, but with a typed filter Enter should
-         pick the best repository match, or "Add a project…" (always last)
-         when nothing matches, as it did before No project was pinned.  With
-         no query the first row, No project, is active. */
-      var active = 0;
-      if (pickerInput.value.trim()) {
-        active = pickerVisible.length - 1;
-        for (var i = 0; i < pickerVisible.length; i += 1) {
-          if (!pickerVisible[i].isNoProject && !pickerVisible[i].isAdd) {
-            active = i;
-            break;
-          }
+      /* No project stays first visually, but Enter should pick the first
+         repository row, as it did before No project was pinned: with no query
+         that is the most recently used project, with a query the best match.
+         A query with no match falls to "Add a project…" (always last); with no
+         query and no repositories at all, the first row stays active. */
+      var active = pickerInput.value.trim() ? pickerVisible.length - 1 : 0;
+      for (var i = 0; i < pickerVisible.length; i += 1) {
+        if (!pickerVisible[i].isNoProject && !pickerVisible[i].isAdd) {
+          active = i;
+          break;
         }
       }
       setPickerActive(pickerVisible.length ? active : -1);
