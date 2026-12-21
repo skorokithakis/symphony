@@ -32,6 +32,7 @@ from symphony_linear.local_tracker import (
     LocalFile,
     LocalTicket,
     LocalTicketStore,
+    ProjectConflictError,
     LocalTracker,
     QuestionAnswer,
     ReplyAnswers,
@@ -41,6 +42,7 @@ from symphony_linear.local_tracker import (
     image_content_type,
     legacy_import,
     markdown_link_text,
+    project_selection_error,
     reply_fields_conversion,
     stored_file_name,
 )
@@ -1114,6 +1116,274 @@ class TestDraftEditing:
             store.update_draft("SYM-404", title="", description="", repo="", model=None)
         with pytest.raises(TrackerNotFoundError):
             store.delete_draft("SYM-404")
+
+
+# ---------------------------------------------------------------------------
+# Explicit No project
+# ---------------------------------------------------------------------------
+
+
+class TestNoProject:
+    def test_old_tickets_and_broken_repo_data_never_default_to_no_project(
+        self, tmp_path: Path
+    ) -> None:
+        old = LocalTicket.model_validate_json('{"id": "SYM-1", "repo": ""}')
+        broken = LocalTicket.model_validate_json('{"id": "SYM-2", "repo": "https://["}')
+        project = LocalTicket.model_validate_json(
+            '{"id": "SYM-3", "repo": "owner/name"}'
+        )
+
+        assert old.no_project is False
+        assert broken.no_project is False
+        assert project.no_project is False
+        assert project.repo == "owner/name"
+
+        tracker = LocalTracker(tmp_path)
+        created = tracker.store.create_draft(description="x")
+        reloaded = LocalTracker(tmp_path)
+        restored = reloaded.store.get(created.id)
+        assert restored is not None
+        assert restored.no_project is False
+        assert restored.repo == ""
+        assert reloaded.get_issue(created.id).no_project is False
+
+    def test_no_project_survives_restart_and_reaches_the_tracker_issue(
+        self, tmp_path: Path
+    ) -> None:
+        tracker = LocalTracker(tmp_path)
+        ticket = tracker.store.create_draft(
+            title="No project", description="Body", no_project=True
+        )
+        started = tracker.store.start_draft(
+            ticket.id,
+            title="No project",
+            description="Body",
+            repo="",
+            model=None,
+            no_project=True,
+        )
+
+        reloaded = LocalTracker(tmp_path)
+        restored = reloaded.store.get(ticket.id)
+        issue = reloaded.get_issue(ticket.id)
+
+        assert started.state == STATE_IN_PROGRESS
+        assert restored is not None
+        assert restored.no_project is True
+        assert restored.repo == ""
+        assert issue.no_project is True
+        with pytest.raises(TrackerError, match="No project"):
+            reloaded.repo_url_for(issue)
+
+    def test_draft_edits_and_start_carry_no_project(
+        self, store: LocalTicketStore
+    ) -> None:
+        ticket = store.create_draft(title="Old", description="Body", repo="owner/old")
+
+        updated = store.update_draft(
+            ticket.id,
+            title="New",
+            description="Body",
+            repo="",
+            model=None,
+            no_project=True,
+        )
+        saved = store.update_draft_fields(ticket.id, {"title": "Newer"})
+        started = store.start_draft(
+            ticket.id,
+            title="Newer",
+            description="Body",
+            repo="",
+            model=None,
+            no_project=True,
+        )
+
+        assert updated.no_project is True
+        assert updated.repo == ""
+        assert saved.no_project is True
+        assert started.no_project is True
+        assert started.repo == ""
+        assert store.list_repos() == []
+
+    def test_create_started_draft_and_stored_start_carry_no_project(
+        self, store: LocalTicketStore
+    ) -> None:
+        created = store.create_started_draft(
+            title="Direct", description="Body", no_project=True
+        )
+        draft = store.create_draft(title="Stored", description="Body", no_project=True)
+        started = store.start_draft_stored(draft.id, add_repo=True)
+
+        assert created.no_project is True
+        assert created.repo == ""
+        assert started.no_project is True
+        assert started.state == STATE_IN_PROGRESS
+        assert store.list_repos() == []
+
+    def test_a_draft_can_switch_modes_explicitly(self, store: LocalTicketStore) -> None:
+        ticket = store.create_draft(description="Body", no_project=True)
+
+        updated = store.update_draft_fields(
+            ticket.id, {"no_project": False, "repo": "owner/name"}
+        )
+        switched_back = store.update_draft_fields(
+            ticket.id, {"no_project": True, "repo": ""}
+        )
+
+        assert updated.no_project is False
+        assert updated.repo == "owner/name"
+        assert switched_back.no_project is True
+        assert switched_back.repo == ""
+
+    def test_a_repository_combined_with_no_project_is_rejected(
+        self, store: LocalTicketStore
+    ) -> None:
+        with pytest.raises(ValueError):
+            store.create_draft(description="x", repo="owner/name", no_project=True)
+        with pytest.raises(ValueError):
+            store.create_started_draft(
+                description="x", repo="owner/name", no_project=True
+            )
+        with pytest.raises(ValueError):
+            store.create_started_draft(
+                description="x",
+                no_project=True,
+                new_repo=("owner/name", "Owner"),
+            )
+        with pytest.raises(ValueError):
+            LocalTicket(id="SYM-1", repo="owner/name", no_project=True)
+
+        project = store.create_draft(description="x", repo="owner/name")
+        with pytest.raises(ValueError):
+            store.update_draft(
+                project.id,
+                title="",
+                description="x",
+                repo="owner/name",
+                model=None,
+                no_project=True,
+            )
+        with pytest.raises(ValueError):
+            store.update_draft_fields(project.id, {"no_project": True})
+        with pytest.raises(ValueError):
+            store.start_draft(
+                project.id,
+                title="",
+                description="x",
+                repo="owner/name",
+                model=None,
+                no_project=True,
+            )
+
+        projectless = store.create_draft(description="x", no_project=True)
+        with pytest.raises(ValueError):
+            store.update_draft_fields(projectless.id, {"repo": "owner/name"})
+        with pytest.raises(ValueError):
+            store.start_draft(
+                projectless.id,
+                title="",
+                description="x",
+                repo="owner/name",
+                model=None,
+                no_project=True,
+            )
+        with pytest.raises(ValueError):
+            store.start_draft(
+                projectless.id,
+                title="",
+                description="x",
+                repo="",
+                model=None,
+                no_project=True,
+                new_repo=("owner/name", "Owner"),
+            )
+        unchanged = store.get(projectless.id)
+        assert unchanged is not None
+        assert unchanged.state == STATE_DRAFT
+        assert unchanged.no_project is True
+        assert unchanged.repo == ""
+
+    def test_started_tickets_cannot_switch_modes(self, store: LocalTicketStore) -> None:
+        projectless = store.create_started_draft(description="x", no_project=True)
+        with pytest.raises(ValueError):
+            store.update_draft(
+                projectless.id,
+                title="",
+                description="x",
+                repo="owner/name",
+                model=None,
+                no_project=False,
+            )
+        with pytest.raises(ValueError):
+            store.update_draft_fields(
+                projectless.id, {"repo": "owner/name", "no_project": False}
+            )
+        stored = store.get(projectless.id)
+        assert stored is not None
+        assert stored.no_project is True
+        assert stored.repo == ""
+
+        project = store.create_started_draft(description="x", repo="owner/name")
+        with pytest.raises(ValueError):
+            store.update_draft(
+                project.id,
+                title="",
+                description="x",
+                repo="",
+                model=None,
+                no_project=True,
+            )
+        with pytest.raises(ValueError):
+            store.update_draft_fields(project.id, {"repo": "", "no_project": True})
+        stored_project = store.get(project.id)
+        assert stored_project is not None
+        assert stored_project.no_project is False
+        assert stored_project.repo == "owner/name"
+
+    def test_project_selection_errors_distinguish_incomplete_from_explicit(
+        self,
+    ) -> None:
+        assert project_selection_error("", False) is not None
+        assert project_selection_error("", True) is None
+        assert project_selection_error("owner/name", False) is None
+        assert project_selection_error("owner/name", True) is not None
+
+    def test_projectless_ticket_cannot_transition_to_qa(
+        self, tracker: LocalTracker
+    ) -> None:
+        ticket = tracker.store.create_started_draft(
+            title="No project", description="Body", no_project=True
+        )
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+
+        tracker.transition_to(ticket.id, TransitionTarget.qa)
+        assert (
+            tracker.store.set_state_if(
+                ticket.id, frozenset({STATE_NEEDS_INPUT}), STATE_QA
+            )
+            is False
+        )
+        with pytest.raises(ValueError, match="No project"):
+            tracker.store.set_state(ticket.id, STATE_QA)
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.state == STATE_NEEDS_INPUT
+        issue = tracker.get_issue(ticket.id).model_copy(update={"state": STATE_QA})
+        assert tracker.is_in_qa(issue) is False
+
+    def test_partial_edit_conflict_is_typed_and_leaves_ticket_unchanged(
+        self, store: LocalTicketStore
+    ) -> None:
+        ticket = store.create_draft(description="Body", repo="owner/name")
+
+        with pytest.raises(ProjectConflictError):
+            store.update_draft_fields(ticket.id, {"no_project": True})
+
+        stored = store.get(ticket.id)
+        assert stored is not None
+        assert stored.repo == "owner/name"
+        assert stored.no_project is False
 
 
 # ---------------------------------------------------------------------------

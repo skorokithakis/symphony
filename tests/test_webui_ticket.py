@@ -520,6 +520,22 @@ class TestTicketPage:
         assert "Back to Needs Input" in text
         assert "Send to QA" not in _page_body(text)
 
+    def test_projectless_page_does_not_offer_qa(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = tracker.store.create_started_draft(
+                title="No project", description="Body", no_project=True
+            )
+            tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+            text = _page(port, ticket.id)
+
+        body = _page_body(text)
+        assert "No project" in text
+        assert 'id="act-done"' in body
+        assert 'id="act-park"' in body
+        assert 'id="act-qa"' not in body
+        assert 'id="ticket-state-qa"' not in body
+        assert "Send to QA" not in body
+
     def test_send_moves_the_keyboard_hint_into_its_title(self, tmp_path: Path) -> None:
         """Both reply states hide the visible hint; the title carries it."""
         with _server(tmp_path) as (port, tracker, _state, _wake):
@@ -1187,6 +1203,22 @@ class TestStateActions:
         assert stored is not None
         assert stored.state == STATE_NEEDS_INPUT
         wake.assert_called_once()
+
+    def test_qa_is_refused_for_projectless_ticket(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, wake):
+            ticket = tracker.store.create_started_draft(
+                title="No project", description="Body", no_project=True
+            )
+            tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+            status, _headers, body = _post(
+                port, f"/tickets/{ticket.id}/state", {"action": "qa"}
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert status == 409
+        assert stored is not None
+        assert stored.state == STATE_NEEDS_INPUT
+        wake.assert_not_called()
 
     @pytest.mark.parametrize("state", [STATE_NEEDS_INPUT, STATE_QA])
     def test_park_is_offered_where_done_is_and_moves_to_parked(

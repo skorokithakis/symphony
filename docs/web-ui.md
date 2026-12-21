@@ -144,14 +144,15 @@ Tickets are in one of six fixed states:
 |---|---|---|
 | Draft | an idea in the editor; nothing has run | Start, Discard |
 | In Progress | the agent is working | Stop |
-| Needs Input | the agent has replied and is waiting for you | Send, Done, Park and Send to QA in the Change state menu, Retry in the newest error alert (after a failed turn) |
+| Needs Input | the agent has replied and is waiting for you | Send, Done, Park and, for a ticket with a project, Send to QA in the Change state menu; Retry in the newest error alert (after a failed turn) |
 | QA | your `.symphony/serve` script is running | Send, Done, Park and Back to Needs Input in the Change state menu |
 | Parked | set aside for later; the daemon has stopped working on it | Reopen |
 | Done | finished and archived | Reopen |
 
 - **Start** validates the editor and moves the Draft to In Progress. The
   daemon picks it up on the next poll tick. Start requires the ticket text and
-  a project; a title too, unless automatic titles are enabled.
+  either a project or **No project**; a title too, unless automatic titles are
+  enabled.
 - **Send** posts the composer's text as a human comment and wakes the daemon.
   It does not change the state itself: the daemon resumes the session on the
   next tick and moves the ticket to In Progress, exactly as it does for a
@@ -162,15 +163,18 @@ Tickets are in one of six fixed states:
   Model select. It opens the ticket's other state actions: Done, Park and Send
   to QA in Needs Input, Done, Park and Back to Needs Input in QA. It is absent
   in In Progress, and the `s d`, `s p`, `s q` and `s n` shortcuts work whether
-  the menu is open or closed.
+  the menu is open or closed. A No project ticket has no Send to QA action.
 - **Send to QA** moves a Needs Input ticket to QA without posting the composer
   text. If the repo has a `.symphony/serve` script, the daemon starts it, as
   described under [Manual QA](configuration.md#manual-qa); QA is always enabled for this
-  backend.
+  backend. The action is refused and hidden for No project tickets.
 - **Done** stops tracking the ticket and deletes its workspace. If the
   workspace has uncommitted or unpushed work, or a stash, the daemon refuses
   the first time: it posts a comment telling you what is at risk and moves the ticket
   back to Needs Input. Moving it to Done a second time deletes the workspace.
+  For a No project ticket the check is the working directory itself: an empty
+  directory is deleted without a warning, and any entry, including a hidden
+  file, refuses once the same way.
 - **Park** behaves like Done — it stops tracking the ticket and cleans up its
   workspace, with the same refusal while the workspace is dirty — but the
   ticket keeps its place on its own Parked page until you reopen it. Use it for
@@ -440,6 +444,17 @@ the partial repo URLs typed along the way; on reload the Draft shows its project
 as an extra option. Removing an entry from `/projects` never changes tickets
 that already use it. The list lives in the workspace database, so the
 sandbox's workspace masking keeps it out of the agent's reach.
+
+The Project field has a **No project** checkbox, separate from
+**Add a project…**. While it is checked, the project button is hidden and the
+picker and `Ctrl+K` shortcut are unavailable; uncheck it to choose a project.
+A No project ticket runs in its own empty working directory instead of cloning
+a repository: there is no Git checkout, project config, `.symphony` script,
+project secrets or QA, and the working directory keeps its files between turns
+and restarts. Choose it for a task that needs a sandbox and a coding agent but
+no repository. A ticket cannot have both a project and No project, and the
+choice cannot be changed after Start. The agent API takes the same choice as
+`"no_project": true`.
 
 With several projects, a filter box above the saved list narrows it as you
 type: each project's name and URL are matched case-insensitively, the count

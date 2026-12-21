@@ -159,6 +159,10 @@ _TOOLS: tuple[Tool, ...] = (
         _props(
             description="What the agent should do; this becomes its prompt.",
             repo_url=_REPO_URL,
+            no_project={
+                "type": "boolean",
+                "description": "True to create a projectless ticket with no repository or QA; cannot be combined with repo_url.",
+            },
             title="A short title; always send one.",
             model=_MODEL_OR_NULL,
             start={"type": "boolean", "description": "Start it immediately."},
@@ -177,6 +181,10 @@ _TOOLS: tuple[Tool, ...] = (
             repo_url={
                 "type": ["string", "null"],
                 "description": "The new project; null or '' clears it.",
+            },
+            no_project={
+                "type": "boolean",
+                "description": "True for No project, false for a repository; cannot be combined with repo_url.",
             },
             model=_MODEL_OR_NULL,
         ),
@@ -228,7 +236,7 @@ _TOOLS: tuple[Tool, ...] = (
     ),
     _tool(
         "act_on_ticket",
-        "apply one state action, such as done, qa or stop",
+        "apply one state action, such as done or stop; qa is unavailable for projectless tickets",
         "POST",
         "/api/v1/tickets/{ticket_id}/actions",
         _props(

@@ -805,7 +805,12 @@ def state_action_target(
     Parked follows the same rule as Done: the daemon cleans up a parked
     ticket's workspace like a finished one, so whether it still tracks the
     ticket decides where Reopen can safely land.
+
+    A projectless ticket has no repository or ``.symphony/serve`` script, so
+    ``qa`` is never allowed for it.
     """
+    if ticket.no_project and action == "qa":
+        return None
     if ticket.state in READ_ONLY_STATES and action == "reopen":
         return (
             STATE_NEEDS_INPUT
@@ -813,6 +818,15 @@ def state_action_target(
             else STATE_IN_PROGRESS
         )
     return STATE_ACTIONS.get(ticket.state, {}).get(action)
+
+
+def available_state_actions(request: Request, ticket: LocalTicket) -> tuple[str, ...]:
+    """Return the state actions this ticket may take right now."""
+    return tuple(
+        action
+        for action in STATE_ACTIONS.get(ticket.state, {})
+        if state_action_target(request, ticket, action) is not None
+    )
 
 
 def _seen_index(ticket: LocalTicket) -> int | None:
@@ -945,7 +959,7 @@ def page_for(
         has_composer=ticket.state not in READ_ONLY_STATES,
         read_only_text=_READ_ONLY_TEXTS.get(ticket.state, ""),
         voice_url=voice_url,
-        state_actions=tuple(STATE_ACTIONS.get(ticket.state, {})),
+        state_actions=available_state_actions(request, ticket),
         reply_draft=ticket.reply_draft,
         reply_draft_saved_at=ticket.reply_draft_saved_at,
         reply_answers_json=(

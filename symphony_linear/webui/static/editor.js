@@ -22,6 +22,7 @@
   var repoButtonLabel = document.getElementById("repo-button-label");
   var repoNewUrl = document.getElementById("repo_new_url");
   var repoNewName = document.getElementById("repo_new_name");
+  var noProjectCheck = document.getElementById("no_project");
   var tid = document.getElementById("editor-tid");
   var dialog = document.getElementById("discard-dialog");
   var startButton = document.getElementById("act-start");
@@ -32,6 +33,7 @@
   var startUrl = form.getAttribute("data-api-start");
   var discardUrl = form.getAttribute("data-api-discard");
   var uploadNewUrl = form.getAttribute("data-api-upload-new") || "/api/new/files";
+  var pickerReady = false;
 
   var timer = null;
   var dirty = false;
@@ -58,13 +60,16 @@
     var modelSelect = form.querySelector('select[name="model"]');
     var selectedRepo = repoSelect ? repoSelect.value : "";
     var newUrl = newRepoUrl ? newRepoUrl.value.trim() : "";
+    var noProject = Boolean(noProjectCheck && noProjectCheck.checked);
     return {
       title: title ? title.value : "",
       description: description ? description.value : "",
       // "Add a project…" has an empty value: the typed value is the repo.
-      repo: selectedRepo === "" ? newUrl : selectedRepo,
-      repo_new_url: newUrl,
-      repo_new_name: newRepoName ? newRepoName.value.trim() : "",
+      repo: noProject ? "" : selectedRepo === "" ? newUrl : selectedRepo,
+      repo_new_url: noProject ? "" : newUrl,
+      repo_new_name:
+        !noProject && newRepoName ? newRepoName.value.trim() : "",
+      no_project: noProject,
       model: modelSelect ? modelSelect.value : "",
     };
   }
@@ -84,8 +89,33 @@
     if (!repoButtonLabel || !repo) {
       return;
     }
+    if (noProjectCheck && noProjectCheck.checked) {
+      repoButtonLabel.textContent = "No project";
+      return;
+    }
     var option = repo.options[repo.selectedIndex];
     repoButtonLabel.textContent = option ? option.textContent.trim() : "";
+  }
+
+  function syncNoProject() {
+    if (!noProjectCheck) {
+      return;
+    }
+    var checked = noProjectCheck.checked;
+    if (repo) {
+      repo.disabled = checked;
+    }
+    if (repoButton) {
+      repoButton.disabled = checked;
+      if (pickerReady) {
+        repoButton.hidden = checked;
+      }
+    }
+    var keyHint = document.getElementById("repo-key-hint");
+    if (keyHint) {
+      keyHint.hidden = checked || !pickerReady;
+    }
+    updateRepoButton();
   }
 
   function applyActions(actions) {
@@ -408,6 +438,13 @@
   if (repo) {
     repo.addEventListener("change", updateRepoButton);
   }
+  if (noProjectCheck) {
+    noProjectCheck.addEventListener("change", function () {
+      syncNoProject();
+      schedule();
+    });
+    syncNoProject();
+  }
 
   form.addEventListener("submit", function (event) {
     if (event.submitter && event.submitter.id === "act-start") {
@@ -611,6 +648,10 @@
       /* Setting the option does not fire a change event, so both the
          autosave listener and app.js's new-repository toggle need this one
          dispatched event to run. */
+      if (noProjectCheck && noProjectCheck.checked) {
+        noProjectCheck.checked = false;
+        syncNoProject();
+      }
       entry.option.selected = true;
       repo.dispatchEvent(new Event("change", { bubbles: true }));
       closePicker();
@@ -656,6 +697,9 @@
        click does not focus the button in every browser, and activeElement
        would then be a field the user left long ago. */
     function openPicker(opener) {
+      if (noProjectCheck && noProjectCheck.checked) {
+        return;
+      }
       pickerReturnTo = opener;
       pickerCaret =
         pickerReturnTo === title || pickerReturnTo === description
@@ -706,6 +750,9 @@
          search bar in Firefox) instead of letting it pull focus out of a
          modal.  The help, discard and picker dialogs all count. */
       event.preventDefault();
+      if (noProjectCheck && noProjectCheck.checked) {
+        return;
+      }
       if (document.querySelector("dialog[open]")) {
         return;
       }
@@ -784,8 +831,9 @@
     if (repoButton && repoButtonLabel) {
       var repoLabel = document.querySelector('label[for="repo"]');
       var repoKeyHint = document.getElementById("repo-key-hint");
+      pickerReady = true;
       repo.hidden = true;
-      repoButton.hidden = false;
+      repoButton.hidden = Boolean(noProjectCheck && noProjectCheck.checked);
       updateRepoButton();
       /* The label names the visible control; the select is out of the tree,
          so it needs no name of its own. */
@@ -808,13 +856,14 @@
           navigator.platform ||
           "";
         repoKeyHint.textContent = /mac/i.test(platform) ? "\u2318K" : "Ctrl+K";
-        repoKeyHint.hidden = false;
+        repoKeyHint.hidden = Boolean(noProjectCheck && noProjectCheck.checked);
       }
       /* The button is the opener whatever the browser did with focus, so a
          pick cannot send the caret back to a field the user left earlier. */
       repoButton.addEventListener("click", function () {
         openPicker(repoButton);
       });
+      syncNoProject();
     }
   }
 
@@ -880,6 +929,10 @@
       onUploaded: function (data) {
         if (data && data.id && !created) {
           adoptDraft(data);
+          /* A textless Draft created by the upload must still keep the
+           * project or No project choice the form already has. */
+          dirty = true;
+          save();
         }
       },
       onSettled: uploadSettled,

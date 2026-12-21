@@ -561,6 +561,250 @@ class TestTicketsRead:
 
 
 class TestTicketsWrite:
+    def test_create_and_start_projectless_ticket(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, wake):
+            created = _call(
+                port,
+                "POST",
+                "/api/v1/tickets",
+                {
+                    "description": "Work with no repository.",
+                    "title": "No project ticket",
+                    "no_project": True,
+                },
+            )
+            ticket_id = created[1]["id"]
+            before_start = tracker.store.get(ticket_id)
+            started = _call(port, "POST", f"/api/v1/tickets/{ticket_id}/start")
+            after_start = tracker.store.get(ticket_id)
+            repos = tracker.store.list_repos()
+
+        assert created[0] == 201
+        assert created[1]["no_project"] is True
+        assert created[1]["repo_url"] == created[1]["repo"] == ""
+        assert created[1]["allowed_actions"] == ["edit", "upload", "start", "delete"]
+        assert before_start is not None and before_start.state == STATE_DRAFT
+        assert started[0] == 200
+        assert started[1]["state"] == STATE_IN_PROGRESS
+        assert started[1]["no_project"] is True
+        assert started[1]["repo_url"] == ""
+        assert after_start is not None
+        assert after_start.no_project is True
+        assert after_start.repo == ""
+        assert repos == []
+        wake.assert_called_once()
+
+    def test_direct_start_with_no_project(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            created = _call(
+                port,
+                "POST",
+                "/api/v1/tickets",
+                {
+                    "description": "Work with no repository.",
+                    "title": "No project ticket",
+                    "no_project": True,
+                    "start": True,
+                },
+            )
+            stored = tracker.store.get(created[1]["id"])
+
+        assert created[0] == 201
+        assert created[1]["state"] == STATE_IN_PROGRESS
+        assert created[1]["allowed_actions"] == ["stop"]
+        assert stored is not None
+        assert stored.no_project is True
+        assert stored.repo == ""
+        assert tracker.store.list_repos() == []
+
+    def test_incomplete_selection_is_distinct_from_no_project(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            created = _call(
+                port,
+                "POST",
+                "/api/v1/tickets",
+                {"description": "Work.", "title": "Incomplete"},
+            )
+            ticket_id = created[1]["id"]
+            started = _call(port, "POST", f"/api/v1/tickets/{ticket_id}/start")
+            stored = tracker.store.get(ticket_id)
+
+        assert created[0] == 201
+        assert created[1]["no_project"] is False
+        assert created[1]["repo_url"] == ""
+        assert created[1]["allowed_actions"] == ["edit", "upload", "delete"]
+        assert started[0] == 400
+        assert "project" in started[1]["error"].lower()
+        assert stored is not None
+        assert stored.state == STATE_DRAFT
+        assert stored.no_project is False
+
+    def test_patch_switches_between_no_project_and_a_repository(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = tracker.store.create_draft(
+                title="T", description="Body", repo="acme/widgets"
+            )
+            conflict = _call(
+                port,
+                "PATCH",
+                f"/api/v1/tickets/{ticket.id}",
+                {"no_project": True},
+            )
+            projectless = _call(
+                port,
+                "PATCH",
+                f"/api/v1/tickets/{ticket.id}",
+                {"no_project": True, "repo_url": ""},
+            )
+            conflict_back = _call(
+                port,
+                "PATCH",
+                f"/api/v1/tickets/{ticket.id}",
+                {"repo_url": "acme/gadgets"},
+            )
+            project = _call(
+                port,
+                "PATCH",
+                f"/api/v1/tickets/{ticket.id}",
+                {"no_project": False, "repo_url": "acme/gadgets"},
+            )
+
+        assert conflict[0] == 400
+        assert "No project" in conflict[1]["error"]
+        assert projectless[0] == 200
+        assert projectless[1]["no_project"] is True
+        assert projectless[1]["repo_url"] == ""
+        assert conflict_back[0] == 400
+        assert project[0] == 200
+        assert project[1]["no_project"] is False
+        assert project[1]["repo_url"] == "acme/gadgets"
+
+    def test_projectless_tickets_do_not_advertise_or_allow_qa(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = tracker.store.create_started_draft(
+                title="No project", description="Body", no_project=True
+            )
+            tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+            detail = _call(port, "GET", f"/api/v1/tickets/{ticket.id}")
+            refused = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket.id}/actions",
+                {"action": "qa"},
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert detail[0] == 200
+        assert detail[1]["allowed_actions"] == ["done", "park", "reply"]
+        assert "qa" not in detail[1]["allowed_actions"]
+        assert refused[0] == 409
+        assert "qa" not in refused[1]["hint"]
+        assert stored is not None
+        assert stored.state == STATE_NEEDS_INPUT
+
+    @pytest.mark.parametrize("value", ["yes", 1, None])
+    def test_no_project_must_be_a_boolean(self, tmp_path: Path, value: Any) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            status, payload, _headers = _call(
+                port,
+                "POST",
+                "/api/v1/tickets",
+                {"description": "Body", "title": "T", "no_project": value},
+            )
+            tickets = tracker.store.list_tickets()
+
+        assert status == 400
+        assert payload["error"] == "'no_project' is not valid."
+        assert tickets == []
+
+    def test_a_repo_named_like_a_marker_is_still_a_project(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            created = _call(
+                port,
+                "POST",
+                "/api/v1/tickets",
+                {
+                    "description": "Body",
+                    "title": "T",
+                    "repo_url": "__no_project__",
+                },
+            )
+            stored = tracker.store.get(created[1]["id"])
+
+        assert created[0] == 201
+        assert created[1]["repo_url"] == "__no_project__"
+        assert created[1]["no_project"] is False
+        assert stored is not None
+        assert stored.repo == "__no_project__"
+        assert stored.no_project is False
+
+    def test_patch_conflict_uses_the_store_state_not_a_stale_snapshot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = tracker.store.create_draft(
+                title="T", description="Body", repo="acme/widgets"
+            )
+            stale = ticket.model_copy(update={"repo": "", "no_project": False})
+            original_get = LocalTicketStore.get
+
+            def stale_get(self: LocalTicketStore, ticket_id: str) -> Any:
+                if ticket_id == ticket.id:
+                    return stale
+                return original_get(self, ticket_id)
+
+            monkeypatch.setattr(LocalTicketStore, "get", stale_get)
+            status, payload, _headers = _call(
+                port,
+                "PATCH",
+                f"/api/v1/tickets/{ticket.id}",
+                {"no_project": True},
+            )
+            stored = original_get(tracker.store, ticket.id)
+
+        assert status == 400
+        assert "No project" in payload["error"]
+        assert stored is not None
+        assert stored.repo == "acme/widgets"
+        assert stored.no_project is False
+
+    def test_patch_state_error_after_a_stale_snapshot_is_409(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = tracker.store.create_draft(
+                title="T", description="Body", repo="acme/widgets"
+            )
+            stale = ticket.model_copy()
+            tracker.store.set_state(ticket.id, STATE_IN_PROGRESS)
+            original_get = LocalTicketStore.get
+
+            def stale_get(self: LocalTicketStore, ticket_id: str) -> Any:
+                if ticket_id == ticket.id:
+                    return stale
+                return original_get(self, ticket_id)
+
+            monkeypatch.setattr(LocalTicketStore, "get", stale_get)
+            status, payload, _headers = _call(
+                port,
+                "PATCH",
+                f"/api/v1/tickets/{ticket.id}",
+                {"title": "Changed"},
+            )
+            stored = original_get(tracker.store, ticket.id)
+
+        assert status == 409
+        assert stored is not None
+        assert stored.title == "T"
+
     def test_create_draft_then_patch_then_start(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, wake):
             created = _call(

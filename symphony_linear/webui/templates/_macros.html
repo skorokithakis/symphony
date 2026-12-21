@@ -252,7 +252,9 @@
   {% if page.ticket.state == "Needs Input" %}
   <button class="btn menu-item" type="submit" form="ticket-state-done" role="menuitem" id="act-done" data-shortcut="sd" data-shortcut-key="d" title="Done (s d)">Done</button>
   <button class="btn menu-item" type="submit" form="ticket-state-park" role="menuitem" id="act-park" data-shortcut="sp" data-shortcut-key="p" title="Park (s p)">Park</button>
+  {% if "qa" in page.state_actions %}
   <button class="btn menu-item" type="submit" form="ticket-state-qa" role="menuitem" id="act-qa" data-shortcut="sq" data-shortcut-key="q" title="Send to QA (s q)">Send to QA</button>
+  {% endif %}
   {% elif page.ticket.state == "QA" %}
   <button class="btn menu-item" type="submit" form="ticket-state-done" role="menuitem" id="act-done" data-shortcut="sd" data-shortcut-key="d" title="Done (s d)">Done</button>
   <button class="btn menu-item" type="submit" form="ticket-state-park" role="menuitem" id="act-park" data-shortcut="sp" data-shortcut-key="p" title="Park (s p)">Park</button>

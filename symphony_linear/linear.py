@@ -113,6 +113,10 @@ class Issue(BaseModel):
     labels: list[str] = Field(default_factory=list)
     branch_name: str | None = Field(None, alias="branchName")
     project: Project | None = None
+    #: True only when the built-in tracker's ticket explicitly chose No
+    #: project.  External trackers and ordinary projectless issues leave it
+    #: false, so absent project data is never mistaken for that choice.
+    no_project: bool = False
     comments: list[Comment] = Field(default_factory=list)
     archived_at: datetime | None = Field(None, alias="archivedAt")
     updated_at: datetime = Field(alias="updatedAt")

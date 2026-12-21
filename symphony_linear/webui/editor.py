@@ -17,14 +17,14 @@ The page is a plain HTML form, so it works without JavaScript:
   own form carries ``confirm=1`` and is the request that deletes the Draft.
   With JavaScript, ``app.js`` opens the dialog in place instead of posting.
 * The repository control is a ``<select>`` over the managed repository list,
-  sorted by display name, with an "Add a project…" option that reveals two
-  text fields.  A repository used by a recent ticket also appears in a
-  "Recent" group above the full list, so the usual choice is near the
-  top.  Without JavaScript both fields stay visible; either way a non-empty
-  new URL wins over the select.  Starting the ticket adds it to the managed
-  list; saving and autosave only store it on the Draft.  Any stored
-  repository that is not in the list is shown as an extra option, so it is
-  never lost.
+  sorted by display name, with a distinct "No project" option and an
+  "Add a project…" option that reveals two text fields.  A repository used by
+  a recent ticket also appears in a "Recent" group above the full list, so the
+  usual choice is near the top.  Without JavaScript both fields stay visible;
+  either way a non-empty new URL wins over the select.  Starting the ticket
+  adds it to the managed list; saving and autosave only store it on the Draft.
+  Any stored repository that is not in the list is shown as an extra option, so
+  it is never lost.
 * The model control is a native ``<select>``, so it works without JavaScript.
   Its first option, Default, stores no model and means the agent's default;
   the rest are the configured aliases in configuration order.
@@ -46,7 +46,9 @@ from urllib.parse import parse_qs
 from symphony_linear.local_tracker import (
     STATE_DRAFT,
     LocalTicket,
+    ProjectConflictError,
     RepoEntry,
+    project_selection_error,
     repo_short_name,
 )
 from symphony_linear.webui.files import FileChip, chips_for
@@ -89,6 +91,8 @@ class EditorPage:
     title: str
     description: str
     repo: str
+    #: True when the No project option is selected.
+    no_project: bool
     #: The selected repository's display name, for the Project button's label,
     #: or "" when no repository is chosen (the select's "Add a project…" state).
     repo_name: str
@@ -223,6 +227,7 @@ def _page(
     description: str,
     repo: str,
     model: str | None,
+    no_project: bool = False,
     errors: dict[str, str] | None = None,
     discard_open: bool = False,
     saved_at: str | None = None,
@@ -245,7 +250,9 @@ def _page(
     # longer holds.  A typed new URL leaves the select on "Add a project…",
     # which is the empty value, and the button reads the same.
     repo_name = ""
-    if repo and not repo_new_url:
+    if no_project:
+        repo_name = "No project"
+    elif repo and not repo_new_url:
         repo_name = next(
             (option.name for option in repos if option.url == repo),
             repo_extra.name if repo_extra is not None else "",
@@ -256,6 +263,7 @@ def _page(
         title=title,
         description=description,
         repo=repo,
+        no_project=no_project,
         repo_name=repo_name,
         repos=repos,
         recent_repos=_recent_repo_options(request.app.store.list_tickets(), entries),
@@ -286,11 +294,11 @@ def _page_for_ticket(
     *,
     errors: dict[str, str] | None = None,
     discard_open: bool = False,
-    values: tuple[str, str, str, str | None] | None = None,
+    values: tuple[str, str, str, bool, str | None] | None = None,
     repo_new_url: str = "",
     repo_new_name: str = "",
 ) -> EditorPage:
-    title, description, repo, model = (
+    title, description, repo, no_project, model = (
         values if values is not None else _ticket_values(ticket)
     )
     return _page(
@@ -299,6 +307,7 @@ def _page_for_ticket(
         title=title,
         description=description,
         repo=repo,
+        no_project=no_project,
         model=model,
         errors=errors,
         discard_open=discard_open,
@@ -310,8 +319,14 @@ def _page_for_ticket(
     )
 
 
-def _ticket_values(ticket: LocalTicket) -> tuple[str, str, str, str | None]:
-    return ticket.title, ticket.description, ticket.repo, ticket.model
+def _ticket_values(ticket: LocalTicket) -> tuple[str, str, str, bool, str | None]:
+    return (
+        ticket.title,
+        ticket.description,
+        ticket.repo,
+        ticket.no_project,
+        ticket.model,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -344,6 +359,17 @@ def new_repo_from_form(form: dict[str, list[str]]) -> tuple[str, str] | None:
     return url, _field(form, "repo_new_name").strip()
 
 
+def no_project_from_form(form: dict[str, list[str]]) -> bool:
+    """Return whether the form explicitly chose No project.
+
+    The dedicated ``no_project`` field is independent of the repository value,
+    so any repository string, including one that looks like a marker, is
+    treated as a project.
+    """
+    explicit = _field(form, "no_project").strip().lower()
+    return explicit in {"1", "true", "on", "yes"}
+
+
 def _selected_repo(form: dict[str, list[str]]) -> str:
     """Resolve the repository from the select and the inline add fields.
 
@@ -362,7 +388,7 @@ def editor_values(
     request: Request,
     form: dict[str, list[str]],
     ticket: LocalTicket | None,
-) -> tuple[str, str, str, str | None]:
+) -> tuple[str, str, str, bool, str | None]:
     """Read the editable values from *form*, applying the variant rules.
 
     Variant A renders no title input, so a posted form cannot carry one.  The
@@ -376,7 +402,8 @@ def editor_values(
 
     description = _field(form, "description")
     repo = _selected_repo(form)
-    return title, description, repo, model_from_form(request, form)
+    no_project = no_project_from_form(form)
+    return title, description, repo, no_project, model_from_form(request, form)
 
 
 def model_from_form(request: Request, form: dict[str, list[str]]) -> str | None:
@@ -399,15 +426,20 @@ def model_from_form(request: Request, form: dict[str, list[str]]) -> str | None:
 
 
 def validation_errors(
-    request: Request, title: str, description: str, repo: str
+    request: Request,
+    title: str,
+    description: str,
+    repo: str,
+    no_project: bool = False,
 ) -> dict[str, str]:
     errors: dict[str, str] = {}
     if title_editable(request) and not title.strip():
         errors["title"] = "Write a title."
     if not description.strip():
         errors["description"] = "Describe the task."
-    if not repo.strip():
-        errors["repo"] = "Choose a project or enter a repo URL."
+    project_error = project_selection_error(repo, no_project)
+    if project_error is not None:
+        errors["repo"] = project_error
     return errors
 
 
@@ -418,6 +450,7 @@ def create_started_ticket(
     description: str,
     repo: str,
     model: str | None = None,
+    no_project: bool = False,
     new_repo: tuple[str, str] | None = None,
 ) -> LocalTicket:
     """Create a started ticket and run the post-Start side effects.
@@ -431,6 +464,7 @@ def create_started_ticket(
         description=description,
         repo=repo,
         model=model,
+        no_project=no_project,
         new_repo=new_repo,
     )
     schedule_generation(request.app.store, ticket.id, request.app.config)
@@ -523,20 +557,38 @@ def post_create_draft(request: Request) -> Response:
     form = _form(request)
     if form is None:
         return _bad_request()
-    title, description, repo, model = editor_values(request, form, None)
-
+    title, description, repo, no_project, model = editor_values(request, form, None)
     if not (title or description.strip()):
         # A form with no text is not a ticket: go back to the same empty
         # editor.  The repository and model do not count, because /new
         # preselects a repository.
         return _redirect("/new")
 
-    ticket = request.app.store.create_draft(
-        title=title,
-        description=description,
-        repo=repo,
-        model=model,
-    )
+    try:
+        ticket = request.app.store.create_draft(
+            title=title,
+            description=description,
+            repo=repo,
+            model=model,
+            no_project=no_project,
+        )
+    except ProjectConflictError as exc:
+        return _render(
+            request,
+            _page(
+                request,
+                None,
+                title=title,
+                description=description,
+                repo=repo,
+                no_project=no_project,
+                model=model,
+                errors={"repo": str(exc)},
+                repo_new_url=_field(form, "repo_new_url").strip(),
+                repo_new_name=_field(form, "repo_new_name").strip(),
+            ),
+            status=400,
+        )
     return _redirect(f"/tickets/{ticket.id}/edit")
 
 
@@ -551,7 +603,8 @@ def post_save_draft(request: Request) -> Response:
     form = _form(request)
     if form is None:
         return _bad_request()
-    title, description, repo, model = editor_values(request, form, ticket)
+    values = editor_values(request, form, ticket)
+    title, description, repo, no_project, model = values
     try:
         request.app.store.update_draft(
             ticket.id,
@@ -559,6 +612,20 @@ def post_save_draft(request: Request) -> Response:
             description=description,
             repo=repo,
             model=model,
+            no_project=no_project,
+        )
+    except ProjectConflictError as exc:
+        return _render(
+            request,
+            _page_for_ticket(
+                request,
+                ticket,
+                errors={"repo": str(exc)},
+                values=values,
+                repo_new_url=_field(form, "repo_new_url").strip(),
+                repo_new_name=_field(form, "repo_new_name").strip(),
+            ),
+            status=400,
         )
     except ValueError:
         # Another request started the ticket between our read and the write.
@@ -577,9 +644,9 @@ def post_start_new(request: Request) -> Response:
     if form is None:
         return _bad_request()
     values = editor_values(request, form, None)
-    title, description, repo, _model = values
+    title, description, repo, no_project, _model = values
 
-    errors = validation_errors(request, title, description, repo)
+    errors = validation_errors(request, title, description, repo, no_project)
     if errors:
         return _render(
             request,
@@ -589,6 +656,7 @@ def post_start_new(request: Request) -> Response:
                 title=title,
                 description=description,
                 repo=repo,
+                no_project=no_project,
                 model=_model,
                 errors=errors,
                 repo_new_url=_field(form, "repo_new_url").strip(),
@@ -603,11 +671,29 @@ def post_start_new(request: Request) -> Response:
             description=description,
             repo=repo,
             model=_model,
+            no_project=no_project,
             new_repo=new_repo_from_form(form),
         )
     except TrackerNotFoundError:
         # A Start that races the Draft's deletion is a 404, not a 500.
         return _not_found()
+    except ProjectConflictError as exc:
+        return _render(
+            request,
+            _page(
+                request,
+                None,
+                title=title,
+                description=description,
+                repo=repo,
+                no_project=no_project,
+                model=_model,
+                errors={"repo": str(exc)},
+                repo_new_url=_field(form, "repo_new_url").strip(),
+                repo_new_name=_field(form, "repo_new_name").strip(),
+            ),
+            status=400,
+        )
     schedule_generation(request.app.store, ticket.id, request.app.config)
     request.app.on_wake()
     return _ticket_redirect(ticket.id)
@@ -625,9 +711,9 @@ def post_start_draft(request: Request) -> Response:
     if form is None:
         return _bad_request()
     values = editor_values(request, form, ticket)
-    title, description, repo, model = values
+    title, description, repo, no_project, model = values
 
-    errors = validation_errors(request, title, description, repo)
+    errors = validation_errors(request, title, description, repo, no_project)
     if errors:
         return _render(
             request,
@@ -649,11 +735,25 @@ def post_start_draft(request: Request) -> Response:
             description=description,
             repo=repo,
             model=model,
+            no_project=no_project,
             new_repo=new_repo_from_form(form),
         )
     except TrackerNotFoundError:
         # A Start that races the Draft's deletion is a 404, not a 500.
         return _not_found()
+    except ProjectConflictError as exc:
+        return _render(
+            request,
+            _page_for_ticket(
+                request,
+                ticket,
+                errors={"repo": str(exc)},
+                values=values,
+                repo_new_url=_field(form, "repo_new_url").strip(),
+                repo_new_name=_field(form, "repo_new_name").strip(),
+            ),
+            status=400,
+        )
     except ValueError:
         # Another tab started the ticket between the read and the write; the
         # ticket page shows the current state.

@@ -260,6 +260,77 @@ def ensure_tmp_dir(ticket_identifier: str, workspace_root: str) -> str:
     return tmp_dir
 
 
+def ensure_projectless_workspace(ticket_identifier: str, workspace_root: str) -> str:
+    """Create or reuse the stable working directory for a projectless ticket.
+
+    The path is the same ``<ticket_dir>/repo`` a project ticket uses, so the
+    sandbox's mask and read-write bind rules stay unchanged.  Unlike
+    :func:`clone_workspace` this never replaces an existing directory and
+    never runs Git, because files left by earlier turns or a daemon restart
+    must survive.  A symbolic link or non-directory at that path is refused
+    rather than followed or deleted.
+    """
+    workspace_path = compute_workspace_path(ticket_identifier, workspace_root)
+    _check_containment(workspace_path, workspace_root)
+    try:
+        info = os.lstat(workspace_path)
+    except FileNotFoundError:
+        try:
+            os.makedirs(workspace_path, mode=0o700, exist_ok=True)
+        except OSError as exc:
+            raise WorkspaceError(
+                f"Could not create working directory {workspace_path}: {exc}"
+            ) from exc
+        try:
+            info = os.lstat(workspace_path)
+        except OSError as exc:
+            raise WorkspaceError(
+                f"Could not verify working directory {workspace_path}: {exc}"
+            ) from exc
+    except OSError as exc:
+        raise WorkspaceError(
+            f"Could not verify working directory {workspace_path}: {exc}"
+        ) from exc
+    if not stat.S_ISDIR(info.st_mode):
+        kind = "symbolic link" if stat.S_ISLNK(info.st_mode) else "not a directory"
+        raise WorkspaceError(f"Working directory {workspace_path} is a {kind}")
+    return os.path.realpath(workspace_path)
+
+
+def projectless_workspace_summary(workspace_path: str) -> str | None:
+    """Describe what a projectless ticket's working directory still holds.
+
+    Returns ``None`` when the directory is missing or empty, so cleanup can
+    proceed without asking.  Any entry, hidden ones included, produces a
+    summary that makes cleanup refuse and ask the human to confirm; opening
+    the directory with ``O_NOFOLLOW`` means a symbolic link or other
+    non-directory there is reported as "could not verify" instead of being
+    followed.  Only entries of *workspace_path* itself count; sibling files
+    such as ``tmp/``, ``attachments/`` and ``secrets.env`` live elsewhere and
+    are never consulted.
+    """
+    try:
+        fd = os.open(
+            workspace_path,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK,
+        )
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"Could not verify the working directory ({exc.strerror or exc})."
+    try:
+        try:
+            names = os.listdir(fd)
+        except OSError as exc:
+            return f"Could not verify the working directory ({exc.strerror or exc})."
+    finally:
+        os.close(fd)
+    if not names:
+        return None
+    count = len(names)
+    return f"{count} entr{'y' if count == 1 else 'ies'} in the working directory."
+
+
 def resolve_dir_map(
     dir_map: dict[str, str],
     ticket_identifier: str,

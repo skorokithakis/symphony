@@ -28,6 +28,7 @@ from symphony_linear.local_tracker import (
     UPLOAD_TARGETS,
     LocalFile,
     LocalTicket,
+    ProjectConflictError,
     ReplyAnswers,
     ReplyNotes,
     image_content_type,
@@ -507,12 +508,18 @@ def api_state(request: Request) -> Response:
 
 def _form(payload: dict[str, Any]) -> dict[str, list[str]]:
     """Turn the JSON fields into the form shape the editor helpers expect."""
+    no_project = payload.get("no_project")
+    if isinstance(no_project, bool):
+        no_project_value = "true" if no_project else ""
+    else:
+        no_project_value = _text(payload, "no_project")
     return {
         "title": [_text(payload, "title")],
         "description": [_text(payload, "description")],
         "repo": [_text(payload, "repo")],
         "repo_new_url": [_text(payload, "repo_new_url")],
         "repo_new_name": [_text(payload, "repo_new_name")],
+        "no_project": [no_project_value],
         "model": [_text(payload, "model")],
     }
 
@@ -531,6 +538,7 @@ def _saved(ticket: LocalTicket) -> dict[str, Any]:
         "id": ticket.id,
         "url": f"/tickets/{ticket.id}/edit",
         "saved_at": ticket.updated_at,
+        "no_project": ticket.no_project,
         "actions": {
             "save": save_action,
             "start": start_action,
@@ -550,18 +558,24 @@ def api_create_draft(request: Request) -> Response:
     if payload is None:
         return _error("Bad request.", status=400)
     form = _form(payload)
-    title, description, repo, model = editor.editor_values(request, form, None)
+    title, description, repo, no_project, model = editor.editor_values(
+        request, form, None
+    )
     if not (title or description.strip()):
         # An editor with no text stays just an editor; nothing is stored.  The
         # repository and model do not count, because /new preselects a
         # repository.  Files create the Draft through api_upload_new_file.
         return _json({"id": None, "saved_at": None})
-    ticket = request.app.store.create_draft(
-        title=title,
-        description=description,
-        repo=repo,
-        model=model,
-    )
+    try:
+        ticket = request.app.store.create_draft(
+            title=title,
+            description=description,
+            repo=repo,
+            model=model,
+            no_project=no_project,
+        )
+    except ProjectConflictError as exc:
+        return _error(str(exc), status=400)
     return _json(_saved(ticket))
 
 
@@ -576,7 +590,9 @@ def api_save_draft(request: Request) -> Response:
     if payload is None:
         return _error("Bad request.", status=400)
     form = _form(payload)
-    title, description, repo, model = editor.editor_values(request, form, ticket)
+    title, description, repo, no_project, model = editor.editor_values(
+        request, form, ticket
+    )
     try:
         updated = request.app.store.update_draft(
             ticket.id,
@@ -584,7 +600,10 @@ def api_save_draft(request: Request) -> Response:
             description=description,
             repo=repo,
             model=model,
+            no_project=no_project,
         )
+    except ProjectConflictError as exc:
+        return _error(str(exc), status=400)
     except ValueError:
         return _error("This ticket is no longer a draft.", status=409)
     return _json(_saved(updated))
@@ -601,8 +620,8 @@ def api_start_new(request: Request) -> Response:
         return _error("Bad request.", status=400)
     form = _form(payload)
     values = editor.editor_values(request, form, None)
-    title, description, repo, model = values
-    errors = editor.validation_errors(request, title, description, repo)
+    title, description, repo, no_project, model = values
+    errors = editor.validation_errors(request, title, description, repo, no_project)
     if errors:
         return _start_error(errors)
     try:
@@ -611,6 +630,7 @@ def api_start_new(request: Request) -> Response:
             description=description,
             repo=repo,
             model=model,
+            no_project=no_project,
             new_repo=editor.new_repo_from_form(form),
         )
     except TrackerNotFoundError:
@@ -633,8 +653,8 @@ def api_start_draft(request: Request) -> Response:
         return _error("Bad request.", status=400)
     form = _form(payload)
     values = editor.editor_values(request, form, ticket)
-    title, description, repo, model = values
-    errors = editor.validation_errors(request, title, description, repo)
+    title, description, repo, no_project, model = values
+    errors = editor.validation_errors(request, title, description, repo, no_project)
     if errors:
         return _start_error(errors)
     try:
@@ -644,11 +664,14 @@ def api_start_draft(request: Request) -> Response:
             description=description,
             repo=repo,
             model=model,
+            no_project=no_project,
             new_repo=editor.new_repo_from_form(form),
         )
     except TrackerNotFoundError:
         # A Start that races the Draft's deletion is a 404, not a 500.
         return _error("Ticket not found.", status=404)
+    except ProjectConflictError as exc:
+        return _error(str(exc), status=400)
     except ValueError:
         # Another tab started the ticket between the read and the write; the
         # ticket page shows the current state.

@@ -799,7 +799,7 @@ after the fix.""",
             "Finance wants a CSV export of the invoices for a date range, "
             "with one row per line item."
         ),
-        repo=_SHOP_API,
+        no_project=True,
         model="Fast",
     )
 
@@ -1377,7 +1377,9 @@ def main() -> None:
                     )
 
                 # The editor capture alone runs without automatic titles, so
-                # the filled-in draft shows its title as an editable field.
+                # the filled-in draft shows its title as an editable field, and
+                # its draft chooses No project so the Project button shows that
+                # choice.
                 with _serving(
                     _build_server(
                         workspace,

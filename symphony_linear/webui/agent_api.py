@@ -59,8 +59,10 @@ from symphony_linear.local_tracker import (
     LocalComment,
     LocalFile,
     LocalTicket,
+    ProjectConflictError,
     RepoEntry,
     image_content_type,
+    project_selection_error,
 )
 from symphony_linear.state import TicketState
 from symphony_linear.tracker import TrackerNotFoundError, is_agent_kind, is_bot_comment
@@ -320,6 +322,27 @@ def _idempotency_key(
     return value, None
 
 
+def _optional_bool(
+    payload: Mapping[str, Any], name: str
+) -> tuple[bool | None, Response | None]:
+    """Return an optional boolean field; ``None`` means it was not sent."""
+    if name not in payload:
+        return None, None
+    value = payload[name]
+    if not isinstance(value, bool):
+        return None, _bad_field(name, "true or false")
+    return value, None
+
+
+def _no_project_conflict() -> Response:
+    return error_response(
+        "Choose a project or No project, not both.",
+        "Send either 'repo_url' or 'no_project': true, not both. Clear the "
+        f"other field in the same request to switch a Draft. {_GUIDE_HINT}",
+        status=400,
+    )
+
+
 def _repo_field(
     payload: Mapping[str, Any],
 ) -> tuple[str | None, Response | None]:
@@ -438,7 +461,11 @@ def _allowed_actions(request: Request, ticket: LocalTicket) -> list[str]:
         # Start is offered only when the editor's own validation would accept
         # the Draft, so a caller never spends a round trip on a 400.
         if not editor.validation_errors(
-            request, ticket.title, ticket.description, ticket.repo
+            request,
+            ticket.title,
+            ticket.description,
+            ticket.repo,
+            ticket.no_project,
         ):
             actions.append("start")
         actions.append("delete")
@@ -456,6 +483,7 @@ def _summary(request: Request, ticket: LocalTicket) -> dict[str, Any]:
         "state": ticket.state,
         "repo_url": repo,
         "repo": repo,
+        "no_project": ticket.no_project,
         "model": ticket.model,
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
@@ -683,9 +711,20 @@ def api_ticket_create(request: Request) -> Response:
     title, title_error = _optional_text(payload, "title")
     if title_error is not None:
         return title_error
+    no_project_value, no_project_error = _optional_bool(payload, "no_project")
+    if no_project_error is not None:
+        return no_project_error
     description = description or ""
     repo = (repo or "").strip()
     title = (title or "").strip()
+    no_project = bool(no_project_value)
+    if no_project and repo:
+        return error_response(
+            project_selection_error(repo, True)
+            or "Choose a project or No project, not both.",
+            f"Send either 'repo_url' or 'no_project': true, not both. {_GUIDE_HINT}",
+            status=400,
+        )
     if not editor.title_editable(request):
         # A client cannot tell whether automatic titles are on, so it always
         # sends one.  The editor has no title field in that mode and Start
@@ -711,7 +750,7 @@ def api_ticket_create(request: Request) -> Response:
         return _bad_field("start", "true or false")
 
     if start:
-        errors = editor.validation_errors(request, title, description, repo)
+        errors = editor.validation_errors(request, title, description, repo, no_project)
         if errors:
             return _validation_error(
                 errors,
@@ -724,10 +763,11 @@ def api_ticket_create(request: Request) -> Response:
             description=description,
             repo=repo,
             model=model,
+            no_project=no_project,
             # Start is the only path that adds to the managed repository
-            # list, exactly like the editor's Start; an empty repo was
-            # rejected above by validation_errors.
-            new_repo=(repo, ""),
+            # list, exactly like the editor's Start.  A projectless ticket has
+            # no repository to add.
+            new_repo=(repo, "") if repo else None,
         )
         return json_response(_detail(request, ticket), status=201)
 
@@ -736,6 +776,7 @@ def api_ticket_create(request: Request) -> Response:
         description=description,
         repo=repo,
         model=model,
+        no_project=no_project,
     )
     return json_response(_detail(request, ticket), status=201)
 
@@ -761,11 +802,14 @@ def api_ticket_edit(request: Request) -> Response:
     repo, repo_error = _repo_field(payload)
     if repo_error is not None:
         return repo_error
+    no_project_value, no_project_error = _optional_bool(payload, "no_project")
+    if no_project_error is not None:
+        return no_project_error
     model, model_error = _model_value(request, payload)
     if model_error is not None:
         return model_error
 
-    changes: dict[str, str | None] = {}
+    changes: dict[str, Any] = {}
     # With automatic titles on, the editor has no title field and keeps the
     # stored title on Save.  A client cannot tell that, so it always sends
     # one; ignore the key rather than overwrite the generated title.
@@ -782,6 +826,8 @@ def api_ticket_edit(request: Request) -> Response:
         changes["description"] = description
     if repo is not None:
         changes["repo"] = repo
+    if "no_project" in payload:
+        changes["no_project"] = no_project_value
     if "model" in payload:
         changes["model"] = model
 
@@ -789,6 +835,8 @@ def api_ticket_edit(request: Request) -> Response:
         updated = request.app.store.update_draft_fields(ticket.id, changes)
     except TrackerNotFoundError:
         return _no_ticket(ticket.id)
+    except ProjectConflictError:
+        return _no_project_conflict()
     except ValueError:
         current = request.app.store.get(ticket.id) or ticket
         return _not_a_draft(current, "Editing")
@@ -824,7 +872,11 @@ def api_ticket_start(request: Request) -> Response:
         # Runs under the store lock, on the fields the ticket holds at that
         # moment, so a concurrent PATCH cannot leave an invalid Draft started.
         return editor.validation_errors(
-            request, stored.title, stored.description, stored.repo
+            request,
+            stored.title,
+            stored.description,
+            stored.repo,
+            stored.no_project,
         )
 
     try:
@@ -846,6 +898,8 @@ def api_ticket_start(request: Request) -> Response:
         return _validation_error(exc.errors, hint)
     except TrackerNotFoundError:
         return _no_ticket(ticket.id)
+    except ProjectConflictError as exc:
+        return error_response(str(exc), _GUIDE_HINT, status=400)
     except ValueError:
         current = request.app.store.get(ticket.id) or ticket
         return _not_a_draft(current, "Starting")

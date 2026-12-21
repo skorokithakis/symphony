@@ -1,11 +1,12 @@
 # Symphony agent API
 
 Symphony is a daemon that runs a coding agent against a ticket: you describe a
-task and a repository, Symphony clones the repository into a sandbox, runs the
-agent, posts the agent's reply as a comment, and waits. You drive it by
-creating tickets, polling for the agent's reply and answering it. This API is
-the machine-facing interface to Symphony's built-in tracker; it is not the
-browser UI's `/api/*` endpoints and it does not touch Linear or GitHub.
+task and a repository, or choose No project for a ticket with no repository,
+Symphony runs the agent in a sandbox, posts the agent's reply as a comment, and
+waits. You drive it by creating tickets, polling for the agent's reply and
+answering it. This API is the machine-facing interface to Symphony's built-in
+tracker; it is not the browser UI's `/api/*` endpoints and it does not touch
+Linear or GitHub.
 
 All examples use `BASE` for the web UI's base URL (`http://127.0.0.1:8080` or
 your `public_url`) and `$SYMPHONY_TOKEN` for the token below. Every response is
@@ -93,8 +94,8 @@ with a hint pointing back at this guide.
 `allowed_actions` on every ticket tells you exactly what is possible now, so
 you never need to encode this table yourself. It includes `start` only while
 the Draft passes the same validation Start would apply (a description, a
-project, and a title unless automatic titles are configured). The names
-mean:
+project or No project, and a title unless automatic titles are configured).
+`qa` is absent for a No project ticket. The names mean:
 
 | `allowed_actions` entry | Call |
 |---|---|
@@ -116,6 +117,7 @@ A summary, returned by the list endpoint:
   "state": "Needs Input",
   "repo_url": "acme/widgets",
   "repo": "acme/widgets",
+  "no_project": false,
   "model": "sonnet-4.5",
   "created_at": "2026-11-25T09:00:00+00:00",
   "updated_at": "2026-11-25T09:41:12.345678+00:00",
@@ -132,6 +134,16 @@ answers `400`; the same rule applies to `repo_url` and `url` on project
 writes. On a Draft edit, `null` or an empty string clears the repo URL.
 `repo` goes away at the end of January 2027, after which only `repo_url`
 remains.
+
+`no_project` is `true` only when the ticket explicitly chose No project. Its
+`repo_url` and `repo` are empty, it runs without Git, project config,
+`.symphony` scripts, project secrets or QA, and its working directory keeps
+files between turns. `no_project` cannot be combined with a repository. On a
+Draft, switch modes by clearing one field and setting the other in the same
+request, for example `{"no_project": true, "repo_url": ""}`. The choice cannot
+change after Start. An empty `repo_url` with `no_project: false` is an
+incomplete selection, not No project. `no_project` is a boolean, not nullable:
+send `false` (not `null`) to clear it on a Draft edit.
 
 `title` falls back to the first line of the description while an automatic
 title is pending. `model` is the configured alias, or `null` for the agent's
@@ -402,10 +414,12 @@ configured, Symphony ignores it and writes one from the description when the
 ticket starts. Otherwise Start requires it. You do not need to know which case
 applies.
 `model` is a configured alias; omit it for the agent's default. `repo_url` is
-the ticket's project, a clone URL or an `owner/name` shorthand. `start` follows
-the editor's Start rules: description, project and (when automatic titles are
-off) title are required, the project is added to the managed list, and the
-ticket enters In Progress.
+the ticket's project, a clone URL or an `owner/name` shorthand. Send
+`"no_project": true` instead for a ticket with no repository. `start` follows
+the editor's Start rules: description, a project or No project and (when
+automatic titles are off) title are required, a project is added to the
+managed list, and the ticket enters In Progress. A projectless ticket adds
+nothing to the project list.
 
 `start: true` cannot carry files. To attach them, create the ticket as a Draft
 (omit `start`), upload each file with
@@ -434,6 +448,7 @@ curl -s -X POST "$BASE/api/v1/tickets" \
   "state": "In Progress",
   "repo_url": "acme/widgets",
   "repo": "acme/widgets",
+  "no_project": false,
   "model": "sonnet-4.5",
   "created_at": "2026-11-25T09:00:00+00:00",
   "updated_at": "2026-11-25T09:00:00+00:00",
@@ -475,11 +490,13 @@ detail object shown under "The ticket object".
 
 ### `PATCH /api/v1/tickets/{ticket_id}`
 
-Edit a Draft. Any of `title`, `description`, `repo_url` and `model` may be sent;
-omitted fields keep their value. `null` clears a field, and `"model": null`
-returns to the agent's default. When automatic titles are configured, `title`
-is ignored and the stored title is kept. Editing a started ticket answers
-`409`.
+Edit a Draft. Any of `title`, `description`, `repo_url`, `no_project` and
+`model` may be sent; omitted fields keep their value. `null` clears a field,
+and `"model": null` returns to the agent's default. When automatic titles are
+configured, `title` is ignored and the stored title is kept. Sending a
+repository together with `no_project: true` answers `400`; switch modes by
+clearing one and setting the other in the same request. Editing a started
+ticket answers `409`.
 
 ```bash
 curl -s -X PATCH "$BASE/api/v1/tickets/SYM-7" \
@@ -535,10 +552,11 @@ curl -s -X POST "$BASE/api/v1/tickets/SYM-7/actions" \
 The response is the updated ticket detail, so read the new `state` and
 `allowed_actions` from it; it has the same shape as
 `GET /api/v1/tickets/{ticket_id}`. `qa` starts the repository's `.symphony/serve`
-script (a pure transition: it does not post a comment). `reopen` returns a Done
-or Parked ticket to `Needs Input` when the daemon still tracks it, otherwise to
-`In Progress`. An action that is not allowed in the current state answers
-`409` with the list that is.
+script (a pure transition: it does not post a comment). A No project ticket
+cannot enter QA, so `qa` is absent from `allowed_actions` and answers `409`.
+`reopen` returns a Done or Parked ticket to `Needs Input` when the daemon still
+tracks it, otherwise to `In Progress`. An action that is not allowed in the
+current state answers `409` with the list that is.
 
 ### `POST /api/v1/tickets/{ticket_id}/comments`
 

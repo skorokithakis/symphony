@@ -35,6 +35,7 @@ from symphony_linear.local_tracker import (
     STATE_DONE,
     STATE_NEEDS_INPUT,
     STATE_PARKED,
+    STATE_QA,
     LocalTracker,
 )
 from symphony_linear.opencode import (
@@ -44,6 +45,8 @@ from symphony_linear.opencode import (
 )
 from symphony_linear.orchestrator import (
     PREVIOUS_TURN_STOPPED_NOTE,
+    PROJECTLESS_WORKSPACE_NOTE,
+    QA_SCRIPTS_NOTE,
     SECRETS_FILE_NOTE,
     Orchestrator,
     _ActiveServe,
@@ -6347,6 +6350,99 @@ class TestCancellation:
         assert not ok
         assert proc.returncode is not None  # killed
 
+    def test_register_after_cancel_keeps_handle_when_kill_wait_fails(
+        self, orchestrator: Orchestrator
+    ) -> None:
+        orchestrator._cancel_ticket("ticket-1")
+        proc = mock.Mock()
+        proc.returncode = None
+        proc.wait = mock.Mock(side_effect=subprocess.TimeoutExpired("agent", 5))
+
+        ok = orchestrator._register_subprocess("ticket-1", proc)
+
+        assert not ok
+        proc.kill.assert_called_once()
+        proc.wait.assert_called_once_with(timeout=5)
+        assert orchestrator._subprocesses["ticket-1"] is proc
+        assert orchestrator._live_subprocess("ticket-1") is proc
+
+        proc.returncode = 0
+        assert orchestrator._live_subprocess("ticket-1") is None
+        assert "ticket-1" not in orchestrator._subprocesses
+
+    def test_task_wrapper_keeps_live_process_until_exit_confirmed(
+        self, orchestrator: Orchestrator
+    ) -> None:
+        proc = mock.Mock()
+        proc.returncode = None
+        proc.poll.return_value = None
+        orchestrator._subprocesses["ticket-1"] = proc
+        orchestrator._cancelled.add("ticket-1")
+
+        orchestrator._task_wrapper("ticket-1", lambda: None)
+
+        assert orchestrator._subprocesses["ticket-1"] is proc
+        assert orchestrator._is_cancelled("ticket-1")
+
+        proc.returncode = 0
+        orchestrator._task_wrapper("ticket-1", lambda: None)
+
+        assert "ticket-1" not in orchestrator._subprocesses
+        assert not orchestrator._is_cancelled("ticket-1")
+
+    def test_second_registration_stays_cancelled_with_exited_first_handle(
+        self, orchestrator: Orchestrator
+    ) -> None:
+        orchestrator._cancel_ticket("ticket-1")
+        first = subprocess.Popen(["true"])
+        first.wait()
+        assert first.returncode == 0
+        with orchestrator._subprocess_lock:
+            orchestrator._subprocesses["ticket-1"] = first
+
+        second = subprocess.Popen(["sleep", "60"])
+        ok = orchestrator._register_subprocess("ticket-1", second)
+
+        assert not ok
+        assert second.returncode is not None
+        assert orchestrator._is_cancelled("ticket-1")
+        assert "ticket-1" not in orchestrator._subprocesses
+
+        # Only after the worker and every process are gone does a later turn
+        # clear the stale cancellation.
+        orchestrator._task_wrapper("ticket-1", lambda: None)
+        assert not orchestrator._is_cancelled("ticket-1")
+        third = subprocess.Popen(["true"])
+        try:
+            assert orchestrator._register_subprocess("ticket-1", third)
+        finally:
+            third.wait()
+
+    def test_scheduling_does_not_forget_a_retained_running_process(
+        self, orchestrator: Orchestrator
+    ) -> None:
+        proc = mock.Mock()
+        proc.returncode = None
+        proc.poll.return_value = None
+        with orchestrator._subprocess_lock:
+            orchestrator._subprocesses["ticket-1"] = proc
+            orchestrator._cancelled.add("ticket-1")
+        ran = threading.Event()
+
+        orchestrator._schedule_task("ticket-1", ran.set)
+        time.sleep(0.1)
+
+        assert not ran.is_set()
+        assert "ticket-1" not in orchestrator._active_tasks
+        assert orchestrator._subprocesses["ticket-1"] is proc
+        assert orchestrator._is_cancelled("ticket-1")
+
+        proc.returncode = 0
+        orchestrator._schedule_task("ticket-1", ran.set)
+        assert ran.wait(timeout=2)
+        assert "ticket-1" not in orchestrator._subprocesses
+        assert not orchestrator._is_cancelled("ticket-1")
+
 
 # ---------------------------------------------------------------------------
 # Hide paths (B3)
@@ -10503,6 +10599,590 @@ class TestLocalTrackerDirtyWorkspaceRefusal:
             orchestrator._tick()
             assert state_mgr.get(ticket.id) is None
             assert not repo_dir.exists()
+
+
+class TestProjectlessTickets:
+    """Explicit No project tickets run and clean up without Git or scripts."""
+
+    def _setup(
+        self, tmp_path: Path
+    ) -> tuple[LocalTracker, StateManager, Orchestrator, Path]:
+        config = _make_config(tmp_path)
+        tracker = LocalTracker(tmp_path / "local")
+        state_mgr = StateManager(tmp_path / "state.json")
+        state_mgr.load()
+        ws_root = tmp_path / "workspaces"
+        orchestrator = Orchestrator(
+            config=config, state=state_mgr, tracker=tracker, workspace=ws_root
+        )
+        return tracker, state_mgr, orchestrator, ws_root
+
+    def _started(self, tracker: LocalTracker):
+        ticket = tracker.store.create_started_draft(
+            title="Projectless", description="Work", no_project=True
+        )
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        return ticket
+
+    def _state(
+        self,
+        ticket,
+        ws_root: Path,
+        *,
+        status: TicketStatus = TicketStatus.needs_input,
+        **overrides: Any,
+    ) -> tuple[TicketState, Path]:
+        repo_dir = ws_root / ticket.id / "repo"
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        defaults: dict[str, Any] = {
+            "ticket_id": ticket.id,
+            "ticket_identifier": ticket.id,
+            "repo_url": "",
+            "no_project": True,
+            "workspace_path": str(repo_dir),
+            "branch": "",
+            "status": status,
+        }
+        defaults.update(overrides)
+        return TicketState(**defaults), repo_dir
+
+    @staticmethod
+    def _finish_active_task(orchestrator: Orchestrator, ticket_id: str) -> None:
+        """Simulate the task wrapper finishing after cancellation."""
+        with orchestrator._task_lock:
+            future = orchestrator._active_tasks.pop(ticket_id, None)
+        if future is not None and not future.done():
+            future.set_result(None)
+        with orchestrator._subprocess_lock:
+            proc = orchestrator._subprocesses.get(ticket_id)
+            if proc is None or orchestrator._process_stopped(proc):
+                orchestrator._subprocesses.pop(ticket_id, None)
+                orchestrator._cancelled.discard(ticket_id)
+
+    def test_initial_turn_uses_empty_projectless_workspace_without_repo_mechanisms(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = tracker.store.create_started_draft(
+            title="Projectless", description="Work", no_project=True
+        )
+        issue = tracker.get_issue(ticket.id)
+
+        with (
+            mock.patch("symphony_linear.orchestrator.clone_workspace") as m_clone,
+            mock.patch("symphony_linear.orchestrator.finalize_workspace") as m_finalize,
+            mock.patch("symphony_linear.orchestrator.load_project_config") as m_config,
+            mock.patch("symphony_linear.orchestrator.ensure_secrets_file") as m_secrets,
+            mock.patch(
+                "symphony_linear.orchestrator.run_initial",
+                return_value=("ses-1", "Done.", None),
+            ) as m_run,
+        ):
+            orchestrator._new_ticket_pipeline(issue)
+
+        m_clone.assert_not_called()
+        m_finalize.assert_not_called()
+        m_config.assert_not_called()
+        m_secrets.assert_not_called()
+        m_run.assert_called_once()
+        repo_dir = ws_root / ticket.id / "repo"
+        assert repo_dir.is_dir()
+        assert list(repo_dir.iterdir()) == []
+        kwargs = m_run.call_args.kwargs
+        assert Path(kwargs["workspace_path"]).resolve() == repo_dir.resolve()
+        assert kwargs["secrets_file"] is None
+        prompt = kwargs["prompt"]
+        assert PROJECTLESS_WORKSPACE_NOTE in prompt
+        assert "Do not clone, commit or push" in prompt
+        assert SECRETS_FILE_NOTE not in prompt
+        assert QA_SCRIPTS_NOTE not in prompt
+        assert "repository paths included" not in prompt
+        assert "symphony-outbox" in prompt
+        state = state_mgr.get(ticket.id)
+        assert state is not None
+        assert state.no_project is True
+        assert state.repo_url == ""
+        assert state.branch == ""
+
+    def test_resume_preserves_projectless_files_and_omits_secrets(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        tracker.store.add_human_comment(ticket.id, "please continue")
+        state, repo_dir = self._state(
+            ticket, ws_root, session_id="ses-1", last_seen_comment_id=None
+        )
+        state_mgr.upsert(state)
+        (repo_dir / "notes.txt").write_text("keep")
+
+        with (
+            mock.patch("symphony_linear.orchestrator.load_project_config") as m_config,
+            mock.patch("symphony_linear.orchestrator.ensure_secrets_file") as m_secrets,
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume",
+                return_value=("Done!", None),
+            ) as m_run,
+        ):
+            orchestrator._resume_pipeline(state)
+
+        m_config.assert_not_called()
+        m_secrets.assert_not_called()
+        assert (repo_dir / "notes.txt").read_text() == "keep"
+        kwargs = m_run.call_args.kwargs
+        assert kwargs["secrets_file"] is None
+        assert Path(kwargs["workspace_path"]).resolve() == repo_dir.resolve()
+        message = kwargs["message"]
+        assert PROJECTLESS_WORKSPACE_NOTE in message
+        assert "Do not clone, commit or push" in message
+        assert SECRETS_FILE_NOTE not in message
+        assert "repository paths included" not in message
+        stored = state_mgr.get(ticket.id)
+        assert stored is not None
+        assert stored.no_project is True
+
+    def test_choice_survives_restart_and_recovery_keeps_files(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, _orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        tracker.store.add_human_comment(ticket.id, "continue after restart")
+        state, repo_dir = self._state(
+            ticket,
+            ws_root,
+            status=TicketStatus.working,
+            session_id="ses-1",
+            last_seen_comment_id=None,
+        )
+        state_mgr.upsert(state)
+        state_mgr.save()
+        (repo_dir / "keep.txt").write_text("survive")
+
+        restarted_state = StateManager(tmp_path / "state.json")
+        restarted_state.load()
+        resumed = restarted_state.get(ticket.id)
+        assert resumed is not None
+        assert resumed.no_project is True
+        restarted = Orchestrator(
+            config=_make_config(tmp_path),
+            state=restarted_state,
+            tracker=tracker,
+            workspace=ws_root,
+        )
+        issue = tracker.get_issue(ticket.id)
+
+        with (
+            mock.patch("symphony_linear.orchestrator.ensure_secrets_file") as m_secrets,
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume",
+                return_value=("Done!", None),
+            ) as m_run,
+        ):
+            restarted._rerun_interrupted_turn(resumed, issue)
+
+        m_secrets.assert_not_called()
+        assert (repo_dir / "keep.txt").read_text() == "survive"
+        kwargs = m_run.call_args.kwargs
+        assert kwargs["secrets_file"] is None
+        assert PROJECTLESS_WORKSPACE_NOTE in kwargs["message"]
+        assert SECRETS_FILE_NOTE not in kwargs["message"]
+
+    def test_empty_working_directory_cleanup_needs_no_confirmation_or_git_check(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        state, _repo_dir = self._state(ticket, ws_root)
+        state_mgr.upsert(state)
+        ticket_dir = ws_root / ticket.id
+        (ticket_dir / "tmp").mkdir(exist_ok=True)
+        (ticket_dir / "tmp" / "runtime").write_text("ignored sibling")
+        (ticket_dir / "attachments").mkdir()
+        (ticket_dir / "attachments" / "file.txt").write_text("ignored sibling")
+        (ticket_dir / "secrets.env").write_text("IGNORED=1")
+        tracker.store.set_state(ticket.id, STATE_DONE)
+
+        with mock.patch(
+            "symphony_linear.orchestrator.dirty_summary",
+            side_effect=AssertionError("Git cleanup check must not run"),
+        ) as m_dirty:
+            orchestrator._tick()
+            time.sleep(0.2)
+
+        m_dirty.assert_not_called()
+        assert state_mgr.get(ticket.id) is None
+        assert not ticket_dir.exists()
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.comments == []
+
+    def test_nonempty_working_directory_refuses_then_confirms_and_new_work_resets(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        state, repo_dir = self._state(ticket, ws_root, session_id="ses-1")
+        state_mgr.upsert(state)
+        (repo_dir / ".hidden").write_text("keep me")
+        tracker.store.set_state(ticket.id, STATE_DONE)
+
+        with mock.patch(
+            "symphony_linear.orchestrator.dirty_summary",
+            side_effect=AssertionError("Git cleanup check must not run"),
+        ):
+            orchestrator._tick()
+            time.sleep(0.2)
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.state == STATE_NEEDS_INPUT
+        current_state = state_mgr.get(ticket.id)
+        assert current_state is not None
+        assert current_state.cleanup_refused_state == STATE_NEEDS_INPUT
+        assert repo_dir.exists()
+        refusal = [c for c in stored.comments if c.kind == "cleanup"]
+        assert len(refusal) == 1
+        body = refusal[0].body
+        assert "**Workspace not clean — I did not delete it.**" in body
+        assert "1 entry" in body
+        assert ".hidden" not in body
+        assert "Move or copy the files out" in body
+        assert "push" not in body.lower()
+        assert "Commit and push" not in body
+
+        # New work resets the confirmation guard.
+        tracker.store.add_human_comment(ticket.id, "please work on it")
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume",
+            return_value=("Done!", None),
+        ):
+            orchestrator._resume_pipeline(current_state)
+        after_work = state_mgr.get(ticket.id)
+        assert after_work is not None
+        assert after_work.cleanup_refused_state is None
+        assert repo_dir.exists()
+
+        # Moving out again warns once more instead of deleting.
+        tracker.store.set_state(ticket.id, STATE_DONE)
+        with mock.patch(
+            "symphony_linear.orchestrator.dirty_summary",
+            side_effect=AssertionError("Git cleanup check must not run"),
+        ):
+            orchestrator._tick()
+            time.sleep(0.2)
+        stored_again = tracker.store.get(ticket.id)
+        assert stored_again is not None
+        assert stored_again.state == STATE_NEEDS_INPUT
+        assert repo_dir.exists()
+        assert len([c for c in stored_again.comments if c.kind == "cleanup"]) == 2
+
+        # A second move away confirms and deletes.
+        tracker.store.set_state(ticket.id, STATE_DONE)
+        with mock.patch(
+            "symphony_linear.orchestrator.dirty_summary",
+            side_effect=AssertionError("Git cleanup check must not run"),
+        ):
+            orchestrator._tick()
+            time.sleep(0.2)
+        assert state_mgr.get(ticket.id) is None
+        assert not (ws_root / ticket.id).exists()
+        final = tracker.store.get(ticket.id)
+        assert final is not None
+        deleted = [c for c in final.comments if c.kind == "cleanup"]
+        assert len(deleted) == 3
+        assert "**Workspace deleted.**" in deleted[-1].body
+        assert "push" not in deleted[-1].body.lower()
+
+    def test_unverifiable_working_directory_refuses_without_following_link(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        ticket_dir = ws_root / ticket.id
+        ticket_dir.mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (ticket_dir / "repo").symlink_to(outside)
+        state = TicketState(
+            ticket_id=ticket.id,
+            ticket_identifier=ticket.id,
+            repo_url="",
+            no_project=True,
+            workspace_path=str(ticket_dir / "repo"),
+            branch="",
+            status=TicketStatus.needs_input,
+        )
+        state_mgr.upsert(state)
+        tracker.store.set_state(ticket.id, STATE_DONE)
+
+        with mock.patch(
+            "symphony_linear.orchestrator.dirty_summary",
+            side_effect=AssertionError("Git cleanup check must not run"),
+        ):
+            orchestrator._tick()
+            time.sleep(0.2)
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.state == STATE_NEEDS_INPUT
+        current = state_mgr.get(ticket.id)
+        assert current is not None
+        assert current.cleanup_refused_state == STATE_NEEDS_INPUT
+        assert (ticket_dir / "repo").is_symlink()
+        assert outside.is_dir()
+        refusal = [c for c in stored.comments if c.kind == "cleanup"]
+        assert len(refusal) == 1
+        assert "Could not verify" in refusal[0].body
+
+    def test_projectless_qa_state_never_starts_serve_scripts_or_setup(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        state, _repo_dir = self._state(ticket, ws_root)
+        state_mgr.upsert(state)
+        issue = tracker.get_issue(ticket.id).model_copy(update={"state": STATE_QA})
+
+        with (
+            mock.patch("symphony_linear.orchestrator.start_serve") as m_serve,
+            mock.patch("symphony_linear.orchestrator.ensure_secrets_file") as m_secrets,
+            mock.patch.object(orchestrator, "_start_qa_setup") as m_setup,
+        ):
+            orchestrator._reconcile_serve([issue], {issue.id: issue})
+
+        m_serve.assert_not_called()
+        m_secrets.assert_not_called()
+        m_setup.assert_not_called()
+        assert orchestrator._active_serve is None
+
+    def test_cancellation_write_is_kept_by_projectless_refusal(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        state, repo_dir = self._state(ticket, ws_root, status=TicketStatus.working)
+        state_mgr.upsert(state)
+        tracker.store.set_state(ticket.id, STATE_DONE)
+        orchestrator._active_tasks[ticket.id] = Future()
+
+        def cancel_and_write(ticket_id: str) -> None:
+            (repo_dir / "late.txt").write_text("written while cancelling")
+
+        with mock.patch.object(
+            orchestrator, "_cancel_ticket", side_effect=cancel_and_write
+        ) as m_cancel:
+            orchestrator._tick()
+            time.sleep(0.2)
+
+            assert m_cancel.call_count == 1
+            # Worker is still in flight: inspection and deletion wait.
+            deferred = tracker.store.get(ticket.id)
+            assert deferred is not None
+            assert deferred.state == STATE_DONE
+            assert repo_dir.exists()
+            assert state_mgr.get(ticket.id) is not None
+
+        self._finish_active_task(orchestrator, ticket.id)
+        orchestrator._tick()
+        time.sleep(0.2)
+
+        assert m_cancel.call_count == 1
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.state == STATE_NEEDS_INPUT
+        assert (repo_dir / "late.txt").read_text() == "written while cancelling"
+        current = state_mgr.get(ticket.id)
+        assert current is not None
+        assert current.cleanup_refused_state == STATE_NEEDS_INPUT
+        cleanup = [c for c in stored.comments if c.kind == "cleanup"]
+        assert len(cleanup) == 2
+        assert "Stopped the running agent turn" in cleanup[0].body
+        assert "1 entry" in cleanup[1].body
+        assert "late.txt" not in cleanup[1].body
+
+    def test_projectless_cleanup_defers_cancel_before_process_registration(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        state, repo_dir = self._state(ticket, ws_root, status=TicketStatus.working)
+        state_mgr.upsert(state)
+        tracker.store.set_state(ticket.id, STATE_DONE)
+        orchestrator._active_tasks[ticket.id] = Future()
+
+        with mock.patch(
+            "symphony_linear.orchestrator.projectless_workspace_summary",
+            side_effect=AssertionError("must defer while worker is in flight"),
+        ):
+            orchestrator._tick()
+            time.sleep(0.2)
+
+        assert ticket.id in orchestrator._cancelled
+        entry = state_mgr.get(ticket.id)
+        assert entry is not None
+        assert entry.status == TicketStatus.needs_input
+        assert entry.last_seen_comment_id is not None
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.state == STATE_DONE
+        cleanup = [c for c in stored.comments if c.kind == "cleanup"]
+        assert len(cleanup) == 1
+        assert "Stopped the running agent turn" in cleanup[0].body
+        assert entry.last_seen_comment_id == cleanup[0].id
+        assert repo_dir.exists()
+
+        self._finish_active_task(orchestrator, ticket.id)
+        orchestrator._tick()
+        time.sleep(0.2)
+
+        assert state_mgr.get(ticket.id) is None
+        assert not (ws_root / ticket.id).exists()
+        assert len([c for c in stored.comments if c.kind == "cleanup"]) == 1
+
+    def test_projectless_cleanup_defers_when_cancel_wait_times_out(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        state, repo_dir = self._state(ticket, ws_root, status=TicketStatus.working)
+        state_mgr.upsert(state)
+        tracker.store.set_state(ticket.id, STATE_DONE)
+        orchestrator._active_tasks[ticket.id] = Future()
+        proc = mock.Mock()
+        proc.returncode = None
+        proc.wait = mock.Mock(side_effect=subprocess.TimeoutExpired("agent", 5))
+        orchestrator._subprocesses[ticket.id] = proc
+
+        with mock.patch(
+            "symphony_linear.orchestrator.projectless_workspace_summary",
+            side_effect=AssertionError("must defer while worker is in flight"),
+        ):
+            orchestrator._tick()
+            time.sleep(0.2)
+
+        proc.kill.assert_called_once()
+        proc.wait.assert_called_once_with(timeout=5)
+        assert orchestrator._subprocesses[ticket.id] is proc
+        assert ticket.id in orchestrator._cancelled
+        assert state_mgr.get(ticket.id) is not None
+        assert repo_dir.exists()
+
+        # The worker exits, but the process handle is still live: cleanup must
+        # keep deferring rather than deleting on worker exit alone.
+        self._finish_active_task(orchestrator, ticket.id)
+        with mock.patch(
+            "symphony_linear.orchestrator.projectless_workspace_summary",
+            side_effect=AssertionError("must not inspect a live process"),
+        ):
+            orchestrator._tick()
+            time.sleep(0.2)
+
+        assert orchestrator._subprocesses[ticket.id] is proc
+        assert ticket.id in orchestrator._cancelled
+        assert proc.kill.call_count == 1
+        assert state_mgr.get(ticket.id) is not None
+        assert repo_dir.exists()
+
+        # Only positive confirmation that the process exited allows deletion.
+        proc.returncode = 0
+        orchestrator._tick()
+        time.sleep(0.2)
+
+        assert ticket.id not in orchestrator._subprocesses
+        assert ticket.id not in orchestrator._cancelled
+        assert state_mgr.get(ticket.id) is None
+        assert not (ws_root / ticket.id).exists()
+
+    def test_projectless_deferral_blocks_replay_when_returned_to_active(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        old = tracker.store.add_human_comment(ticket.id, "old instruction")
+        state, repo_dir = self._state(
+            ticket,
+            ws_root,
+            status=TicketStatus.working,
+            session_id="ses-1",
+            last_seen_comment_id=old.id,
+        )
+        state_mgr.upsert(state)
+        tracker.store.set_state(ticket.id, STATE_DONE)
+        orchestrator._active_tasks[ticket.id] = Future()
+
+        orchestrator._tick()
+        time.sleep(0.2)
+
+        parked = state_mgr.get(ticket.id)
+        assert parked is not None
+        assert parked.status == TicketStatus.needs_input
+        assert parked.last_seen_comment_id != old.id
+
+        # The user reopens the ticket before the cancelled worker finishes.
+        tracker.store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        self._finish_active_task(orchestrator, ticket.id)
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume",
+                side_effect=AssertionError("replayed the cancelled turn"),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_initial",
+                side_effect=AssertionError("replayed the cancelled turn"),
+            ),
+        ):
+            orchestrator._tick()
+            time.sleep(0.2)
+
+        assert repo_dir.exists()
+        assert state_mgr.get(ticket.id) is not None
+
+    def test_preparation_filesystem_error_becomes_setup_failure(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, _ws_root = self._setup(tmp_path)
+        ticket = tracker.store.create_started_draft(
+            title="Projectless", description="Work", no_project=True
+        )
+        issue = tracker.get_issue(ticket.id)
+
+        with mock.patch(
+            "symphony_linear.orchestrator.ensure_projectless_workspace",
+            side_effect=PermissionError("permission denied"),
+        ):
+            orchestrator._new_ticket_pipeline(issue)
+
+        state = state_mgr.get(ticket.id)
+        assert state is not None
+        assert state.status == TicketStatus.failed
+        assert state.setup_error == "permission denied"
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.state == STATE_NEEDS_INPUT
+        assert any("Workspace preparation failed" in c.body for c in stored.comments)
+
+    def test_arbitrary_byte_filename_cleanup_notice_is_safe(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, state_mgr, orchestrator, ws_root = self._setup(tmp_path)
+        ticket = self._started(tracker)
+        state, repo_dir = self._state(ticket, ws_root)
+        state_mgr.upsert(state)
+        bad_path = os.fsencode(str(repo_dir)) + b"/bad-\xff.md"
+        fd = os.open(bad_path, os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(fd)
+        tracker.store.set_state(ticket.id, STATE_DONE)
+
+        orchestrator._tick()
+        time.sleep(0.2)
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert stored.state == STATE_NEEDS_INPUT
+        refusal = [c for c in stored.comments if c.kind == "cleanup"]
+        assert len(refusal) == 1
+        assert "1 entry" in refusal[0].body
+        assert "bad-" not in refusal[0].body
 
 
 class TestLocalTrackerReplyOutbox:

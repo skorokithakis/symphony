@@ -115,6 +115,12 @@ class TicketState(BaseModel):
     )
     project_id: str | None = Field(None, description="Linear project ID")
     repo_url: str = Field(..., description="Clone URL of the repository")
+    no_project: bool = Field(
+        False,
+        description="True when the built-in ticket explicitly chose No project; "
+        "it runs in a stable projectless working directory with no Git checkout, "
+        "project config, scripts or repository secrets",
+    )
     session_id: str | None = Field(None, description="Agent session identifier")
     agent: str | None = Field(
         None,

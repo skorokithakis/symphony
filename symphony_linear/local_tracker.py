@@ -36,7 +36,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from symphony_linear.db import (
     LegacyImport,
@@ -1189,6 +1189,10 @@ class LocalTicket(BaseModel):
     title: str = ""
     description: str = ""
     repo: str = ""
+    #: True only when the user explicitly chose No project.  It defaults to
+    #: false so older payloads and incomplete project selections are never
+    #: read as that choice.
+    no_project: bool = False
     model: str | None = None
     state: str = STATE_DRAFT
     comments: list[LocalComment] = Field(default_factory=list)
@@ -1242,6 +1246,12 @@ class LocalTicket(BaseModel):
                 f"{', '.join(TICKET_STATES)}"
             )
         return v
+
+    @model_validator(mode="after")
+    def _validate_project_selection(self) -> LocalTicket:
+        if self.no_project and self.repo.strip():
+            raise ValueError("A ticket cannot have both a repository and No project")
+        return self
 
     @property
     def identifier(self) -> str:
@@ -1311,6 +1321,31 @@ def display_title(ticket: LocalTicket) -> str:
         "",
     )
     return first_line or "Untitled draft"
+
+
+def project_selection_error(repo: str, no_project: bool) -> str | None:
+    """Return the validation message for a project selection, or ``None``.
+
+    An empty repository with ``no_project`` false is an incomplete selection,
+    not the explicit No project choice.  Choosing both is refused rather than
+    resolved in favour of either side.
+    """
+    if no_project and repo.strip():
+        return "Choose a project or No project, not both."
+    if not no_project and not repo.strip():
+        return "Choose a project or enter a repo URL."
+    return None
+
+
+class ProjectConflictError(ValueError):
+    """A mutation would combine a repository with No project."""
+
+
+def _require_valid_project_selection(
+    repo: str, no_project: bool, new_repo: tuple[str, str] | None = None
+) -> None:
+    if no_project and (repo.strip() or new_repo is not None):
+        raise ProjectConflictError("Choose a project or No project, not both.")
 
 
 # ---------------------------------------------------------------------------
@@ -2115,14 +2150,17 @@ class LocalTicketStore:
         description: str = "",
         repo: str = "",
         model: str | None = None,
+        no_project: bool = False,
     ) -> LocalTicket:
         """Create and persist a new Draft ticket, returning a copy."""
+        _require_valid_project_selection(repo, no_project)
         with self._lock:
             return self._create_ticket_locked(
                 title=title,
                 description=description,
                 repo=repo,
                 model=model,
+                no_project=no_project,
                 state=STATE_DRAFT,
             )
 
@@ -2133,6 +2171,7 @@ class LocalTicketStore:
         description: str = "",
         repo: str = "",
         model: str | None = None,
+        no_project: bool = False,
         new_repo: tuple[str, str] | None = None,
     ) -> LocalTicket:
         """Create a ticket already in In Progress, in one locked write.
@@ -2149,12 +2188,14 @@ class LocalTicketStore:
         untouched, while a failed list write after a started ticket is
         harmless.
         """
+        _require_valid_project_selection(repo, no_project, new_repo)
         with self._lock:
             ticket = self._create_ticket_locked(
                 title=title,
                 description=description,
                 repo=repo,
                 model=model,
+                no_project=no_project,
                 state=STATE_IN_PROGRESS,
             )
             if new_repo is not None:
@@ -2168,6 +2209,7 @@ class LocalTicketStore:
         description: str,
         repo: str,
         model: str | None,
+        no_project: bool,
         state: str,
     ) -> LocalTicket:
         """Create and persist one ticket (lock held).
@@ -2192,6 +2234,7 @@ class LocalTicketStore:
                 title=title,
                 description=description,
                 repo=repo,
+                no_project=no_project,
                 model=model,
                 state=state,
                 created_at=now,
@@ -2220,6 +2263,7 @@ class LocalTicketStore:
         description: str,
         repo: str,
         model: str | None,
+        no_project: bool = False,
     ) -> LocalTicket:
         """Replace the editable fields of draft *ticket_id*.
 
@@ -2233,11 +2277,13 @@ class LocalTicketStore:
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot be edited"
                 )
+            _require_valid_project_selection(repo, no_project)
             updated = ticket.model_copy(
                 update={
                     "title": title,
                     "description": description,
                     "repo": repo,
+                    "no_project": no_project,
                     "model": model,
                     "updated_at": _iso_now(),
                 }
@@ -2247,7 +2293,7 @@ class LocalTicketStore:
             return updated.model_copy(deep=True)
 
     def update_draft_fields(
-        self, ticket_id: str, fields: Mapping[str, str | None]
+        self, ticket_id: str, fields: Mapping[str, Any]
     ) -> LocalTicket:
         """Apply only the supplied editable fields to draft *ticket_id*.
 
@@ -2256,9 +2302,10 @@ class LocalTicketStore:
         what makes two concurrent single-field edits keep each other's work;
         a merge against a copy read before the lock loses whichever write
         lands second.  ``fields`` may hold only ``title``, ``description``,
-        ``repo`` and ``model``, already validated by the caller.
+        ``repo``, ``no_project`` and ``model``, already validated by the
+        caller.
         """
-        allowed = {"title", "description", "repo", "model"}
+        allowed = {"title", "description", "repo", "no_project", "model"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"Unknown draft fields: {', '.join(sorted(unknown))}")
@@ -2269,6 +2316,12 @@ class LocalTicketStore:
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot be edited"
                 )
+            candidate_repo = fields.get("repo", ticket.repo)
+            candidate_no_project = fields.get("no_project", ticket.no_project)
+            _require_valid_project_selection(
+                candidate_repo if isinstance(candidate_repo, str) else "",
+                bool(candidate_no_project),
+            )
             updated = ticket.model_copy(update={**fields, "updated_at": _iso_now()})
             self._persist(updated)
             self._tickets[ticket_id] = updated
@@ -2309,6 +2362,7 @@ class LocalTicketStore:
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot be started"
                 )
+            _require_valid_project_selection(ticket.repo, ticket.no_project)
             if validate is not None:
                 errors = validate(ticket)
                 if errors:
@@ -2340,6 +2394,7 @@ class LocalTicketStore:
         description: str,
         repo: str,
         model: str | None,
+        no_project: bool = False,
         new_repo: tuple[str, str] | None = None,
     ) -> LocalTicket:
         """Commit a Draft's fields and move it to In Progress, atomically.
@@ -2363,12 +2418,14 @@ class LocalTicketStore:
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot be started"
                 )
+            _require_valid_project_selection(repo, no_project, new_repo)
             now = _iso_now()
             started = ticket.model_copy(
                 update={
                     "title": title,
                     "description": description,
                     "repo": repo,
+                    "no_project": no_project,
                     "model": model,
                     "state": STATE_IN_PROGRESS,
                     "state_changed_at": now,
@@ -2415,6 +2472,7 @@ class LocalTicketStore:
                 ticket.title.strip()
                 or ticket.description.strip()
                 or ticket.repo.strip()
+                or ticket.no_project
                 or ticket.model
                 or ticket.files
                 or ticket.pending_files
@@ -3006,6 +3064,10 @@ class LocalTicketStore:
             )
         with self._lock:
             ticket = self._require(ticket_id)
+            if state == STATE_QA and ticket.no_project:
+                raise ValueError(
+                    f"Ticket {ticket_id} has No project and cannot enter QA"
+                )
             if ticket.state == state:
                 return
             now = _iso_now()
@@ -3060,6 +3122,8 @@ class LocalTicketStore:
             )
         with self._lock:
             ticket = self._require(ticket_id)
+            if state == STATE_QA and ticket.no_project:
+                return None
             if ticket.state not in expected:
                 return None
             if ticket.state == state:
@@ -3358,12 +3422,20 @@ class LocalTracker:
         that ticket's page (visible, focused, and recently interacted with; see
         :class:`~symphony_linear.presence.TicketPresence`): a human already
         watching the ticket does not need a phone notification.
+
+        A projectless ticket has no repository or ``.symphony/serve`` script,
+        so a QA transition is refused like any other disallowed target.
         """
         state = _STATE_FOR_TARGET.get(target)
         if state is None:
             raise ValueError(
                 f"No state mapping configured for transition target '{target.value}'"
             )
+        if target is TransitionTarget.qa:
+            ticket = self.store.get(id)
+            if ticket is not None and ticket.no_project:
+                logger.info("Not transitioning projectless ticket %s to QA", id)
+                return
         expected = _TRANSITION_EXPECTED[target]
         if not self.store.set_state_if_changed(id, expected, state):
             ticket = self.store.get(id)
@@ -3431,7 +3503,7 @@ class LocalTracker:
         return upload_path(url) is not None
 
     def is_in_qa(self, issue: Issue) -> bool:
-        return issue.state == STATE_QA
+        return issue.state == STATE_QA and not issue.no_project
 
     @property
     def qa_enabled(self) -> bool:
@@ -3475,6 +3547,7 @@ class LocalTracker:
             labels=[model_label_name(ticket.model)] if ticket.model else [],
             branchName=None,
             project=None,
+            no_project=ticket.no_project,
             comments=[self._to_comment(ticket.id, c) for c in ticket.comments],
             # The orchestrator's only use of ``updatedAt`` is picking the
             # newest QA entrant.  Activity (a comment, an automatic title)

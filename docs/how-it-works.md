@@ -19,6 +19,11 @@ states. New tickets enter the **initial pipeline**:
    comment with the workspace path and agent session id.
 7. Transition the ticket to the configured needs-input state.
 
+A web UI ticket can instead choose **No project**. That ticket uses the same
+`repo` path as its working directory, created empty and kept across turns and
+restarts, and skips the clone, branch, project config, setup script, project
+secrets and QA. The agent is told on every turn not to clone, commit or push.
+
 Tickets you've already replied to enter the **resume pipeline** instead:
 the daemon picks up the new human comments, resumes the configured agent's
 session, and posts the result. If the previous turn was stopped before it

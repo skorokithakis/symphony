@@ -1307,6 +1307,120 @@ class TestEditorApi:
             ("https://example.com/team/project.git", "team/project")
         ]
 
+    def test_autosave_and_start_carry_no_project(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, wake):
+            status, payload = _post_json(
+                port,
+                "/api/new",
+                {
+                    "title": "No project",
+                    "description": "Body",
+                    "repo": "",
+                    "no_project": True,
+                },
+            )
+            ticket_id = payload["id"]
+            created = tracker.store.get(ticket_id)
+            saved = _post_json(
+                port,
+                f"/api/tickets/{ticket_id}/edit",
+                {
+                    "title": "Changed",
+                    "description": "Body",
+                    "repo": "",
+                    "no_project": True,
+                },
+            )
+            started = _post_json(
+                port,
+                f"/api/tickets/{ticket_id}/start",
+                {
+                    "title": "Changed",
+                    "description": "Body",
+                    "repo": "",
+                    "no_project": True,
+                },
+            )
+            stored = tracker.store.get(ticket_id)
+            repos = tracker.store.list_repos()
+
+        assert status == 200
+        assert payload["no_project"] is True
+        assert created is not None and created.no_project is True
+        assert created.repo == ""
+        assert saved[0] == 200
+        assert started[0] == 200
+        assert started[1]["redirect"] == f"/tickets/{ticket_id}"
+        assert stored is not None
+        assert stored.state == STATE_IN_PROGRESS
+        assert stored.no_project is True
+        assert stored.repo == ""
+        assert repos == []
+        wake.assert_called_once()
+
+    def test_autosave_rejects_a_repository_with_no_project(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = tracker.store.create_draft(description="Body")
+            status, payload = _post_json(
+                port,
+                f"/api/tickets/{ticket.id}/edit",
+                {
+                    "title": "Both",
+                    "description": "Body",
+                    "repo": "owner/name",
+                    "no_project": True,
+                },
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert status == 400
+        assert "No project" in payload["error"]
+        assert stored is not None
+        assert stored.no_project is False
+        assert stored.repo == ""
+
+    def test_direct_start_rejects_incomplete_or_conflicting_selection(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, _tracker, _state, _wake):
+            incomplete = _post_json(
+                port,
+                "/api/new/start",
+                {"title": "T", "description": "Body", "repo": ""},
+            )
+            conflict = _post_json(
+                port,
+                "/api/new/start",
+                {
+                    "title": "T",
+                    "description": "Body",
+                    "repo": "owner/name",
+                    "no_project": True,
+                },
+            )
+            direct = _post_json(
+                port,
+                "/api/new/start",
+                {
+                    "title": "T",
+                    "description": "Body",
+                    "repo": "",
+                    "no_project": True,
+                },
+            )
+            stored = self._drafts(tmp_path).store.list_tickets()
+            repos = self._drafts(tmp_path).store.list_repos()
+
+        assert incomplete[0] == 400
+        assert conflict[0] == 400
+        assert "No project" in conflict[1]["error"]
+        assert direct[0] == 200
+        assert stored[0].no_project is True
+        assert stored[0].repo == ""
+        assert repos == []
+
 
 # ---------------------------------------------------------------------------
 # The API goes through the same security choke point

@@ -105,7 +105,9 @@ works). Then:
 
 1. Press **New ticket**.
 2. In **Project**, choose **Add a project…** and type `owner/name` or a
-   clone URL. Symphony remembers it for the next ticket.
+   clone URL, or choose **No project** for a ticket that needs a working
+   directory without a repository. Symphony remembers a project for the next
+   ticket.
 3. Give the ticket a title, describe the task, and press **Start**.
 
 The ticket moves to In Progress. When the agent finishes its turn, the ticket

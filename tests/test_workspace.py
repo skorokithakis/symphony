@@ -27,6 +27,7 @@ from symphony_linear.workspace import (
     SecretsError,
     ServeScriptMissing,
     SetupFailed,
+    WorkspaceError,
     _ATTACHMENTS_DIR,
     _check_containment,
     _git_switch_branch,
@@ -45,10 +46,12 @@ from symphony_linear.workspace import (
     dirty_summary,
     ensure_attachments_dir,
     ensure_dir_map,
+    ensure_projectless_workspace,
     ensure_secrets_file,
     ensure_tmp_dir,
     finalize_workspace,
     prepare,
+    projectless_workspace_summary,
     remove,
     repo_secrets_path,
     resolve_dir_map,
@@ -300,6 +303,98 @@ class TestEnsurePerTicketDirs:
 
         with pytest.raises(PathContainmentError):
             ensure("TICKET-2", str(root))
+
+
+# ---------------------------------------------------------------------------
+# Unit: projectless working directory
+# ---------------------------------------------------------------------------
+
+
+class TestProjectlessWorkspace:
+    def test_creates_empty_working_directory_and_preserves_files(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "ws"
+        root.mkdir()
+
+        first = ensure_projectless_workspace("TICKET-1", str(root))
+        assert Path(first).is_dir()
+        assert list(Path(first).iterdir()) == []
+
+        (Path(first) / "notes.txt").write_text("keep me")
+        (Path(first) / ".hidden").write_text("secret-ish")
+
+        second = ensure_projectless_workspace("TICKET-1", str(root))
+        assert second == first
+        assert (Path(second) / "notes.txt").read_text() == "keep me"
+        assert (Path(second) / ".hidden").read_text() == "secret-ish"
+
+    def test_refuses_symlink_or_file_at_working_directory_path(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "ws"
+        root.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        ticket_dir = root / "TICKET-1"
+        ticket_dir.mkdir()
+        (ticket_dir / "repo").symlink_to(outside)
+
+        with pytest.raises(PathContainmentError):
+            ensure_projectless_workspace("TICKET-1", str(root))
+
+        (ticket_dir / "repo").unlink()
+        inside = ticket_dir / "inside"
+        inside.mkdir()
+        (ticket_dir / "repo").symlink_to(inside)
+        with pytest.raises(WorkspaceError, match="symbolic link"):
+            ensure_projectless_workspace("TICKET-1", str(root))
+
+        (ticket_dir / "repo").unlink()
+        (ticket_dir / "repo").write_text("not a directory")
+        with pytest.raises(WorkspaceError, match="not a directory"):
+            ensure_projectless_workspace("TICKET-1", str(root))
+
+    def test_summary_distinguishes_empty_hidden_entries_and_unverifiable(
+        self, tmp_path: Path
+    ) -> None:
+        missing = tmp_path / "missing"
+        assert projectless_workspace_summary(str(missing)) is None
+
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        assert projectless_workspace_summary(str(empty)) is None
+
+        (empty / ".hidden").write_text("x")
+        summary = projectless_workspace_summary(str(empty))
+        assert summary is not None
+        assert "1 entry" in summary
+        assert ".hidden" not in summary
+
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep")
+        link = tmp_path / "link"
+        link.symlink_to(outside)
+        unverified = projectless_workspace_summary(str(link))
+        assert unverified is not None
+        assert "Could not verify" in unverified
+        assert (outside / "keep.txt").read_text() == "keep"
+
+    def test_summary_counts_arbitrary_byte_filename_without_rendering(
+        self, tmp_path: Path
+    ) -> None:
+        directory = tmp_path / "bytes"
+        directory.mkdir()
+        bad_name = os.fsencode(str(directory)) + b"/bad-\xff.txt"
+        fd = os.open(bad_name, os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(fd)
+
+        summary = projectless_workspace_summary(str(directory))
+
+        assert summary is not None
+        assert "1 entry" in summary
+        assert "bad-" not in summary
 
 
 # ---------------------------------------------------------------------------

@@ -52,9 +52,11 @@ from symphony_linear.workspace import (
     dirty_summary,
     ensure_attachments_dir,
     ensure_dir_map,
+    ensure_projectless_workspace,
     ensure_secrets_file,
     ensure_tmp_dir,
     finalize_workspace,
+    projectless_workspace_summary,
     remove,
     resolve_secrets_dir,
     run_stop_script,
@@ -214,16 +216,46 @@ PREVIOUS_TURN_STOPPED_NOTE = (
 )
 
 
+PROJECTLESS_WORKSPACE_NOTE = (
+    "This ticket has no repository: you are working directly in this ticket's "
+    "own working directory, which is preserved between turns. Do not clone, "
+    "commit or push, and do not run Git commands."
+)
+
+_PROJECTLESS_REPLY_FILES_NOTE = (
+    "Save files to attach to this reply in {outbox}, creating the directory if "
+    "it is missing, using simple file names, and refer to each with a Markdown "
+    "link or image whose target is the full path, e.g. "
+    "![chart]({outbox}/chart.png). Other local paths do not work, so copy the "
+    "file into {outbox} to attach it. Outbox files are moved when the reply "
+    "posts. Images show inline, audio and video files play inline and .glb and "
+    ".stl 3D models open in a viewer, so use them where they help."
+)
+
+
 def _with_secrets_note(text: str, secrets_file: str | None) -> str:
     if secrets_file is None:
         return text
     return f"{text}\n\n{SECRETS_FILE_NOTE}"
 
 
+def _with_projectless_workspace_note(text: str) -> str:
+    return f"{text}\n\n{PROJECTLESS_WORKSPACE_NOTE}"
+
+
 def _with_previous_turn_stopped_note(text: str, previous_turn_unfinished: bool) -> str:
     if not previous_turn_unfinished:
         return text
     return f"{text}\n\n{PREVIOUS_TURN_STOPPED_NOTE}"
+
+
+def _stopped_turn_notice(state: str) -> str:
+    return (
+        "**Stopped the running agent turn.**\n\n"
+        "This ticket is no longer triggered (its current "
+        f"state is **{state}**), so I stopped the "
+        "agent turn that was running for it."
+    )
 
 
 # A failed .symphony/setup does not stop a new ticket: the human gets the
@@ -1008,7 +1040,7 @@ class Orchestrator:
             for issue in issues:
                 # Skip any pipeline scheduling while the ticket is in QA — the serve
                 # handles it; the agent should not run concurrently.
-                if self._tracker.is_in_qa(issue):
+                if self._is_in_qa(issue):
                     logger.debug(
                         "Skipping step-2 scheduling for %s: ticket is in QA state",
                         issue.id,
@@ -1105,8 +1137,45 @@ class Orchestrator:
                 # Checked once per ticket, before any cancel, so every cleanup
                 # path below agrees on whether a turn was actually running.
                 in_flight = self._is_task_in_flight(tid)
+                cancelled = False
+                if current.no_project:
+                    live_proc = self._live_subprocess(tid)
+                    if in_flight or live_proc is not None:
+                        # Stop the turn before judging the working directory: a
+                        # cancel can land while the process is still writing a
+                        # file, and a late write after the empty decision would
+                        # be deleted unseen.  Cancellation can happen before
+                        # the subprocess is registered, its wait can time out,
+                        # or a worker can exit while its process is still
+                        # alive.  Defer until both the task and a positively
+                        # confirmed process are gone, parking with the stop
+                        # notice now so a ticket returned to an active state
+                        # cannot replay the interrupted turn.
+                        if not self._is_cancelled(tid):
+                            self._cancel_ticket(tid)
+                        cancelled = True
+                        if (
+                            self._is_task_in_flight(tid)
+                            or self._live_subprocess(tid) is not None
+                        ):
+                            self._park_cancelled_turn(
+                                tid,
+                                _stopped_turn_notice(current.state),
+                                kind="cleanup",
+                            )
+                            continue
+                        self._clear_cancelled(tid)
+                    elif self._is_cancelled(tid):
+                        self._clear_cancelled(tid)
+                        cancelled = True
 
-                if not os.path.isdir(workspace_path):
+                if current.no_project:
+                    # Projectless tickets have no Git checkout: protect their
+                    # working directory by inspecting it directly, without
+                    # following links and without counting sibling runtime
+                    # files such as tmp/, attachments/ or secrets.env.
+                    summary = projectless_workspace_summary(workspace_path)
+                elif not os.path.isdir(workspace_path):
                     # The checkout is already gone, so there is nothing to
                     # inspect or protect; creating its tmp dir here would only
                     # delete it again below.
@@ -1145,12 +1214,13 @@ class Orchestrator:
                             "refusing cleanup",
                             tid,
                         )
-                        if in_flight:
+                        if in_flight and not cancelled:
                             # Stop the turn before the transition so a cancelled
                             # turn cannot race the state write below.  The
                             # pipeline's AgentCancelled handler salvages the
                             # session id into the entry we keep.
                             self._cancel_ticket(tid)
+                            cancelled = True
                         needs_input_name = self._tracker.transition_name_for(
                             TransitionTarget.needs_input
                         )
@@ -1175,9 +1245,20 @@ class Orchestrator:
                             else f"I could not move the ticket back to "
                             f"**{needs_input_name}** — please move it yourself."
                         )
-                        comment = self._post_comment_safe(
-                            tid,
-                            (
+                        if current.no_project:
+                            refusal_body = (
+                                "**Workspace not clean — I did not delete it.**\n\n"
+                                "This ticket's working directory is not empty:\n\n"
+                                f"{summary}\n\n"
+                                f"{moved_line} "
+                                "Move or copy the files out, or tell me what to "
+                                "do with them. "
+                                "If you move the ticket out again, I will delete "
+                                "the workspace."
+                                + (_STOPPED_TURN_LINE if in_flight else "")
+                            )
+                        else:
+                            refusal_body = (
                                 "**Workspace not clean — I did not delete it.**\n\n"
                                 "This ticket has work that only exists in its "
                                 "workspace:\n\n"
@@ -1187,7 +1268,10 @@ class Orchestrator:
                                 "If you move the ticket out again, I will delete "
                                 "the workspace."
                                 + (_STOPPED_TURN_LINE if in_flight else "")
-                            ),
+                            )
+                        comment = self._post_comment_safe(
+                            tid,
+                            refusal_body,
                             return_comment=True,
                             kind="cleanup",
                         )
@@ -1253,7 +1337,8 @@ class Orchestrator:
                             ),
                             kind="cleanup",
                         )
-                        self._cancel_ticket(tid)
+                        if not cancelled:
+                            self._cancel_ticket(tid)
                         if ticket_state.session_id is not None:
                             record = SessionRecord(
                                 session_id=ticket_state.session_id,
@@ -1289,7 +1374,8 @@ class Orchestrator:
                     current.labels,
                     current.archived_at is not None,
                 )
-                self._cancel_ticket(tid)
+                if not cancelled:
+                    self._cancel_ticket(tid)
                 if in_flight and summary is None:
                     # Step 3 normally cleans a clean workspace silently; when a
                     # turn was actually running, say why it was stopped.  A dirty
@@ -1300,12 +1386,7 @@ class Orchestrator:
                     # rather than claiming the human moved the ticket.
                     self._post_comment_safe(
                         tid,
-                        (
-                            "**Stopped the running agent turn.**\n\n"
-                            "This ticket is no longer triggered (its current "
-                            f"state is **{current.state}**), so I stopped the "
-                            "agent turn that was running for it."
-                        ),
+                        _stopped_turn_notice(current.state),
                         kind="cleanup",
                     )
                 identifier = ticket_state.ticket_identifier
@@ -1369,7 +1450,7 @@ class Orchestrator:
                 # Accepted risk: if that In Progress transition failed, the next
                 # tick stops the turn.
                 tick_issue = issues_by_id.get(tid)
-                if tick_issue is not None and not self._tracker.is_in_qa(tick_issue):
+                if tick_issue is not None and not self._is_in_qa(tick_issue):
                     in_progress_name = self._tracker.transition_name_for(
                         TransitionTarget.in_progress
                     )
@@ -1388,7 +1469,7 @@ class Orchestrator:
                                 continue
                             if (
                                 refetched.state != in_progress_name
-                                and not self._tracker.is_in_qa(refetched)
+                                and not self._is_in_qa(refetched)
                             ):
                                 with self._subprocess_lock:
                                     proc = self._subprocesses.get(tid)
@@ -1433,7 +1514,7 @@ class Orchestrator:
                             tid,
                         )
                         continue
-                    if self._tracker.is_in_qa(fetched):
+                    if self._is_in_qa(fetched):
                         if self._is_task_in_flight(tid):
                             logger.debug(
                                 "Skipping recovery for working QA ticket %s: task in flight",
@@ -1583,7 +1664,9 @@ class Orchestrator:
         # watchdog noticing — e.g. it exited after the 10s window), post a
         # 'serve died' comment, transition the ticket back to needs_input, and
         # prune it from qa_tickets so we don't re-serve it this tick.
-        qa_tickets = [i for i in issues if self._tracker.is_in_qa(i)]
+        # Projectless tickets have no repository and no .symphony/serve, so
+        # they never take part in QA even if one reaches the QA state.
+        qa_tickets = [i for i in issues if self._is_in_qa(i)]
         qa_ids = {i.id for i in qa_tickets}
 
         with self._serve_lock:
@@ -1896,6 +1979,11 @@ class Orchestrator:
         tid = issue.id
         logger.info("QA setup pipeline starting for %s (%s)", tid, issue.identifier)
         try:
+            if issue.no_project:
+                logger.info(
+                    "Skipping QA setup for projectless %s (%s)", tid, issue.identifier
+                )
+                return
             prepared = self._prepare_workspace(issue)
             if prepared is None:
                 return
@@ -2230,6 +2318,15 @@ class Orchestrator:
         existing = self._active_tasks.get(ticket_id)
         if existing is not None and not existing.done():
             return False
+        with self._subprocess_lock:
+            proc = self._subprocesses.get(ticket_id)
+            if proc is not None and not self._process_stopped(proc):
+                return False
+            if proc is not None:
+                self._subprocesses.pop(ticket_id, None)
+            # Worker and any retained process are both gone, so this stale
+            # cancellation cannot belong to a live turn.
+            self._cancelled.discard(ticket_id)
         future = self._executor.submit(self._task_wrapper, ticket_id, target, *args)
         self._active_tasks[ticket_id] = future
         return True
@@ -2249,8 +2346,13 @@ class Orchestrator:
                 self._active_tasks.pop(ticket_id, None)
                 self._turn_input_marker.pop(ticket_id, None)
             with self._subprocess_lock:
-                self._subprocesses.pop(ticket_id, None)
-                self._cancelled.discard(ticket_id)
+                proc = self._subprocesses.get(ticket_id)
+                # A worker can return while its process is still alive after a
+                # failed cancel, so exit of the task is not proof the process
+                # stopped.  Keep both until a poll confirms it exited.
+                if proc is None or self._process_stopped(proc):
+                    self._subprocesses.pop(ticket_id, None)
+                    self._cancelled.discard(ticket_id)
 
     def _output_callback(self, ticket_id: str) -> Callable[[], None] | None:
         """Return the turn-output callback for *ticket_id*, if there is one.
@@ -2283,17 +2385,50 @@ class Orchestrator:
     # Cancellation (B1 + S1)
     # ==================================================================
 
+    @staticmethod
+    def _process_stopped(proc: subprocess.Popen[bytes] | None) -> bool:
+        """Return True only when *proc* is positively known to have exited."""
+        if proc is None:
+            return True
+        if proc.returncode is not None:
+            return True
+        try:
+            result = proc.poll()
+        except Exception:
+            return False
+        return isinstance(result, int) and not isinstance(result, bool)
+
+    def _live_subprocess(self, ticket_id: str) -> subprocess.Popen[bytes] | None:
+        """Return *ticket_id*'s process if it is still alive, pruning exited ones."""
+        with self._subprocess_lock:
+            proc = self._subprocesses.get(ticket_id)
+            if proc is None:
+                return None
+            if self._process_stopped(proc):
+                self._subprocesses.pop(ticket_id, None)
+                return None
+            return proc
+
+    def _clear_cancelled(self, ticket_id: str) -> None:
+        with self._subprocess_lock:
+            self._cancelled.discard(ticket_id)
+
     def _cancel_ticket(self, ticket_id: str) -> None:
         with self._subprocess_lock:
             self._cancelled.add(ticket_id)
-            proc = self._subprocesses.pop(ticket_id, None)
-        if proc is not None and proc.returncode is None:
+            proc = self._subprocesses.get(ticket_id)
+        if proc is not None and not self._process_stopped(proc):
             logger.info("Cancelling subprocess for %s", ticket_id)
             try:
                 proc.kill()
                 proc.wait(timeout=5)
             except Exception:
                 pass
+        if proc is not None:
+            with self._subprocess_lock:
+                current = self._subprocesses.get(ticket_id)
+                if current is proc and self._process_stopped(current):
+                    self._subprocesses.pop(ticket_id, None)
 
         # Also end this ticket's QA serve, if it owns it (stop included).
         self._end_qa(ticket_id=ticket_id)
@@ -2307,15 +2442,29 @@ class Orchestrator:
     ) -> bool:
         """Register a Popen for cancellation.  Returns False if already cancelled (S1)."""
         with self._subprocess_lock:
-            if ticket_id in self._cancelled:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=5)
-                except Exception:
-                    pass
-                return False
-            self._subprocesses[ticket_id] = proc
-            return True
+            existing = self._subprocesses.get(ticket_id)
+            if existing is not None and self._process_stopped(existing):
+                self._subprocesses.pop(ticket_id, None)
+            cancelled = ticket_id in self._cancelled
+            if not cancelled:
+                self._subprocesses[ticket_id] = proc
+                return True
+            if not self._process_stopped(proc):
+                # Retain the handle even if killing it fails below; cleanup
+                # must confirm its exit before touching the workspace.  The
+                # cancellation stays for the whole turn, not just this handle.
+                self._subprocesses[ticket_id] = proc
+        if not self._process_stopped(proc):
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        with self._subprocess_lock:
+            current = self._subprocesses.get(ticket_id)
+            if current is proc and self._process_stopped(proc):
+                self._subprocesses.pop(ticket_id, None)
+        return False
 
     def _sandbox_hide_paths_for(
         self, identifier: str, workspace_path: str | None = None
@@ -2447,18 +2596,21 @@ class Orchestrator:
         setup_failure: str | None = None
 
         # --- Resolve repository URL ---
-        try:
-            repo_url = self._tracker.repo_url_for(issue)
-        except TrackerError as exc:
-            logger.warning("Ticket %s has no resolvable repo: %s", tid, exc)
-            self._transition_failed_to_needs_input(tid)
-            err_comment = self._post_comment_safe(
-                tid,
-                f"**Symphony error**: {exc}",
-                return_comment=True,
-            )
-            self._save_setup_error(tid, issue, "no_repo", err_comment)
-            return None
+        if issue.no_project:
+            repo_url = ""
+        else:
+            try:
+                repo_url = self._tracker.repo_url_for(issue)
+            except TrackerError as exc:
+                logger.warning("Ticket %s has no resolvable repo: %s", tid, exc)
+                self._transition_failed_to_needs_input(tid)
+                err_comment = self._post_comment_safe(
+                    tid,
+                    f"**Symphony error**: {exc}",
+                    return_comment=True,
+                )
+                self._save_setup_error(tid, issue, "no_repo", err_comment)
+                return None
 
         if self._is_cancelled(tid):
             return None
@@ -2475,6 +2627,7 @@ class Orchestrator:
             ticket_identifier=issue.identifier,
             project_id=issue.project.id if issue.project else None,
             repo_url=repo_url,
+            no_project=issue.no_project,
             workspace_path="",  # not yet known
             branch="",  # will be updated after loading project config
             last_seen_comment_id=(
@@ -2512,6 +2665,48 @@ class Orchestrator:
         # of QA.  The ownership test and the detach share one lock acquisition
         # inside _end_qa, so another ticket's newer serve is safe.
         self._end_qa(ticket_id=tid)
+
+        if issue.no_project:
+            try:
+                tmp_path = ensure_tmp_dir(issue.identifier, str(self._workspace))
+                workspace_path = ensure_projectless_workspace(
+                    ticket_identifier=issue.identifier,
+                    workspace_root=str(self._workspace),
+                )
+                dir_map = ensure_dir_map(
+                    self._config.sandbox.dir_map,
+                    issue.identifier,
+                    str(self._workspace),
+                )
+            except (WorkspaceError, OSError) as exc:
+                logger.error(
+                    "Projectless workspace preparation failed for %s: %s", tid, exc
+                )
+                self._transition_failed_to_needs_input(tid)
+                err_comment = self._post_comment_safe(
+                    tid,
+                    f"**Symphony error**: Workspace preparation failed:\n```\n{exc}\n```",
+                    return_comment=True,
+                )
+                self._save_setup_error(tid, issue, str(exc), err_comment)
+                return None
+            if self._is_cancelled(tid):
+                return None
+            ticket_state.workspace_path = workspace_path
+            ticket_state.branch = ""
+            ticket_state.turn_timeout_seconds = None
+            with self._state_lock:
+                self._state.upsert(ticket_state)
+                self._state.save()
+            return _PreparedWorkspace(
+                repo_url=repo_url,
+                workspace_path=workspace_path,
+                ticket_state=ticket_state,
+                tmp_path=tmp_path,
+                dir_map=dir_map,
+                secrets_file=None,
+                setup_failure=None,
+            )
 
         # --- Clone workspace ---
         try:
@@ -2681,7 +2876,7 @@ class Orchestrator:
         return f"{text}\n\n{note}"
 
     def _with_reply_files_note(
-        self, text: str, tmp_path: str
+        self, text: str, tmp_path: str, *, no_project: bool = False
     ) -> tuple[str, ReplyFiles | None]:
         """Append the tracker's reply-attachment note and build its collector.
 
@@ -2699,6 +2894,8 @@ class Orchestrator:
         note = self._tracker.reply_files_note(link_prefix)
         if note is None:
             return text, None
+        if no_project:
+            note = _PROJECTLESS_REPLY_FILES_NOTE.format(outbox=link_prefix)
         return (
             f"{text}\n\n{note}",
             ReplyFiles(host_dir=host_outbox_dir, link_prefix=link_prefix),
@@ -2893,23 +3090,26 @@ class Orchestrator:
             ticket_state.ticket_identifier,
             str(self._workspace),
         )
-        try:
-            secrets_file = ensure_secrets_file(
-                repo_url,
-                ticket_state.ticket_identifier,
-                str(self._workspace),
-                self._config.sandbox.secrets_dir,
-            )
-        except (WorkspaceError, FileNotFoundError) as exc:
-            logger.error("Secrets preparation failed for %s: %s", tid, exc)
-            self._transition_failed_to_needs_input(tid)
-            err_comment = self._post_comment_safe(
-                tid,
-                f"**Symphony error**: Workspace preparation failed:\n```\n{exc}\n```",
-                return_comment=True,
-            )
-            self._save_setup_error(tid, issue, str(exc), err_comment)
-            return
+        if issue.no_project:
+            secrets_file = None
+        else:
+            try:
+                secrets_file = ensure_secrets_file(
+                    repo_url,
+                    ticket_state.ticket_identifier,
+                    str(self._workspace),
+                    self._config.sandbox.secrets_dir,
+                )
+            except (WorkspaceError, FileNotFoundError) as exc:
+                logger.error("Secrets preparation failed for %s: %s", tid, exc)
+                self._transition_failed_to_needs_input(tid)
+                err_comment = self._post_comment_safe(
+                    tid,
+                    f"**Symphony error**: Workspace preparation failed:\n```\n{exc}\n```",
+                    return_comment=True,
+                )
+                self._save_setup_error(tid, issue, str(exc), err_comment)
+                return
         try:
             result = process_attachments(
                 description or "",
@@ -2956,17 +3156,21 @@ class Orchestrator:
             prompt += (
                 f"\n\n---\n\n{_build_setup_failure_section(prepared.setup_failure)}"
             )
+        if issue.no_project:
+            prompt = _with_projectless_workspace_note(prompt)
         # NOTE: extra_context (pending human comments) is appended as plain
         # text.  Attachment processing above only ran against the ticket
         # description, so any attachments in the continuation comments are
         # not downloaded or passed to run_initial here.  Accepted limitation.
         if extra_context:
             prompt += f"\n\n---\n\n{extra_context}"
-        if self._tracker.qa_enabled:
+        if self._tracker.qa_enabled and not issue.no_project:
             prompt += f"\n\n{QA_SCRIPTS_NOTE}"
 
         prompt, reply_files = self._with_reply_files_note(
-            _with_secrets_note(prompt, secrets_file), tmp_path
+            _with_secrets_note(prompt, secrets_file),
+            tmp_path,
+            no_project=issue.no_project,
         )
         prompt = self._with_question_format_note(prompt)
 
@@ -3313,6 +3517,7 @@ class Orchestrator:
         # before creating the directory.  All of these are inside the same
         # try so a mkdir/permission failure transitions the ticket to Needs
         # Input instead of leaving it in In Progress with no work running.
+        no_project = ticket_state.no_project
         try:
             host_attachments_dir = ensure_attachments_dir(
                 ticket_state.ticket_identifier, str(self._workspace)
@@ -3328,12 +3533,18 @@ class Orchestrator:
                 ticket_state.ticket_identifier,
                 str(self._workspace),
             )
-            secrets_file = ensure_secrets_file(
-                ticket_state.repo_url,
-                ticket_state.ticket_identifier,
-                str(self._workspace),
-                self._config.sandbox.secrets_dir,
-            )
+            if no_project:
+                ticket_state.workspace_path = ensure_projectless_workspace(
+                    ticket_state.ticket_identifier, str(self._workspace)
+                )
+                secrets_file = None
+            else:
+                secrets_file = ensure_secrets_file(
+                    ticket_state.repo_url,
+                    ticket_state.ticket_identifier,
+                    str(self._workspace),
+                    self._config.sandbox.secrets_dir,
+                )
         except (WorkspaceError, OSError) as exc:
             logger.error("Workspace preparation failed for %s: %s", tid, exc)
             self._transition_failed_to_needs_input(tid)
@@ -3392,8 +3603,10 @@ class Orchestrator:
             _with_secrets_note(rewritten_message, secrets_file),
             ticket_state.previous_turn_unfinished,
         )
+        if no_project:
+            rewritten_message = _with_projectless_workspace_note(rewritten_message)
         rewritten_message, reply_files = self._with_reply_files_note(
-            rewritten_message, tmp_path
+            rewritten_message, tmp_path, no_project=no_project
         )
         rewritten_message = self._with_question_format_note(rewritten_message)
 
@@ -3917,7 +4130,9 @@ class Orchestrator:
                 }
             )
         else:
-            if self._config.auto_branch:
+            if issue.no_project:
+                branch = ""
+            elif self._config.auto_branch:
                 branch = issue.branch_name or f"symphony/{issue.identifier.lower()}"
             else:
                 branch = ""
@@ -3926,6 +4141,7 @@ class Orchestrator:
                 ticket_identifier=issue.identifier,
                 project_id=issue.project.id if issue.project else None,
                 repo_url="",
+                no_project=issue.no_project,
                 workspace_path="",
                 branch=branch,
                 status=TicketStatus.failed,
@@ -4107,3 +4323,12 @@ class Orchestrator:
 
     def _is_still_triggered(self, issue: Issue) -> bool:
         return self._tracker.is_still_triggered(issue)
+
+    def _is_in_qa(self, issue: Issue) -> bool:
+        """Treat projectless tickets as never in QA, whatever their state.
+
+        QA runs the repository's ``.symphony/serve`` script; a projectless
+        ticket has no repository or scripts, so the whole QA path is skipped
+        for it even if it somehow reached the QA workflow state.
+        """
+        return not issue.no_project and self._tracker.is_in_qa(issue)

@@ -150,6 +150,41 @@ def test_tools_list_describes_every_tool(tmp_path: Path) -> None:
         assert tool["inputSchema"]["type"] == "object"
 
 
+def test_ticket_tools_offer_no_project(tmp_path: Path) -> None:
+    with _running_server(tmp_path, api_token=_AGENT_TOKEN) as (port, tracker, _s):
+        status, _headers, body = _post(
+            port, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}
+        )
+        tools = {tool["name"]: tool for tool in json.loads(body)["result"]["tools"]}
+        created = _call(
+            port,
+            "create_ticket",
+            {"description": "Body", "title": "T", "no_project": True},
+        )
+        started = _call(
+            port,
+            "start_ticket",
+            {"ticket_id": created["structuredContent"]["id"]},
+        )
+        stored = tracker.store.get(created["structuredContent"]["id"])
+
+    assert status == 200
+    assert (
+        tools["create_ticket"]["inputSchema"]["properties"]["no_project"]["type"]
+        == "boolean"
+    )
+    assert (
+        tools["edit_ticket"]["inputSchema"]["properties"]["no_project"]["type"]
+        == "boolean"
+    )
+    assert "isError" not in created
+    assert created["structuredContent"]["no_project"] is True
+    assert created["structuredContent"]["repo_url"] == ""
+    assert "isError" not in started
+    assert started["structuredContent"]["state"] == "In Progress"
+    assert stored is not None and stored.no_project is True
+
+
 # ---------------------------------------------------------------------------
 # Calls
 # ---------------------------------------------------------------------------

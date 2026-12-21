@@ -62,6 +62,7 @@
            an "extra" option for a removed one read exactly as in the select. #}
         <button class="input repo-select" type="button" id="repo-button"
                 aria-haspopup="dialog" aria-controls="repo-picker" aria-labelledby="repo-label repo-button-label" hidden><span class="repo-select-label" id="repo-button-label">{{ page.repo_name or "Add a project…" }}</span></button>
+        <label class="check" for="no_project"><input type="checkbox" id="no_project" name="no_project" value="1"{% if page.no_project %} checked{% endif %}> No project</label>
         {% if page.errors.get("repo") %}
         <p class="field-err" id="repo-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["repo"] }}</p>
         {% endif %}
@@ -89,7 +90,7 @@
       <div class="field field--grow">
         <p class="drop">Drop files to attach<small>Any file type, up to 50 MB each</small></p>
         <label for="description">Ticket text</label>
-        <textarea data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input input--big" id="description" name="description" rows="9" placeholder="Describe the task for one project. Markdown works."{% if not page.ticket_id and not page.errors %} autofocus{% endif %}{% if page.errors.get("description") %} aria-invalid="true" aria-describedby="description-err"{% endif %}>{% if page.description.startswith("\n") %}&#10;{% endif %}{{ page.description }}</textarea>
+        <textarea data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input input--big" id="description" name="description" rows="9" placeholder="Describe the task. Markdown works."{% if not page.ticket_id and not page.errors %} autofocus{% endif %}{% if page.errors.get("description") %} aria-invalid="true" aria-describedby="description-err"{% endif %}>{% if page.description.startswith("\n") %}&#10;{% endif %}{{ page.description }}</textarea>
         {% if page.errors.get("description") %}
         <p class="field-err" id="description-err"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.errors["description"] }}</p>
         {% endif %}
