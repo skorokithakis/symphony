@@ -1579,3 +1579,59 @@ class TestOutlineLabel:
         assert 'data-outline="Ticket text"' in html
         # The label is plain text that Jinja escapes, like every other value.
         assert 'data-outline="Fix the &#34;quote&#34; bug"' in html
+
+
+class TestQueuedReply:
+    def _post_json(
+        self, port: int, path: str, payload: dict[str, object]
+    ) -> tuple[int, dict[str, object]]:
+        status, _headers, body = _request(
+            port,
+            "POST",
+            path,
+            headers={"Origin": _origin(port), "Content-Type": "application/json"},
+            body=json.dumps(payload).encode(),
+        )
+        return status, json.loads(body)
+
+    def _get(self, port: int, path: str) -> dict[str, object]:
+        status, _headers, body = _request(port, "GET", path)
+        assert status == 200
+        return json.loads(body)
+
+    def test_queue_cancel_and_delivery_as_the_page_sees_them(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket_id = _ticket(tracker.store, state=STATE_IN_PROGRESS).id
+            api = f"/api/tickets/{ticket_id}"
+            turn = self._get(port, api)["turn"]
+            payload: dict[str, object] = {
+                "body": "> quote\n\n**next**",
+                "token": "first",
+                "turn": turn,
+                "draft": "**next**",
+            }
+
+            status, data = self._post_json(port, f"{api}/queue", payload)
+            assert (status, data["queued_token"]) == (200, "first")
+            assert "<strong>next</strong>" in _page(port, ticket_id)
+            status, _data = self._post_json(port, f"{api}/draft", {"text": "stale"})
+            assert status == 409
+
+            status, data = self._post_json(
+                port, f"{api}/queue/cancel", {"token": "first"}
+            )
+            assert data == {"cancelled": True}
+            data = self._get(port, f"{api}?queued=first")
+            assert (data["queued_token"], data["queued_delivered"]) == ("", False)
+
+            payload["token"] = "second"
+            self._post_json(port, f"{api}/queue", payload)
+            tracker.store.finish_turn(ticket_id, turn=str(turn))
+            data = self._get(port, f"{api}?queued=second")
+            assert (data["queued_token"], data["queued_delivered"]) == ("", True)
+
+            payload["token"] = "late"
+            status, _data = self._post_json(port, f"{api}/queue", payload)
+            assert status == 409

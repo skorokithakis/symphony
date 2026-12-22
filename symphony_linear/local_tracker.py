@@ -55,6 +55,7 @@ from symphony_linear.tracker import (
     TrackerError,
     TrackerNotFoundError,
     TransitionTarget,
+    TurnEnd,
     is_agent_kind,
     model_label_name,
 )
@@ -1076,6 +1077,9 @@ class LocalComment(BaseModel):
     summary: str | None = None
     idempotency_key: str = ""
     consumed_composer: bool = False
+    #: True for a queued reply posted by ``finish_turn``.  Restart recovery
+    #: needs it to tell that the reply before it completed its turn.
+    delivered_from_queue: bool = False
     created_at: str = Field(default_factory=_iso_now)
     files: list[LocalFile] = Field(default_factory=list)
     #: The turn's context-window size, as the footer's ``context:`` segment
@@ -1175,6 +1179,24 @@ class ReplyNotes(BaseModel):
     notes: list[ReplyNote] = Field(default_factory=list)
 
 
+class QueuedReply(BaseModel):
+    """A reply the human chose to send after the running turn succeeds.
+
+    ``body`` is the composer's assembled comment, frozen when it was queued, and
+    ``token`` names this queued reply so that a stale page cannot cancel a newer
+    one.  ``model`` and ``set_model`` are the composer's Model choice, with the
+    meaning they have in ``LocalTicketStore.add_human_comment_once``.  The
+    attachments are the ticket's ``pending_files`` and the editable form is its
+    saved draft, answers and notes; the store refuses changes to all of them
+    while a reply is queued.
+    """
+
+    body: str
+    token: str
+    model: str | None = None
+    set_model: bool = False
+
+
 class LocalTicket(BaseModel):
     """A ticket stored on disk.
 
@@ -1222,6 +1244,13 @@ class LocalTicket(BaseModel):
     #: as they are and only a human comment newer than ``base_comment_id``
     #: refuses a save; a consuming Send clears them with the draft.
     reply_notes: ReplyNotes | None = None
+    #: At most one reply waiting for the running turn.  It exists only while the
+    #: ticket stays in the same In Progress stint: every state change drops it.
+    queued_reply: QueuedReply | None = None
+    #: Tokens already used to queue a reply.  They are kept apart from
+    #: ``accepted_send_tokens`` so that an ordinary Send reusing the token of a
+    #: cancelled queue is not dropped as a duplicate.
+    queued_reply_tokens: list[str] = Field(default_factory=list)
     #: The newest comment the user has seen on the ticket page.  ``None`` means
     #: nothing has been seen yet.  Advanced by a POST from the page, never by a
     #: GET, and never moved backwards.
@@ -1366,6 +1395,10 @@ class FileContainmentError(ValueError):
     ticket's state.  A rejected symlink or a name with a path separator is a
     fact about the path, not about the ticket.
     """
+
+
+class QueuedReplyError(ValueError):
+    """A write was refused because a queued reply has frozen the composer."""
 
 
 class DraftValidationError(ValueError):
@@ -1717,6 +1750,15 @@ def _restore_unknown_nested_fields(
         if old is not None:
             _restore_unknown_fields(old, comment, set(LocalComment.model_fields))
         _restore_file_extras(old_files, comment.get("files"))
+
+    old_queued = old_payload.get("queued_reply")
+    new_queued = new_payload.get("queued_reply")
+    if (
+        isinstance(old_queued, dict)
+        and isinstance(new_queued, dict)
+        and old_queued.get("token") == new_queued.get("token")
+    ):
+        _restore_unknown_fields(old_queued, new_queued, set(QueuedReply.model_fields))
 
     old_answers = old_payload.get("reply_answers")
     new_answers = new_payload.get("reply_answers")
@@ -2078,6 +2120,13 @@ class LocalTicketStore:
                 f"Ticket {ticket.id} is in state {ticket.state!r} and "
                 f"cannot take files for {target}"
             )
+        if target == TARGET_REPLY:
+            self._require_no_queued_reply(ticket)
+
+    @staticmethod
+    def _require_no_queued_reply(ticket: LocalTicket) -> None:
+        if ticket.queued_reply is not None:
+            raise QueuedReplyError(f"Ticket {ticket.id} has a queued reply")
 
     def _contained_ticket_dir(self, ticket_id: str, *, create: bool) -> Path:
         """Resolve ``files/<ticket_id>`` and check it is a direct child.
@@ -2583,47 +2632,69 @@ class LocalTicketStore:
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot take a reply"
                 )
-            comment = LocalComment(
-                id=f"c-{uuid.uuid4().hex}",
-                body=body,
-                kind=None,
-                consumed_composer=consume_composer,
-                created_at=_iso_now(),
-                files=(
-                    [record.model_copy() for record in ticket.pending_files]
-                    if consume_composer
-                    else []
-                ),
+            return self._append_human_reply(
+                ticket,
+                body,
+                token=token,
+                consume_composer=consume_composer,
+                model=model,
+                set_model=set_model,
             )
-            update: dict[str, Any] = {
-                "comments": [*ticket.comments, comment],
-                "accepted_send_tokens": [
-                    *ticket.accepted_send_tokens,
-                    token,
-                ][-_MAX_SEND_TOKENS:],
-                "updated_at": comment.created_at,
-            }
-            if consume_composer:
-                update.update(
-                    {
-                        "pending_files": [],
-                        # Sending consumes the composer text, which is then
-                        # empty for the next visit from any device.
-                        "reply_draft": "",
-                        "reply_draft_saved_at": None,
-                        # The answers answered this reply and must not reappear
-                        # on the next one.
-                        "reply_answers": None,
-                        # The notes went into this reply too.
-                        "reply_notes": None,
-                    }
-                )
-            if set_model:
-                update["model"] = model
-            updated = ticket.model_copy(update=update)
-            self._persist(updated)
-            self._tickets[ticket_id] = updated
-            return comment.model_copy(deep=True)
+
+    def _append_human_reply(
+        self,
+        ticket: LocalTicket,
+        body: str,
+        *,
+        token: str,
+        consume_composer: bool,
+        model: str | None,
+        set_model: bool,
+        delivered_from_queue: bool = False,
+    ) -> LocalComment:
+        """Write one human reply and record its token (lock held)."""
+        comment = LocalComment(
+            id=f"c-{uuid.uuid4().hex}",
+            body=body,
+            kind=None,
+            consumed_composer=consume_composer,
+            delivered_from_queue=delivered_from_queue,
+            created_at=_iso_now(),
+            files=(
+                [record.model_copy() for record in ticket.pending_files]
+                if consume_composer
+                else []
+            ),
+        )
+        update: dict[str, Any] = {
+            "comments": [*ticket.comments, comment],
+            "accepted_send_tokens": [*ticket.accepted_send_tokens, token][
+                -_MAX_SEND_TOKENS:
+            ],
+            "updated_at": comment.created_at,
+        }
+        if consume_composer:
+            update.update(
+                {
+                    "queued_reply": None,
+                    "pending_files": [],
+                    # Sending consumes the composer text, which is then
+                    # empty for the next visit from any device.
+                    "reply_draft": "",
+                    "reply_draft_saved_at": None,
+                    # The answers answered this reply and must not reappear
+                    # on the next one.
+                    "reply_answers": None,
+                    # The notes went into this reply too.
+                    "reply_notes": None,
+                }
+            )
+        if set_model:
+            update["model"] = model
+        updated = ticket.model_copy(update=update)
+        self._persist(updated)
+        self._tickets[ticket.id] = updated
+        return comment.model_copy(deep=True)
 
     def add_human_comment_idempotent(
         self, ticket_id: str, body: str, *, idempotency_key: str
@@ -2949,31 +3020,138 @@ class LocalTicketStore:
         """
         with self._lock:
             ticket = self._require(ticket_id)
-            update: dict[str, Any] = {
-                "reply_draft": text,
-                "reply_draft_saved_at": _iso_now(),
-            }
-            if answers is not None:
-                newest_reply = None
-                for index in range(len(ticket.comments) - 1, -1, -1):
-                    if is_agent_kind(ticket.comments[index].kind):
-                        newest_reply = index
-                        break
-                if (
-                    newest_reply is not None
-                    and ticket.comments[newest_reply].id == answers.comment_id
-                    and all(
-                        comment.kind is not None
-                        for comment in ticket.comments[newest_reply + 1 :]
-                    )
-                ):
-                    update["reply_answers"] = answers
-            if notes is not None and not _notes_are_stale(ticket, notes):
-                update["reply_notes"] = notes
-            updated = ticket.model_copy(update=update)
+            self._require_no_queued_reply(ticket)
+            updated = ticket.model_copy(
+                update=self._draft_update(ticket, text, answers, notes)
+            )
             self._persist(updated)
             self._tickets[ticket_id] = updated
             return updated.model_copy(deep=True)
+
+    @staticmethod
+    def _draft_update(
+        ticket: LocalTicket,
+        text: str,
+        answers: ReplyAnswers | None,
+        notes: ReplyNotes | None,
+    ) -> dict[str, Any]:
+        """Return the composer fields to write for one page snapshot."""
+        update: dict[str, Any] = {
+            "reply_draft": text,
+            "reply_draft_saved_at": _iso_now(),
+        }
+        if answers is not None:
+            newest_reply = None
+            for index in range(len(ticket.comments) - 1, -1, -1):
+                if is_agent_kind(ticket.comments[index].kind):
+                    newest_reply = index
+                    break
+            if (
+                newest_reply is not None
+                and ticket.comments[newest_reply].id == answers.comment_id
+                and all(
+                    comment.kind is not None
+                    for comment in ticket.comments[newest_reply + 1 :]
+                )
+            ):
+                update["reply_answers"] = answers
+        if notes is not None and not _notes_are_stale(ticket, notes):
+            update["reply_notes"] = notes
+        return update
+
+    def queue_reply(
+        self,
+        ticket_id: str,
+        body: str,
+        *,
+        token: str,
+        turn: str,
+        draft_text: str,
+        answers: ReplyAnswers | None = None,
+        notes: ReplyNotes | None = None,
+        model: str | None = None,
+        set_model: bool = False,
+    ) -> bool:
+        """Freeze the composer as the reply to send after the running turn.
+
+        *turn* is the ``state_changed_at`` of the In Progress ticket the human
+        was looking at.  The draft snapshot is saved in the same write, so that
+        cancelling restores exactly what was queued even when the autosave had
+        not run yet.
+
+        Returns ``False`` without writing when *token* already queued a reply,
+        even one since cancelled, released or delivered.  Raises ``ValueError``
+        when *turn* is no longer running and ``QueuedReplyError`` when another
+        reply is already queued.
+        """
+        with self._lock:
+            ticket = self._require(ticket_id)
+            if (
+                token in ticket.queued_reply_tokens
+                or token in ticket.accepted_send_tokens
+            ):
+                return False
+            self._require_no_queued_reply(ticket)
+            if ticket.state != STATE_IN_PROGRESS or ticket.state_changed_at != turn:
+                raise ValueError(f"Ticket {ticket_id} is no longer running that turn")
+            update = self._draft_update(ticket, draft_text, answers, notes)
+            update["queued_reply"] = QueuedReply(
+                body=body, token=token, model=model, set_model=set_model
+            )
+            update["queued_reply_tokens"] = [*ticket.queued_reply_tokens, token][
+                -_MAX_SEND_TOKENS:
+            ]
+            updated = ticket.model_copy(update=update)
+            self._persist(updated)
+            self._tickets[ticket_id] = updated
+            return True
+
+    def cancel_queued_reply(self, ticket_id: str, token: str) -> bool:
+        """Drop the queued reply named *token*, leaving the draft to edit.
+
+        Returns ``False`` when it is no longer queued, which includes a reply
+        that has already been delivered.
+        """
+        with self._lock:
+            ticket = self._require(ticket_id)
+            if ticket.queued_reply is None or ticket.queued_reply.token != token:
+                return False
+            updated = ticket.model_copy(update={"queued_reply": None})
+            self._persist(updated)
+            self._tickets[ticket_id] = updated
+            return True
+
+    def finish_turn(self, ticket_id: str, *, turn: str) -> TurnEnd:
+        """Move the ticket of a successful *turn* to Needs Input.
+
+        Call this only after the turn's final reply is posted.  A queued reply
+        becomes a human comment in the same write as the move, so a reply is
+        either delivered or refused by ``queue_reply``, never dropped between
+        the two, and it is delivered at most once.  Does nothing when the
+        ticket is no longer in *turn*.
+        """
+        with self._lock:
+            ticket = self._require(ticket_id)
+            if ticket.state != STATE_IN_PROGRESS or ticket.state_changed_at != turn:
+                return TurnEnd.unhandled
+            queued = ticket.queued_reply
+            moved = ticket.model_copy(
+                update=self._state_change(STATE_NEEDS_INPUT, _iso_now())
+            )
+            if queued is None:
+                self._persist(moved)
+                self._tickets[ticket_id] = moved
+                return TurnEnd.finished
+            self._append_human_reply(
+                moved,
+                queued.body,
+                token=queued.token,
+                consume_composer=True,
+                model=queued.model,
+                set_model=queued.set_model,
+                delivered_from_queue=True,
+            )
+            return TurnEnd.delivered
 
     def set_title_if_empty(self, ticket_id: str, title: str) -> bool:
         """Store *title* only while the ticket still has no title of its own.
@@ -3050,6 +3228,21 @@ class LocalTicketStore:
             self._persist(updated)
             self._tickets[ticket_id] = updated
 
+    @staticmethod
+    def _state_change(state: str, now: str) -> dict[str, Any]:
+        """Return the fields of a real state change.
+
+        Leaving the stint a reply was queued in releases it, so that stopped,
+        failed and abandoned turns keep the draft without sending it, whichever
+        caller moved the ticket.
+        """
+        return {
+            "state": state,
+            "state_changed_at": now,
+            "updated_at": now,
+            "queued_reply": None,
+        }
+
     def set_state(self, ticket_id: str, state: str) -> None:
         """Move *ticket_id* to *state*.
 
@@ -3071,9 +3264,7 @@ class LocalTicketStore:
             if ticket.state == state:
                 return
             now = _iso_now()
-            updated = ticket.model_copy(
-                update={"state": state, "state_changed_at": now, "updated_at": now}
-            )
+            updated = ticket.model_copy(update=self._state_change(state, now))
             self._persist(updated)
             self._tickets[ticket_id] = updated
 
@@ -3129,9 +3320,7 @@ class LocalTicketStore:
             if ticket.state == state:
                 return False
             now = _iso_now()
-            updated = ticket.model_copy(
-                update={"state": state, "state_changed_at": now, "updated_at": now}
-            )
+            updated = ticket.model_copy(update=self._state_change(state, now))
             self._persist(updated)
             self._tickets[ticket_id] = updated
             return True
@@ -3447,24 +3636,62 @@ class LocalTracker:
             )
             return
         logger.info("Transitioned %s to '%s'", id, state)
-        if target is TransitionTarget.needs_input and self.webpush is not None:
-            # A human actively watching this ticket's page does not need a
-            # phone notification.  A stale or absent signal sends normally.
-            if self._presence is not None and self._presence.is_active(id):
-                logger.info(
-                    "Skipping the Needs Input notification for %s: its page is "
-                    "being viewed",
-                    id,
-                )
-                return
-            ticket = self.store.get(id)
-            if ticket is not None:
-                publish_needs_input_push(
-                    self.webpush,
-                    ticket_id=ticket.id,
-                    body=f"{ticket.identifier}: {display_title(ticket)}",
-                    public_url=self._public_url,
-                )
+        if target is TransitionTarget.needs_input:
+            self._notify_needs_input(id)
+
+    def current_turn(self, id: str) -> str | None:
+        ticket = self.store.get(id)
+        if ticket is None or ticket.state != STATE_IN_PROGRESS:
+            return None
+        return ticket.state_changed_at
+
+    def finish_turn(self, id: str, turn: str | None) -> TurnEnd:
+        if turn is None:
+            return TurnEnd.unhandled
+        outcome = self.store.finish_turn(id, turn=turn)
+        # A delivered reply starts the next turn at once, so there is nothing
+        # for the human to be called back for.
+        if outcome is TurnEnd.finished:
+            self._notify_needs_input(id)
+        return outcome
+
+    def delivered_reply_anchor(self, id: str, last_seen: str | None) -> str | None:
+        ticket = self.store.get(id)
+        if ticket is None:
+            raise TrackerNotFoundError(f"Ticket not found: {id}")
+        ids = [comment.id for comment in ticket.comments]
+        if last_seen is not None and last_seen not in ids:
+            return None
+        start = 0 if last_seen is None else ids.index(last_seen) + 1
+        anchor: str | None = None
+        latest_reply: str | None = None
+        for comment in ticket.comments[start:]:
+            if is_agent_kind(comment.kind):
+                latest_reply = comment.id
+            elif comment.delivered_from_queue:
+                anchor = latest_reply
+        return anchor
+
+    def _notify_needs_input(self, id: str) -> None:
+        if self.webpush is None:
+            return
+        # A human actively watching this ticket's page does not need a phone
+        # notification.  A stale or absent signal sends normally.
+        if self._presence is not None and self._presence.is_active(id):
+            logger.info(
+                "Skipping the Needs Input notification for %s: its page is "
+                "being viewed",
+                id,
+            )
+            return
+        ticket = self.store.get(id)
+        if ticket is not None:
+            publish_needs_input_push(
+                self.webpush,
+                ticket_id=ticket.id,
+                body=f"{ticket.identifier}: {display_title(ticket)}",
+                public_url=self._public_url,
+            )
 
     def is_still_triggered(self, issue: Issue) -> bool:
         return issue.state in TRIGGERED_STATES

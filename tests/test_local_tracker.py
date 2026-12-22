@@ -35,6 +35,7 @@ from symphony_linear.local_tracker import (
     ProjectConflictError,
     LocalTracker,
     QuestionAnswer,
+    QueuedReplyError,
     ReplyAnswers,
     ReplyNote,
     ReplyNotes,
@@ -54,6 +55,7 @@ from symphony_linear.tracker import (
     TrackerError,
     TrackerNotFoundError,
     TransitionTarget,
+    TurnEnd,
     is_bot_comment,
     model_for_issue,
 )
@@ -3534,3 +3536,113 @@ class TestIssueUpdatedAt:
         )
         winner = max(issues.values(), key=lambda issue: issue.updated_at)
         assert winner.id == newer
+
+
+class TestQueuedReply:
+    def _queue(
+        self, store: LocalTicketStore, ticket_id: str, token: str = "queue-1"
+    ) -> bool:
+        ticket = store.get(ticket_id)
+        assert ticket is not None
+        return store.queue_reply(
+            ticket_id,
+            "> note\n\nnext",
+            token=token,
+            turn=ticket.state_changed_at,
+            draft_text="next",
+        )
+
+    def test_survives_a_restart_and_delivers_once(
+        self, tracker: LocalTracker, tmp_path: Path
+    ) -> None:
+        ticket_id = _new_triggered(tracker)
+        upload = tracker.store.new_upload(ticket_id, "a.txt", target="reply")
+        upload.path.write_bytes(b"a")
+        tracker.store.register_file(upload, 1)
+        assert self._queue(tracker.store, ticket_id)
+
+        store = LocalTracker(tmp_path).store
+        ticket = store.get(ticket_id)
+        assert ticket is not None
+        turn = ticket.state_changed_at
+        assert store.finish_turn(ticket_id, turn=turn) is TurnEnd.delivered
+        assert store.finish_turn(ticket_id, turn=turn) is TurnEnd.unhandled
+        delivered = store.get(ticket_id)
+        assert delivered is not None
+        assert delivered.state == STATE_NEEDS_INPUT
+        [comment] = delivered.comments
+        assert comment.body == "> note\n\nnext"
+        assert comment.kind is None
+        assert [file.name for file in comment.files] == [upload.name]
+        assert delivered.reply_draft == ""
+        assert delivered.pending_files == []
+        assert not self._queue(store, ticket_id)
+
+    def test_frozen_composer_refuses_changes_until_cancelled(
+        self, tracker: LocalTracker
+    ) -> None:
+        store = tracker.store
+        ticket_id = _new_triggered(tracker)
+        upload = store.new_upload(ticket_id, "a.txt", target="reply")
+        upload.path.write_bytes(b"a")
+        store.register_file(upload, 1)
+        late = store.new_upload(ticket_id, "late.txt", target="reply")
+        late.path.write_bytes(b"b")
+        self._queue(store, ticket_id)
+
+        with pytest.raises(QueuedReplyError):
+            store.set_reply_draft(ticket_id, "stale tab")
+        with pytest.raises(QueuedReplyError):
+            store.delete_file(ticket_id, upload.name, target="reply")
+        with pytest.raises(QueuedReplyError):
+            store.register_file(late, 1)
+        with pytest.raises(QueuedReplyError):
+            self._queue(store, ticket_id, "queue-2")
+        assert not store.cancel_queued_reply(ticket_id, "queue-2")
+        assert store.cancel_queued_reply(ticket_id, "queue-1")
+        assert not self._queue(store, ticket_id)
+
+        ticket = store.get(ticket_id)
+        assert ticket is not None
+        assert ticket.queued_reply is None
+        assert ticket.reply_draft == "next"
+        assert [file.name for file in ticket.pending_files] == [upload.name]
+
+    def test_leaving_the_turn_keeps_the_draft_and_refuses_the_old_turn(
+        self, tracker: LocalTracker
+    ) -> None:
+        store = tracker.store
+        ticket_id = _new_triggered(tracker)
+        first = store.get(ticket_id)
+        assert first is not None
+        self._queue(store, ticket_id)
+
+        tracker.transition_to(ticket_id, TransitionTarget.needs_input)
+        tracker.transition_to(ticket_id, TransitionTarget.in_progress)
+
+        ticket = store.get(ticket_id)
+        assert ticket is not None
+        assert ticket.queued_reply is None
+        assert ticket.reply_draft == "next"
+        with pytest.raises(ValueError):
+            store.queue_reply(
+                ticket_id,
+                "old",
+                token="queue-2",
+                turn=first.state_changed_at,
+                draft_text="old",
+            )
+        self._queue(store, ticket_id, "queue-3")
+        outcome = store.finish_turn(ticket_id, turn=first.state_changed_at)
+        assert outcome is TurnEnd.unhandled
+
+    def test_send_may_reuse_the_token_of_a_cancelled_queue(
+        self, tracker: LocalTracker
+    ) -> None:
+        store = tracker.store
+        ticket_id = _new_triggered(tracker)
+        self._queue(store, ticket_id)
+        store.cancel_queued_reply(ticket_id, "queue-1")
+        tracker.transition_to(ticket_id, TransitionTarget.needs_input)
+
+        assert store.add_human_comment_once(ticket_id, "next", token="queue-1")

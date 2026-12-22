@@ -1043,6 +1043,41 @@
     notifyEditingChange();
   }
 
+  /* Another tab's comment consumed the composer while this page holds notes of
+   * its own: drop only the notes that comment carried, and save the rest again,
+   * because the server cleared the whole stored list with it. */
+  function consume(body) {
+    var sent = body + "\n\n";
+    var kept = notes.filter(function (note) {
+      var quote = formatQuote(note.quote);
+      var block = note.text ? quote + "\n\n" + note.text : quote;
+      return sent.indexOf(block + "\n\n") === -1;
+    });
+    notes.forEach(function (note) {
+      if (kept.indexOf(note) !== -1) {
+        return;
+      }
+      /* The open edit may be newer than what was sent, so it stays, as a new
+       * note: only the saved version is retired. */
+      if (editing && editing.noteId === note.id) {
+        editing.noteId = null;
+        editing.card = null;
+      }
+      if (note.el && note.el.parentNode) {
+        note.el.parentNode.removeChild(note.el);
+      }
+    });
+    notes = kept;
+    paintHighlights();
+    if (kept.length) {
+      notifyChange();
+      return;
+    }
+    changed = false;
+    updateCount();
+    notifyEditingChange();
+  }
+
   /* Send commits an open editor before it builds the body.  A non-empty new
    * or existing note is saved; an empty new note is cancelled, and an existing
    * note emptied keeps the text it had, which is what Cancel does. */
@@ -1095,6 +1130,7 @@
       );
     },
     clear: clear,
+    consume: consume,
     commitOpenEditor: commitOpenEditor,
     setLocked: setLocked,
     /* An open editor holds text that is in neither the draft nor a note yet,

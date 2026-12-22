@@ -35,6 +35,7 @@ from symphony_linear.tracker import (
     ReplyMetadata,
     TrackerError,
     TransitionTarget,
+    TurnEnd,
     normalise_content_type,
 )
 
@@ -1049,6 +1050,15 @@ class GitHubTracker:
     # ------------------------------------------------------------------
     # Tracker protocol — State checks
     # ------------------------------------------------------------------
+
+    def current_turn(self, id: str) -> str | None:
+        return None
+
+    def finish_turn(self, id: str, turn: str | None) -> TurnEnd:
+        return TurnEnd.unhandled
+
+    def delivered_reply_anchor(self, id: str, last_seen: str | None) -> str | None:
+        return None
 
     def is_still_triggered(self, issue: Issue) -> bool:
         """Return ``True`` if *issue* should remain tracked by the daemon.

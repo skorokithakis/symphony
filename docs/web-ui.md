@@ -143,7 +143,7 @@ Tickets are in one of six fixed states:
 | State | What it means | Actions |
 |---|---|---|
 | Draft | an idea in the editor; nothing has run | Start, Discard |
-| In Progress | the agent is working | Stop |
+| In Progress | the agent is working | Stop; [Send after finish](#send-after-finish) once you have written something |
 | Needs Input | the agent has replied and is waiting for you | Send, Done, Park and, for a ticket with a project, Send to QA in the Change state menu; Retry in the newest error alert (after a failed turn) |
 | QA | your `.symphony/serve` script is running | Send, Done, Park and Back to Needs Input in the Change state menu |
 | Parked | set aside for later; the daemon has stopped working on it | Reopen |
@@ -266,6 +266,23 @@ sending resumes the agent, which pulls the ticket out of QA. On the next tick
 the daemon stops the serve and runs the repo's `.symphony/stop` script, if
 there is one.
 
+### Send after finish
+
+While the ticket is In Progress and the composer holds something to send (text,
+question answers or notes), an arrow appears beside **Stop**. Its one item,
+**Send after finish**, queues the reply to be posted when the running turn
+succeeds. Attachments go with it, but files alone are not enough to send.
+
+<img src="images/queued-mobile.png" alt="A queued reply above the composer toolbar on a phone" width="390">
+
+The composer then shows the reply as it will be posted, marked **Queued**, and
+cannot be edited, in this tab or any other, until you press **Cancel**, which
+gives you the draft back. A ticket holds one queued reply, and it survives
+closing or reloading the page. A tab that still holds text or notes the queued
+reply does not carry keeps them, hidden while the reply waits. If the turn does
+not succeed (it fails, or you press **Stop**), nothing is sent and the draft
+becomes editable again.
+
 When a turn fails, or the ticket's workspace cannot be prepared, the ticket
 returns to Needs Input with an error comment. A failed `.symphony/setup` on a
 new ticket is the exception: the agent's first turn runs anyway, with the error
@@ -281,7 +298,7 @@ top-level `models:` map (the same control the editor has, and it is absent when
 no aliases are configured). The choice is sent with Send and with Retry and
 stored on the ticket, so it applies from the next turn; changing it does not
 interrupt a turn that is already running, and like Send it is unavailable while
-the agent works. Choosing **Default** returns the ticket to no override; if it
+the agent works; a queued reply carries the choice the dropdown shows. Choosing **Default** returns the ticket to no override; if it
 had started a turn on an override, the next turn sends the learned agent
 default explicitly instead of leaving the session on the old model (see
 [Models](#models)). The Details panel shows the model currently stored on the

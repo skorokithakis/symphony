@@ -23,6 +23,7 @@ from urllib.parse import unquote
 from pydantic import ValidationError
 
 from symphony_linear.local_tracker import (
+    QueuedReplyError,
     STATE_DRAFT,
     TARGET_DESCRIPTION,
     UPLOAD_TARGETS,
@@ -50,6 +51,7 @@ from symphony_linear.webui.ticket import (
     DRAFT_TEXT_STATES,
     MAX_TOKEN_LENGTH,
     RETRY_BODY,
+    queue_snapshot,
     retry_allowed,
     snapshot,
     state_action_target,
@@ -293,7 +295,31 @@ def api_ticket(request: Request) -> Response:
             steps_cursor = (turn, int(raw_step))
         except ValueError:
             steps_cursor = None
-    return _json(snapshot(request, ticket, after, steps_cursor))
+    shown_queue_token = request.query.get("queued", [""])[0]
+    return _json(snapshot(request, ticket, after, steps_cursor, shown_queue_token))
+
+
+def _composer_snapshots(
+    payload: dict[str, Any],
+) -> tuple[ReplyAnswers | None, ReplyNotes | None] | Response:
+    """Return the card answers and notes in *payload*, or a refusal."""
+    answers: ReplyAnswers | None = None
+    if "answers" in payload:
+        try:
+            answers = ReplyAnswers.model_validate(payload["answers"])
+        except ValidationError:
+            return _error("Bad request.", status=400)
+        if len(answers.model_dump_json()) > _MAX_DRAFT_CHARS:
+            return _error("The draft is too long.", status=413)
+    notes: ReplyNotes | None = None
+    if "notes" in payload:
+        try:
+            notes = ReplyNotes.model_validate(payload["notes"])
+        except ValidationError:
+            return _error("Bad request.", status=400)
+        if len(notes.model_dump_json()) > _MAX_DRAFT_CHARS:
+            return _error("The draft is too long.", status=413)
+    return answers, notes
 
 
 def api_draft_text(request: Request) -> Response:
@@ -319,23 +345,14 @@ def api_draft_text(request: Request) -> Response:
     text = _text(payload, "text")
     if len(text) > _MAX_DRAFT_CHARS:
         return _error("The draft is too long.", status=413)
-    answers: ReplyAnswers | None = None
-    if "answers" in payload:
-        try:
-            answers = ReplyAnswers.model_validate(payload["answers"])
-        except ValidationError:
-            return _error("Bad request.", status=400)
-        if len(answers.model_dump_json()) > _MAX_DRAFT_CHARS:
-            return _error("The draft is too long.", status=413)
-    notes: ReplyNotes | None = None
-    if "notes" in payload:
-        try:
-            notes = ReplyNotes.model_validate(payload["notes"])
-        except ValidationError:
-            return _error("Bad request.", status=400)
-        if len(notes.model_dump_json()) > _MAX_DRAFT_CHARS:
-            return _error("The draft is too long.", status=413)
-    updated = request.app.store.set_reply_draft(ticket.id, text, answers, notes)
+    snapshots = _composer_snapshots(payload)
+    if isinstance(snapshots, Response):
+        return snapshots
+    answers, notes = snapshots
+    try:
+        updated = request.app.store.set_reply_draft(ticket.id, text, answers, notes)
+    except QueuedReplyError:
+        return _error("A reply is queued; cancel it to edit.", status=409)
     response: dict[str, object] = {"saved_at": updated.reply_draft_saved_at}
     if notes is not None:
         # The store refuses the snapshot, and keeps the stored list, when a
@@ -417,6 +434,77 @@ def api_reply(request: Request) -> Response:
             "comment_id": comment.id if comment is not None else "",
         }
     )
+
+
+def api_queue_reply(request: Request) -> Response:
+    """Freeze the composer as the reply to send after the running turn.
+
+    ``turn`` is the one the page was showing, so a reply written for an ended
+    turn is refused instead of being queued on the next one.
+    """
+    ticket = _ticket(request)
+    if ticket is None:
+        return _error("Ticket not found.", status=404)
+    payload = _body(request)
+    if payload is None:
+        return _error("Bad request.", status=400)
+    body = _text(payload, "body").strip()
+    token = _text(payload, "token").strip()
+    if not body or not token or len(token) > MAX_TOKEN_LENGTH:
+        return _error("Write a reply first.", status=400)
+    draft = _text(payload, "draft")
+    if len(draft) > _MAX_DRAFT_CHARS:
+        return _error("The draft is too long.", status=413)
+    snapshots = _composer_snapshots(payload)
+    if isinstance(snapshots, Response):
+        return snapshots
+    answers, notes = snapshots
+    set_model = "model" in payload
+    model = (
+        editor.model_from_form(request, {"model": [_text(payload, "model")]})
+        if set_model
+        else None
+    )
+    try:
+        request.app.store.queue_reply(
+            ticket.id,
+            body,
+            token=token,
+            turn=_text(payload, "turn"),
+            draft_text=draft,
+            answers=answers,
+            notes=notes,
+            model=model,
+            set_model=set_model,
+        )
+    except QueuedReplyError:
+        return _error("A reply is already queued.", status=409)
+    except ValueError:
+        return _error("The turn has ended. Send your reply instead.", status=409)
+    updated = request.app.store.get(ticket.id)
+    if updated is None:
+        return _error("Ticket not found.", status=404)
+    return _json(
+        {
+            **queue_snapshot(request, updated),
+            "queued_delivered": request.app.store.token_accepted(ticket.id, token)
+            and updated.queued_reply is None,
+        }
+    )
+
+
+def api_cancel_queued_reply(request: Request) -> Response:
+    """Drop the queued reply the page names, leaving the draft to edit."""
+    ticket = _ticket(request)
+    if ticket is None:
+        return _error("Ticket not found.", status=404)
+    payload = _body(request)
+    if payload is None:
+        return _error("Bad request.", status=400)
+    token = _text(payload, "token").strip()
+    if not token:
+        return _error("Bad request.", status=400)
+    return _json({"cancelled": request.app.store.cancel_queued_reply(ticket.id, token)})
 
 
 def api_retry(request: Request) -> Response:

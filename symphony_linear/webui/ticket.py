@@ -334,6 +334,12 @@ class TicketPage:
     composer_model: str = ""
     composer_emoji: dict[str, str] = field(default_factory=dict)
     retry: bool = False
+    #: Names the running turn when queuing a reply for it.
+    turn: str = ""
+    #: Empty when nothing is queued.
+    queued_token: str = ""
+    #: The queued reply's rendered body, the only other value marked safe.
+    queued_html: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -977,8 +983,30 @@ def page_for(
         composer_model=composer_model,
         composer_emoji=composer_markers,
         retry=retry,
+        turn=ticket.state_changed_at,
+        queued_token=ticket.queued_reply.token if ticket.queued_reply else "",
+        queued_html=(
+            render_markdown(ticket.queued_reply.body, copy_buttons=False)
+            if ticket.queued_reply
+            else ""
+        ),
     )
     return page
+
+
+def queue_snapshot(request: Request, ticket: LocalTicket) -> dict[str, object]:
+    """Describe the ticket's queued reply for the page script.
+
+    ``queued_draft`` is the composer text the queued reply froze, which is what
+    tells a page whether its own text went out with it.
+    """
+    page = page_for(request, ticket, include_entries=False)
+    return {
+        "turn": page.turn,
+        "queued_token": page.queued_token,
+        "queued_draft": ticket.reply_draft if page.queued_token else "",
+        "queued_html": render_macro("queued_reply", page),
+    }
 
 
 def step_view(step: TurnStep) -> StepView:
@@ -1003,6 +1031,7 @@ def snapshot(
     ticket: LocalTicket,
     after: str,
     steps_cursor: StepCursor | None = None,
+    shown_queue_token: str = "",
 ) -> dict[str, object]:
     """Build the poll response for a ticket page.
 
@@ -1018,9 +1047,10 @@ def snapshot(
     is the outline label of the entry when one exists.
 
     ``new_consuming_comment_ids`` names the comments in this delta that
-    consumed the composer.  The page clears its in-memory notes when one is not
-    its own committed Send, because the store has already cleared the notes
-    that Send carried; a Retry or agent-API reply leaves them alone.
+    consumed the composer, and ``new_consuming_bodies`` maps each to its body.
+    The page drops what those bodies carried when one is not its own committed
+    Send, because the store has already cleared it; a Retry or agent-API reply
+    leaves the composer alone.
     """
     # Header data only: rendering the whole thread here and then throwing it
     # away to render the delta again is the poll's dominant cost.
@@ -1069,7 +1099,14 @@ def snapshot(
     # the poll rendered already carries the first-line fallback.
     reply = newest_agent_reply_in(ticket.comments)
     reply_summary = (reply.summary or "").strip() if reply else ""
+    queued_token = ticket.queued_reply.token if ticket.queued_reply else ""
     return {
+        **queue_snapshot(request, ticket),
+        # Whether the queued reply the page is showing was posted, as opposed
+        # to cancelled or released by a turn that did not succeed.
+        "queued_delivered": bool(shown_queue_token)
+        and shown_queue_token != queued_token
+        and request.app.store.token_accepted(ticket.id, shown_queue_token),
         "entries_html": "".join(
             render_macro("entry", entry) for entry in newer_entries
         ),
@@ -1077,6 +1114,9 @@ def snapshot(
         "new_consuming_comment_ids": [
             comment.id for comment in newer if comment.consumed_composer
         ],
+        "new_consuming_bodies": {
+            comment.id: comment.body for comment in newer if comment.consumed_composer
+        },
         "title": page.title,
         "page_title": page.page_title,
         # The Details row shows the stored model, which a Send can change.

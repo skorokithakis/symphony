@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import composer_actions, dock, entry, needs_input_dot, pending_files, push_bell, saved_indicator, state_forms, state_menu, state_tag, steps_block, voice_link, working %}
+{% from "_macros.html" import composer_actions, dock, entry, needs_input_dot, pending_files, push_bell, queued_reply, saved_indicator, state_forms, state_menu, state_tag, steps_block, voice_link, working %}
 
 {% block title %}{{ page.ticket.id }} · {{ page.title }} · Symphony{% endblock %}
 
@@ -17,6 +17,9 @@
       data-api-state="/api/tickets/{{ page.ticket.id }}/state"
       data-api-reply="/api/tickets/{{ page.ticket.id }}/reply"
       data-api-retry="/api/tickets/{{ page.ticket.id }}/retry"
+      data-api-queue="/api/tickets/{{ page.ticket.id }}/queue"
+      data-turn="{{ page.turn }}"
+      data-queued-token="{{ page.queued_token }}"
       data-api-draft="/api/tickets/{{ page.ticket.id }}/draft"
       data-api-upload="/api/tickets/{{ page.ticket.id }}/files"
       data-retry-flag="{{ 1 if page.retry else 0 }}"
@@ -92,7 +95,7 @@
   </div>
 
   {% if page.has_composer %}
-  <form class="composer" id="composer" method="post" action="/tickets/{{ page.ticket.id }}/reply">
+  <form class="composer{% if page.queued_token %} is-queued{% endif %}" id="composer" method="post" action="/tickets/{{ page.ticket.id }}/reply">
     <p class="drop">Drop files to attach<small>Any file type, up to 50 MB each</small></p>
     <button class="jump" type="button" id="jump" hidden>Jump to latest<svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8l5 5 5-5"></path></svg></button>
     <input type="hidden" name="token" value="{{ page.token }}">
@@ -101,6 +104,7 @@
     <p class="note-count" id="note-count" hidden></p>
     <label class="sr" for="reply">Reply</label>
     <textarea data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" id="reply" name="body" rows="3" required placeholder="Write a reply. You can also write notes while the agent works.">{% if page.reply_draft.startswith("\n") %}&#10;{% endif %}{{ page.reply_draft }}</textarea>
+    <div class="queued" id="queued">{{ queued_reply(page) }}</div>
     <div class="composer-foot">
       <div class="composer-tools">
         <input class="sr" id="composer-file" type="file" multiple tabindex="-1" aria-label="Attach files">

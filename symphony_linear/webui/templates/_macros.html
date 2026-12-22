@@ -264,13 +264,27 @@
 {% endif %}
 {%- endmacro %}
 
+{# The queued reply, frozen above the composer's toolbar while a turn runs. #}
+{% macro queued_reply(page) -%}
+{% if page.queued_token %}
+<div class="md queued-body" tabindex="0" aria-label="Queued reply">{{ page.queued_html|safe }}</div>
+<p class="queued-state"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3a7 7 0 100 14 7 7 0 000-14zM10 6v4l3 2"></path></svg><span role="status">Queued</span><button class="link-btn" type="button" id="queued-cancel">Cancel</button></p>
+{% endif %}
+{%- endmacro %}
+
 {% macro composer_actions(page) -%}
   {% if page.ticket.state == "In Progress" %}
   {# Stop takes Send's place and its primary styling while a turn runs.  Send
      is absent rather than disabled: a turn has to end before a reply can be
      posted, and the page script reads this absence as the disabled state. #}
   {{ send_reason() }}
-  <button class="btn btn--primary" type="submit" form="ticket-state-stop" id="act-stop" data-shortcut="sn" data-shortcut-key="n" title="Stop (s n)"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 6h8v8H6z"></path></svg>Stop</button>
+  {# The arrow appears once the composer holds something to send; the page
+     script decides, because only it knows the unsaved text. #}
+  <span class="split">
+    <button class="btn btn--primary" type="submit" form="ticket-state-stop" id="act-stop" data-shortcut="sn" data-shortcut-key="n" title="Stop (s n)"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 6h8v8H6z"></path></svg>Stop</button>
+    <button class="btn btn--primary queue-arrow" type="button" id="queue-arrow" aria-haspopup="menu" aria-expanded="false" aria-controls="queue-menu" aria-label="Send options" title="Send options" hidden><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8l5 5 5-5"></path></svg></button>
+    <span class="queue-menu" id="queue-menu" role="menu" aria-labelledby="queue-arrow" hidden><button class="btn menu-item" type="button" role="menuitem" id="queue-send">Send after finish</button></span>
+  </span>
   {% else %}
   {{ send_reason() }}
   <button class="btn btn--primary" type="submit" id="act-send" title="Send (Ctrl+Enter)">Send</button>

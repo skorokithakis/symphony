@@ -3,7 +3,8 @@
  *
  * Two rules this file must never break:
  *  - a poll may append entries and replace the action bar, but it must never
- *    write into the reply textarea;
+ *    write into the reply textarea, except while a queued reply has frozen the
+ *    composer or once that reply has been sent;
  *  - an entry that scrolls in while the reader is scrolled up is announced
  *    with the .jump control, not scrolled into view.  A successful Send or
  *    Retry is the exception: the user acted, so the page goes to the bottom. */
@@ -72,6 +73,7 @@
           return false;
         },
         clear: function () {},
+        consume: function () {},
         commitOpenEditor: function () {
           return false;
         },
@@ -87,6 +89,8 @@
   var retryUrl = main.getAttribute("data-api-retry");
   var draftUrl = main.getAttribute("data-api-draft");
   var uploadBase = main.getAttribute("data-api-upload");
+  var queueUrl = main.getAttribute("data-api-queue");
+  var queuedEl = document.getElementById("queued");
 
   var baseTitle = document.title.replace(/^\(\d+\)\s*/, "");
   var lastCommentId = thread.getAttribute("data-last-comment-id") || "";
@@ -169,6 +173,25 @@
    * autosave), but a reload must still not cut one off; see the reload check
    * at the end of the file. */
   var stateActionsInFlight = 0;
+
+  var turn = main.getAttribute("data-turn") || "";
+  /* Set by a change made on this page that no comment has carried yet.  Such a
+   * tab keeps its text and notes when another tab queues or sends a reply. */
+  var editedHere = false;
+  /* The queued reply this page shows, with the composer text it froze.  It is
+   * "unconfirmed" after a failed queue request, until a poll says what the
+   * server did with the token; nothing may be written before then. */
+  var queued =
+    reply && main.getAttribute("data-queued-token")
+      ? { token: main.getAttribute("data-queued-token"), draft: reply.value }
+      : null;
+  /* The token of this page's latest queue request, which tells its own queued
+   * reply, seen through a poll after a lost response, from another tab's. */
+  var requestedQueueToken = "";
+  /* Bumped when a queue or cancel request ends, so that the queue fields of a
+   * poll issued before it are not applied over its result. */
+  var queueVersion = 0;
+  var cancellingQueue = false;
 
   /* ---------- scroll ---------- */
 
@@ -585,6 +608,8 @@
   /* ---------- the reply draft ---------- */
 
   function scheduleDraft() {
+    syncQueueControls();
+    editedHere = true;
     draftDirty = true;
     window.clearTimeout(draftTimer);
     draftTimer = window.setTimeout(saveDraft, DRAFT_INTERVAL);
@@ -597,7 +622,8 @@
    * it failed, which app.js's flush hook uses to stay on the page. */
   function saveDraft() {
     window.clearTimeout(draftTimer);
-    if (!reply || !draftDirty) {
+    // The server refuses draft changes while a reply is queued.
+    if (!reply || !draftDirty || queued) {
       return Promise.resolve(true);
     }
     if (sending) {
@@ -695,6 +721,10 @@
       if (!draftDirty) {
         return true;
       }
+      // A queued reply refuses the save, so this text cannot be flushed.
+      if (queued) {
+        return false;
+      }
       return saveDraft().then(function (saved) {
         return saved ? step() : false;
       });
@@ -781,6 +811,259 @@
     return Boolean(element.closest("[contenteditable]"));
   }
 
+  /* The comment a Send of the composer posts: answers first, then the notes in
+   * reading order, then what the human typed.  questions.js's comment(text)
+   * appends the text itself, so it is asked for its blocks alone and the order
+   * is assembled here. */
+  function assembleBody(text) {
+    return [questionCards.comment(""), noteCards.comment(), text]
+      .filter(function (part) {
+        return part.trim();
+      })
+      .join("\n\n");
+  }
+
+  /* ---------- the queued reply ---------- */
+
+  function queueMenu() {
+    return document.getElementById("queue-menu");
+  }
+
+  function setQueueMenu(open) {
+    var menu = queueMenu();
+    var arrow = document.getElementById("queue-arrow");
+    if (!menu || !arrow) {
+      return;
+    }
+    menu.hidden = !open;
+    arrow.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function syncQueueControls() {
+    var arrow = document.getElementById("queue-arrow");
+    if (!arrow || !reply) {
+      return;
+    }
+    arrow.hidden =
+      Boolean(queued) ||
+      !(
+        reply.value.trim() ||
+        questionCards.comment("").trim() ||
+        noteCards.canSend()
+      );
+    arrow.disabled = uploadBusy || sending;
+    if (arrow.hidden || arrow.disabled) {
+      setQueueMenu(false);
+    }
+  }
+
+  function lockComposer(locked) {
+    reply.readOnly = locked;
+    var microphone = composer.querySelector("[data-dictation]");
+    if (microphone) {
+      microphone.disabled = locked;
+    }
+    if (uploader) {
+      uploader.setLocked(locked);
+    }
+    questionCards.setLocked(locked);
+    noteCards.setLocked(locked);
+  }
+
+  /* Show the queued reply, or give the composer back when *next* is null. */
+  function showQueued(next, html) {
+    queued = next;
+    composer.classList.toggle("is-queued", Boolean(next));
+    if (html !== undefined) {
+      queuedEl.innerHTML = html;
+    }
+    lockComposer(Boolean(next));
+    applyBusyState();
+  }
+
+  /* The queued reply became a comment, and the server consumed the composer
+   * with it.  Text typed here that did not go out with it is kept. */
+  function consumeQueued() {
+    if (reply.value === queued.draft) {
+      reply.value = "";
+      draftDirty = false;
+      editedHere = false;
+      Sym.hideSaved("saved");
+    } else {
+      draftDirty = true;
+    }
+    Sym.clearError();
+    if (pendingList) {
+      pendingList.innerHTML = "";
+      pendingList.hidden = true;
+    }
+    queuedEl.innerHTML = "";
+  }
+
+  /* *data* carries the server's queue fields, from a poll or from this page's
+   * own queue request. */
+  function applyQueue(data) {
+    var token = data.queued_token;
+    turn = data.turn;
+    if (queued && queued.token === token && !queued.unconfirmed) {
+      return;
+    }
+    if (data.queued_delivered && queued) {
+      consumeQueued();
+    }
+    if (!token) {
+      if (queued) {
+        showQueued(null, "");
+      }
+      return;
+    }
+    /* Another tab's queued reply changed the files, answers and notes too, so
+     * only a fresh page shows exactly what was frozen.  A page holding text or
+     * notes of its own stays, or the reload would drop them. */
+    var own = token === requestedQueueToken;
+    var keepsLocal =
+      !own &&
+      editedHere &&
+      ((reply.value !== "" && reply.value !== data.queued_draft) ||
+        noteCards.count() > 0 ||
+        noteCards.isEditing());
+    if (!own && !keepsLocal && canReload()) {
+      window.location.reload();
+      return;
+    }
+    if (keepsLocal) {
+      draftDirty = reply.value !== data.queued_draft || noteCards.count() > 0;
+    } else if (!draftDirty || reply.value === data.queued_draft) {
+      reply.value = data.queued_draft;
+      draftDirty = false;
+    }
+    Sym.clearError();
+    showQueued({ token: token, draft: data.queued_draft }, data.queued_html);
+  }
+
+  function queueReply() {
+    setQueueMenu(false);
+    if (sending || queued) {
+      return;
+    }
+    var finishing =
+      typeof Sym.finishDictation === "function" ? Sym.finishDictation() : null;
+    if (!finishing) {
+      submitQueue();
+      return;
+    }
+    sending = true;
+    applyBusyState();
+    sendInFlight = finishing.then(
+      function () {
+        sending = false;
+        sendInFlight = null;
+        applyBusyState();
+        submitQueue();
+      },
+      function () {
+        sending = false;
+        sendInFlight = null;
+        applyBusyState();
+      }
+    );
+  }
+
+  function submitQueue() {
+    if (uploadBusy) {
+      Sym.showError("Files are still uploading.");
+      return;
+    }
+    noteCards.commitOpenEditor();
+    var text = reply.value;
+    var body = assembleBody(text);
+    if (!body.trim()) {
+      Sym.showError("Write a reply first.");
+      reply.focus();
+      return;
+    }
+    requestedQueueToken = newSendToken();
+    var payload = {
+      body: body,
+      token: requestedQueueToken,
+      turn: turn,
+      draft: text,
+    };
+    var answers = questionCards.answers();
+    if (answers) {
+      payload.answers = answers;
+    }
+    var notes = noteCards.snapshot(lastCommentId);
+    if (notes) {
+      payload.notes = notes;
+    }
+    var model = chosenModel();
+    if (model !== null) {
+      payload.model = model;
+    }
+    sending = true;
+    lockComposer(true);
+    applyBusyState();
+    window.clearTimeout(draftTimer);
+    draftDirty = false;
+    draftQueued = false;
+    var wait = draftInFlight || Promise.resolve();
+    sendInFlight = wait
+      .then(function () {
+        return Sym.postJSON(queueUrl, payload);
+      })
+      .then(function (data) {
+        Sym.clearError();
+        if (data.queued_delivered) {
+          queued = { token: payload.token, draft: text };
+        }
+        applyQueue(data);
+      })
+      .catch(function (error) {
+        Sym.showError(error.message);
+        // The server may have taken the request, even delivered the reply.
+        queued = { token: payload.token, draft: text, unconfirmed: true };
+        draftDirty = true;
+      })
+      .finally(function () {
+        queueVersion += 1;
+        sending = false;
+        sendInFlight = null;
+        if (!queued) {
+          lockComposer(false);
+        }
+        applyBusyState();
+        if (draftDirty) {
+          saveDraft();
+        }
+        poll();
+      });
+  }
+
+  function cancelQueued() {
+    if (!queued || cancellingQueue) {
+      return;
+    }
+    cancellingQueue = true;
+    Sym.postJSON(queueUrl + "/cancel", { token: queued.token })
+      .then(function (data) {
+        Sym.clearError();
+        // A refusal means it was already sent or released; the poll says which.
+        if (data.cancelled && queued) {
+          showQueued(null, "");
+          reply.focus();
+        }
+      })
+      .catch(function (error) {
+        Sym.showError(error.message);
+      })
+      .finally(function () {
+        queueVersion += 1;
+        cancellingQueue = false;
+        poll();
+      });
+  }
+
   function applyBusyState() {
     /* Dictation owns the state actions and Retry: Send is what ends a
      * recording and posts the final text, so it keeps its own rule.  The poll
@@ -788,7 +1071,7 @@
      * every replacement and again whenever dictation.js reports a start or an
      * end, reading the buttons currently in the DOM rather than a snapshot. */
     var dictating = Sym.dictation.active;
-    var busy = uploadBusy || sending;
+    var busy = uploadBusy || sending || Boolean(queued && queued.unconfirmed);
     // The state actions are only ever gated by a recording: the server renders
     // them enabled, while Send, the one control with a server-side disabled
     // state, is skipped here and handled below.
@@ -817,6 +1100,7 @@
     document.querySelectorAll("[data-retry]").forEach(function (control) {
       control.disabled = busy || dictating;
     });
+    syncQueueControls();
     var reason = reasonElement();
     if (!reason) {
       return;
@@ -898,22 +1182,7 @@
      * keeps the text it had, which is what Cancel does. */
     noteCards.commitOpenEditor();
     var text = reply.value;
-    /* Answers first, then the notes in reading order, then what the human
-     * typed.  questions.js's comment(text) appends the text itself, so it is
-     * asked for its blocks alone and the order is assembled here. */
-    var parts = [];
-    var answersBody = questionCards.comment("");
-    if (answersBody.trim()) {
-      parts.push(answersBody);
-    }
-    var notesBody = noteCards.comment();
-    if (notesBody.trim()) {
-      parts.push(notesBody);
-    }
-    if (text.trim()) {
-      parts.push(text);
-    }
-    var body = parts.join("\n\n");
+    var body = assembleBody(text);
     if (!body.trim()) {
       Sym.showError("Write a reply first.");
       reply.focus();
@@ -982,6 +1251,7 @@
         // user to send again with the fresh token.
         var committed = data && data.duplicate ? firstText : text;
         if (reply.value === committed) {
+          editedHere = false;
           reply.value = "";
           Sym.hideSaved("saved");
         } else {
@@ -1325,7 +1595,32 @@
     });
   }
 
-  function apply(data) {
+  /* A comment this page did not post consumed the composer. */
+  function consumeElsewhere(body, hadEdits) {
+    // A daemon older than this script sends no bodies to compare with.
+    if (!hadEdits || body === undefined) {
+      noteCards.clear();
+      return;
+    }
+    noteCards.consume(body);
+    if (!reply || sending || queued) {
+      return;
+    }
+    var text = reply.value.trim();
+    if (!text) {
+      return;
+    }
+    if (body === text || body.endsWith("\n\n" + text)) {
+      reply.value = "";
+      draftDirty = false;
+      editedHere = false;
+    } else {
+      // The server dropped its copy with that comment.
+      scheduleDraft();
+    }
+  }
+
+  function apply(data, pollQueueVersion) {
     baseTitle = data.page_title || baseTitle;
     Sym.setTitle(baseTitle, data.needs_input_count || 0);
 
@@ -1488,6 +1783,10 @@
      * copy, so exactly that comment's id is skipped; another tab's Send still
      * clears.  Ids are remembered so a comment a poll rendered before the Send
      * response arrived is recognised as its own. */
+    var hadEdits = editedHere || noteCards.isEditing();
+    if (reply && !sending && pollQueueVersion === queueVersion) {
+      applyQueue(data);
+    }
     var consuming = data.new_consuming_comment_ids || [];
     consuming.forEach(function (commentId) {
       if (commentId) {
@@ -1501,9 +1800,10 @@
         skipConsumingId = "";
       }
     }
-    if (consuming.length) {
-      noteCards.clear();
-    }
+    consuming.forEach(function (commentId) {
+      var bodies = data.new_consuming_bodies || {};
+      consumeElsewhere(bodies[commentId], hadEdits);
+    });
     // A poll can append a reply the notes' stored comment ids name, so the
     // cards are placed again; an anchored note whose DOM has not changed is
     // left where it is.
@@ -1563,13 +1863,17 @@
       url +=
         "&turn=" + encodeURIComponent(stepsTurn) + "&step=" + stepsLast;
     }
+    if (queued) {
+      url += "&queued=" + encodeURIComponent(queued.token);
+    }
     if (pageActive()) {
       url += "&active=1";
     }
+    var pollQueueVersion = queueVersion;
     Sym.getJSON(url)
       .then(function (data) {
         Sym.showConn(false);
-        apply(data);
+        apply(data, pollQueueVersion);
         // The server is reachable again: flush a save that failed offline.
         retryDraft();
       })
@@ -1638,6 +1942,25 @@
      Type-to-reply is untouched: with the menu open a plain key still reaches
      app.js, which focuses the reply box as it does on any page. */
   document.addEventListener("click", function (event) {
+    if (event.target.closest("#queue-arrow")) {
+      var menu = queueMenu();
+      setQueueMenu(menu.hidden);
+      if (!menu.hidden) {
+        document.getElementById("queue-send").focus();
+      }
+      return;
+    }
+    if (event.target.closest("#queue-send")) {
+      queueReply();
+      return;
+    }
+    if (queueMenu() && !queueMenu().hidden) {
+      setQueueMenu(false);
+    }
+    if (event.target.closest("#queued-cancel")) {
+      cancelQueued();
+      return;
+    }
     if (event.target.closest("#state-menu-button")) {
       event.preventDefault();
       toggleStateMenu();
@@ -1650,6 +1973,12 @@
 
   document.addEventListener("keydown", function (event) {
     if (event.key !== "Escape") {
+      return;
+    }
+    if (queueMenu() && !queueMenu().hidden) {
+      event.preventDefault();
+      setQueueMenu(false);
+      document.getElementById("queue-arrow").focus();
       return;
     }
     var menu = document.getElementById("state-menu");
@@ -1722,10 +2051,15 @@
    * closes. */
   noteCards.onEditing = function () {
     questionCards.refresh();
+    syncQueueControls();
   };
   /* Cards are placed and their sections opened before the opening scroll, so
    * the page settles at the right place. */
   noteCards.refresh();
+  if (queued) {
+    showQueued(queued);
+  }
+  syncQueueControls();
   // The server already marked the initial newest error alert; this also
   // normalizes a page whose flag is false.
   syncRetry();
@@ -1741,7 +2075,7 @@
    * focus, and no failed upload waits to be retried (that file exists only in
    * its chip).  app.js asks again on every later response and on every poll,
    * so this becomes true on the first poll after the last of them settles. */
-  Sym.setCanReload(function () {
+  function canReload() {
     return (
       !draftDirty &&
       !draftInFlight &&
@@ -1756,7 +2090,8 @@
       !textFieldFocused() &&
       !(uploader && uploader.hasRetryableFailure())
     );
-  });
+  }
+  Sym.setCanReload(canReload);
 
   if (jump) {
     jump.addEventListener("click", scrollToBottom);

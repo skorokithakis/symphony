@@ -37,6 +37,7 @@ from symphony_linear.tracker import (
     TrackerNotFoundError,
     TrackerTransientError,
     TransitionTarget,
+    TurnEnd,
     is_bot_comment,
     model_for_issue,
 )
@@ -497,6 +498,8 @@ class Orchestrator:
         # nothing to replay).  In-memory by design: per-turn, and on restart
         # the map is empty, nothing warns, recovery behaves as today.
         self._turn_input_marker: dict[str, str | None] = {}
+        #: Tickets whose running task posted a queued reply, guarded by _task_lock.
+        self._delivered_replies: set[str] = set()
 
         # Active QA serve process (in-memory only; not persisted).
         self._active_serve: _ActiveServe | None = None
@@ -881,6 +884,21 @@ class Orchestrator:
         """
         tid = ticket_state.ticket_id
         if self._is_cancelled(tid):
+            return
+
+        anchor = self._tracker.delivered_reply_anchor(
+            tid, ticket_state.last_seen_comment_id
+        )
+        if anchor is not None:
+            # The turn finished and only its last state write was lost.  Make
+            # that write, so the next tick reads the delivered reply alone.
+            with self._state_lock:
+                ticket_state.last_seen_comment_id = anchor
+                ticket_state.status = TicketStatus.needs_input
+                ticket_state.interrupted_turns = 0
+                ticket_state.updated_at = _iso_now()
+                self._state.upsert(ticket_state)
+                self._state.save()
             return
 
         if ticket_state.interrupted_turns >= _MAX_INTERRUPTED_TURNS:
@@ -2345,6 +2363,8 @@ class Orchestrator:
                     self._turn_activity.clear(ticket_id)
                 self._active_tasks.pop(ticket_id, None)
                 self._turn_input_marker.pop(ticket_id, None)
+                delivered = ticket_id in self._delivered_replies
+                self._delivered_replies.discard(ticket_id)
             with self._subprocess_lock:
                 proc = self._subprocesses.get(ticket_id)
                 # A worker can return while its process is still alive after a
@@ -2353,6 +2373,10 @@ class Orchestrator:
                 if proc is None or self._process_stopped(proc):
                     self._subprocesses.pop(ticket_id, None)
                     self._cancelled.discard(ticket_id)
+            # Woken only now: a tick that ran while this task still held the
+            # ticket could not schedule the turn for the delivered reply.
+            if delivered:
+                self.wake()
 
     def _output_callback(self, ticket_id: str) -> Callable[[], None] | None:
         """Return the turn-output callback for *ticket_id*, if there is one.
@@ -2935,6 +2959,7 @@ class Orchestrator:
                 tid,
                 TransitionTarget.in_progress.value,
             )
+        turn = self._tracker.current_turn(tid)
 
         if self._is_cancelled(tid):
             return
@@ -3391,7 +3416,7 @@ class Orchestrator:
         # --- Transition to Needs Input ---
         transition_ok = True
         try:
-            self._transition_with_retry(tid, TransitionTarget.needs_input)
+            self._finish_turn(tid, turn)
         except Exception:
             logger.exception(
                 "Failed to transition %s to '%s'",
@@ -3488,6 +3513,7 @@ class Orchestrator:
                 tid,
                 TransitionTarget.in_progress.value,
             )
+        turn = self._tracker.current_turn(tid)
 
         if (
             ticket_state.session_id is not None
@@ -3802,7 +3828,7 @@ class Orchestrator:
 
         transition_ok = True
         try:
-            self._transition_with_retry(tid, TransitionTarget.needs_input)
+            self._finish_turn(tid, turn)
         except Exception:
             logger.exception(
                 "Failed to transition %s to '%s'",
@@ -3836,6 +3862,21 @@ class Orchestrator:
     # ==================================================================
     # Shared helpers
     # ==================================================================
+
+    def _finish_turn(self, tid: str, turn: str | None) -> None:
+        """Move a successful turn's ticket to Needs Input, with any queued reply."""
+        if turn is not None:
+            # The reply is posted, so this turn can no longer ignore a comment.
+            # Dropping the marker before a queued reply appears keeps
+            # _warn_ignored_comments from calling that reply unread.
+            with self._task_lock:
+                self._turn_input_marker.pop(tid, None)
+        outcome = self._tracker.finish_turn(tid, turn)
+        if outcome is TurnEnd.unhandled:
+            self._transition_with_retry(tid, TransitionTarget.needs_input)
+        elif outcome is TurnEnd.delivered:
+            with self._task_lock:
+                self._delivered_replies.add(tid)
 
     def _clear_previous_turn_unfinished(self, ticket_id: str) -> None:
         """Clear the interrupted-turn mark once a harness call returns normally.
@@ -4231,6 +4272,9 @@ class Orchestrator:
             # torn down — either way a notice claiming to be mid-turn now
             # would be confusing, so stay silent.
             return
+        with self._task_lock:
+            if tid not in self._turn_input_marker:
+                return
         human_comments = [c for c in comments if not is_bot_comment(c.body)]
         if not human_comments:
             return

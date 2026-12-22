@@ -204,6 +204,17 @@ class TransitionTarget(str, Enum):
     qa = "qa"
 
 
+class TurnEnd(Enum):
+    """What :meth:`Tracker.finish_turn` did with a successful turn."""
+
+    #: Nothing: the caller still has to move the ticket to Needs Input.
+    unhandled = "unhandled"
+    #: The ticket was moved to Needs Input.
+    finished = "finished"
+    #: The ticket was moved, and a queued human reply was posted with the move.
+    delivered = "delivered"
+
+
 # ---------------------------------------------------------------------------
 # Agent reply attachments
 # ---------------------------------------------------------------------------
@@ -326,6 +337,31 @@ class Tracker(Protocol):
         Raises ``ValueError`` if the backend does not have a mapping for
         the given target (e.g. ``TransitionTarget.qa`` when no QA state
         is configured).
+        """
+        ...
+
+    def current_turn(self, id: str) -> str | None:
+        """Name the In Progress stint of *id*, for :meth:`finish_turn`.
+
+        ``None`` when the ticket is not in progress, and always for a backend
+        that cannot queue replies.
+        """
+        ...
+
+    def finish_turn(self, id: str, turn: str | None) -> TurnEnd:
+        """End a successful turn whose final reply is already posted.
+
+        A backend with a queued reply for *turn* must move the ticket to Needs
+        Input and post that reply in one step, so that no reply can be queued
+        in between and then lost.
+        """
+        ...
+
+    def delivered_reply_anchor(self, id: str, last_seen: str | None) -> str | None:
+        """Return the final reply that a delivered queued reply followed.
+
+        Only replies after *last_seen* count, so a value means the daemon
+        stopped before recording the end of that turn.  ``None`` otherwise.
         """
         ...
 

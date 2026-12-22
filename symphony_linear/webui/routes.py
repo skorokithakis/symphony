@@ -69,7 +69,9 @@ from symphony_linear.webui.api import (
     api_discard_new,
     api_draft_text,
     api_home,
+    api_cancel_queued_reply,
     api_parked,
+    api_queue_reply,
     api_reply,
     api_save_draft,
     api_seen,
@@ -149,6 +151,10 @@ _API_TICKET_DISCARD = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/discard$")
 _API_TICKET_DRAFT = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/draft$")
 _API_TICKET_SEEN = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/seen$")
 _API_TICKET_REPLY = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/reply$")
+_API_TICKET_QUEUE = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/queue$")
+_API_TICKET_QUEUE_CANCEL = re.compile(
+    r"^/api/tickets/(?P<ticket_id>[^/]+)/queue/cancel$"
+)
 _API_TICKET_RETRY = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/retry$")
 _API_TICKET_STATE = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/state$")
 _API_TICKET_FILES = re.compile(r"^/api/tickets/(?P<ticket_id>[^/]+)/files$")
@@ -350,6 +356,8 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", _API_TICKET_DRAFT, api_draft_text),
     Route("POST", _API_TICKET_SEEN, api_seen),
     Route("POST", _API_TICKET_REPLY, api_reply),
+    Route("POST", _API_TICKET_QUEUE, api_queue_reply),
+    Route("POST", _API_TICKET_QUEUE_CANCEL, api_cancel_queued_reply),
     Route("POST", _API_TICKET_RETRY, api_retry),
     Route("POST", _API_TICKET_STATE, api_state),
     Route("GET", re.compile(r"^/static/(?P<path>.+)$"), serve_static),

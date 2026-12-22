@@ -19,11 +19,11 @@ through the normal tracker methods, so bot comments get their real footer.
 The live steps are seeded into a :class:`TurnActivity` directly, which is the
 same in-memory record the orchestrator writes while a turn runs.
 
-Fourteen PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
+Fifteen PNGs land in ``docs/images/``: the ticket list (desktop and phone), a
 ticket (desktop and phone), the ticket editor, a ticket whose text and agent
 reply both carry a screenshot, a ticket with notes on two passages of the
 agent's reply, a page showing a running turn's steps, two phone frames of voice
-mode, and four phone frames of one ticket updating live.  Everything else is
+mode, four phone frames of one ticket updating live, and a phone's queued reply.  Everything else is
 deleted with the temporary workspace.
 
 The notes ticket is seeded after every other capture, unlike the rest of the
@@ -456,6 +456,8 @@ unreachable.
 > [!QUESTION] Should the endpoint also check Redis?
 > - Database only. (recommended)
 > - Yes, check Redis too."""
+
+_QUEUED_REPLY = "Database only is fine. Please document the endpoint too."
 
 #: The running turn's steps.  Slices of this list are recorded between phone
 #: captures: after the page's tool-run collapse, the first two show two lines,
@@ -1479,6 +1481,30 @@ def main() -> None:
                         browser,
                         demo_url,
                         _IMAGES / "demo-phone-4.png",
+                        width=390,
+                        height=844,
+                        color_scheme="dark",
+                        scroll="end",
+                        collapse_details=True,
+                    )
+
+                    # A second turn with a reply waiting for it.  It comes
+                    # after the flipbook so the frames stay untouched.
+                    demo_tracker.store.set_state(demo_id, STATE_IN_PROGRESS)
+                    queued_ticket = demo_tracker.store.get(demo_id)
+                    if queued_ticket is None:
+                        raise RuntimeError(f"The fake store is missing {demo_id}")
+                    demo_tracker.store.queue_reply(
+                        demo_id,
+                        _QUEUED_REPLY,
+                        token="screenshot",
+                        turn=queued_ticket.state_changed_at,
+                        draft_text=_QUEUED_REPLY,
+                    )
+                    _capture(
+                        browser,
+                        demo_url,
+                        _IMAGES / "queued-mobile.png",
                         width=390,
                         height=844,
                         color_scheme="dark",

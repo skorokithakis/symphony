@@ -22,6 +22,7 @@ from symphony_linear.tracker import (
     ReplyMetadata,
     TrackerError,
     TransitionTarget,
+    TurnEnd,
     normalise_content_type,
 )
 
@@ -185,6 +186,15 @@ class LinearTracker:
             )
         self._linear.transition_to_state(id, state_name)
         logger.info("Transitioned %s to '%s'", id, state_name)
+
+    def current_turn(self, id: str) -> str | None:
+        return None
+
+    def finish_turn(self, id: str, turn: str | None) -> TurnEnd:
+        return TurnEnd.unhandled
+
+    def delivered_reply_anchor(self, id: str, last_seen: str | None) -> str | None:
+        return None
 
     def is_still_triggered(self, issue: Issue) -> bool:
         active_states = {

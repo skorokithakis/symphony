@@ -1581,6 +1581,7 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
    phone's cap is wider than it was because each option now carries its colour
    emoji, and the chevron's padding takes more of the select's own width. */
 .composer-tools .icon-btn { width: 32px; }
+.composer-tools .icon-btn:disabled { opacity: 0.4; background: transparent; transform: none; cursor: default; }
 .composer-tools .icon-btn, .composer-tools .state-menu-wrap, .composer-tools .saved { flex: none; }
 /* The row gap is sized for the text controls; between the composing icons it
    would widen the drawn gaps past the owner's one-icon width, so cancel it.
@@ -1634,6 +1635,26 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
 .composer-actions { position: relative; flex: 0 0 auto; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--s2); margin-left: auto; }
 .composer-actions .btn { padding: 0 var(--s3); }
 .composer-actions .btn--primary { margin-left: auto; padding: 0 var(--s4); }
+/* Stop with its send options: one control in two segments. */
+.split { position: relative; display: inline-flex; }
+.split > .btn:has(+ .queue-arrow:not([hidden])) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.composer-actions .split > .queue-arrow {
+  width: 32px; padding: 0; border-radius: 0 var(--r2) var(--r2) 0;
+  border-left-color: color-mix(in srgb, var(--paper) 40%, var(--ink));
+}
+.composer-actions .split > .queue-arrow[hidden] { display: none; }
+/* The arrow widens the right side by one icon.  A smaller line-breaking basis
+   lets the Model select give up that width, keeping one row on a 375 px
+   phone with dictation. */
+.composer-foot:has(.queue-arrow:not([hidden])) .composer-tools { flex-basis: 12rem; }
+
+/* A queued reply takes the text field's place until it is sent or cancelled.
+   Its attachments stay listed above it, without their remove buttons. */
+.queued:empty { display: none; }
+.queued-body { max-height: 30dvh; overflow-y: auto; font-size: var(--t-md); line-height: 1.5; }
+.queued-state { display: flex; align-items: center; gap: 6px; font-size: var(--t-sm); color: var(--ink-2); }
+.queued-state .link-btn { margin-left: var(--s2); min-height: var(--tap); }
+.composer.is-queued :is(textarea, .note-count, [data-file-remove]) { display: none; }
 /* The upload warning is transient and must not take width from the row: in the
    composer it floats above the actions, right-aligned over the textarea.  The
    editor's own reason stays a normal flex label. */
@@ -1665,15 +1686,15 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
    rather than a script measurement because the "s" shortcut preview shows
    this menu through CSS alone.  Adding another tool before the button would
    change these numbers; the arithmetic is accepted as fragile. */
-.state-menu {
+.state-menu, .queue-menu {
   position: absolute; left: 0; right: auto; bottom: calc(100% + var(--s2)); z-index: 3;
   display: flex; flex-direction: column; gap: 2px;
   min-width: 10.5rem; padding: var(--s1);
   background: var(--surface); border: 1px solid var(--rule-2); border-radius: var(--r2);
   box-shadow: var(--shadow-2);
 }
-.composer-tools:has(.composer-model) .state-menu { left: auto; right: 0; }
-.state-menu[hidden] { display: none; }
+.composer-tools:has(.composer-model) .state-menu, .queue-menu { left: auto; right: 0; }
+.state-menu[hidden], .queue-menu[hidden] { display: none; }
 /* While an "s" sequence is armed, the closed menu is shown so its items'
    shortcut badges are visible; otherwise "s" gives no hint of the choices.
    This is CSS only, tied to the same attribute and 1.5 s timer as the badges,
@@ -1681,11 +1702,11 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
    rejected: it would need its own timer sync and would move focus, which
    breaks typing words that start with "s" into the reply. */
 .sym[data-shortcut-prefix="s"] .state-menu[data-shortcut-menu] { display: flex; }
-.state-menu .menu-item {
+.state-menu .menu-item, .queue-menu .menu-item {
   justify-content: flex-start; width: 100%;
   border-color: transparent; background: transparent; box-shadow: none;
 }
-.state-menu .menu-item:hover { border-color: transparent; background: var(--sunken); }
+.state-menu .menu-item:hover, .queue-menu .menu-item:hover { border-color: transparent; background: var(--sunken); }
 
 /* Phone density, placed after the rules it overrides.  A phone shows only the
    saved-state icon (the text stays in the accessibility tree) and the row is
@@ -1793,6 +1814,8 @@ a.file:hover { border-color: var(--ink-3); background: var(--sunken); }
 }
 .ticket[data-composer="large"] .composer { position: static; flex: 1 1 0; min-height: 0; }
 .ticket[data-composer="large"] .composer textarea { flex: 1 1 0; min-height: 0; max-height: none; field-sizing: fixed; overflow-y: auto; }
+.ticket[data-composer="large"] .queued:not(:empty) { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }
+.ticket[data-composer="large"] .queued-body { flex: 1 1 0; max-height: none; }
 
 @container sym (min-width: 800px) {
   .reason { flex: 0 1 auto; }

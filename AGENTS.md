@@ -109,8 +109,8 @@ symphony_linear/
 docs/               End-user reference, one file per topic; docs/images/ holds the screenshots
 site/               Public project page: plain HTML and CSS, no build step, linking the fonts,
                     icon and docs/images by symbolic link
-misc/screenshots.py Regenerates the fourteen web UI screenshots in docs/images/ from fake tickets:
-                    editor-desktop, images-desktop, notes-desktop, steps-desktop, two
+misc/screenshots.py Regenerates the fifteen web UI screenshots in docs/images/ from fake tickets:
+                    editor-desktop, images-desktop, notes-desktop, steps-desktop, queued-mobile, two
                     voice-mode phone frames and four phone demo frames join the four
                     shots of the ticket list and a ticket
 misc/og-image.html  Source of site/og.png, the project page's OpenGraph image; the
@@ -1913,6 +1913,23 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   shows the unsaved state, and `Sym.flushDraft` returns false for it so leaving
   the page does not act as if it saved. An open editor blocks the auto-reload.
   The notes models ignore unknown keys, like every ticket model.
+- **A queued reply is explicit, single, and tied to one In Progress stint.**
+  Mid-turn comments are still discarded; only `LocalTicketStore.queue_reply`
+  queues anything. The turn is named by the ticket's `state_changed_at`, and
+  every state change drops `queued_reply` while keeping the draft. While it is
+  queued the store refuses draft and reply-attachment changes. Both pipelines
+  take the turn from `Tracker.current_turn` right after the In Progress
+  transition and, once the final reply is posted, end it with `finish_turn`.
+  `LocalTicketStore.finish_turn` moves to Needs Input and posts the queued
+  reply in one write: two writes would let a reply be queued in between and
+  dropped. A delivery sends no push, drops the turn's input marker first so no
+  "ignored" notice names it, and wakes the poll loop once the task has ended.
+  `last_seen_comment_id` stays on the final reply, so the normal resume reads
+  the delivered one. Linear and GitHub answer `TurnEnd.unhandled`.
+  A daemon that stops after that write and before its own leaves the entry
+  `working` with the old marker; `_rerun_interrupted_turn` sees the comment's
+  `delivered_from_queue` flag (`delivered_reply_anchor`), records the finished
+  turn and replays nothing itself.
 - **The web UI server is wired in `cli.py`, not the orchestrator.**
   `cli.main` builds `WebUIServer` from the `LocalTracker`'s store and the
   shared `StateManager`, starts it just before `orchestrator.run()`, and stops

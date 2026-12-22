@@ -71,6 +71,7 @@ from symphony_linear.tracker import (
     TrackerError,
     TrackerTransientError,
     TransitionTarget,
+    TurnEnd,
 )
 from symphony_linear.turn_activity import AgentStep, TurnActivity
 from symphony_linear.webhook import WebhookServer
@@ -11292,3 +11293,174 @@ class TestLocalTrackerReplyOutbox:
         assert text == "PROMPT"
         assert reply_files is None
         assert not (tmp / "symphony-outbox").exists()
+
+
+class TestQueuedReplyDelivery:
+    """A queued reply leaves only with a turn that succeeds."""
+
+    def _setup(
+        self, tmp_path: Path
+    ) -> tuple[LocalTracker, Orchestrator, TicketState, str]:
+        tracker = LocalTracker(tmp_path / "local")
+        store = tracker.store
+        ticket = store.create_draft(
+            title="A ticket", description="Work", repo="owner/name"
+        )
+        store.set_state(ticket.id, STATE_NEEDS_INPUT)
+        previous = tracker.post_comment(ticket.id, "previous reply", "final")
+        store.add_human_comment(ticket.id, "please continue")
+        state_mgr = StateManager(tmp_path / "state.json")
+        state_mgr.load()
+        ticket_state = TicketState(
+            ticket_id=ticket.id,
+            ticket_identifier=ticket.id,
+            repo_url="git@github.com:owner/name.git",
+            workspace_path=str(tmp_path / "workspaces" / ticket.id / "repo"),
+            branch=f"symphony/{ticket.id.lower()}",
+            status=TicketStatus.needs_input,
+            session_id="ses-1",
+            last_seen_comment_id=previous.id,
+        )
+        state_mgr.upsert(ticket_state)
+        orchestrator = Orchestrator(
+            config=_make_config(tmp_path),
+            state=state_mgr,
+            tracker=tracker,
+            workspace=tmp_path / "workspaces",
+        )
+        return tracker, orchestrator, ticket_state, ticket.id
+
+    def _queue(self, tracker: LocalTracker, ticket_id: str) -> None:
+        turn = tracker.current_turn(ticket_id)
+        assert turn is not None
+        assert tracker.store.queue_reply(
+            ticket_id, "and then this", token="queue-1", turn=turn, draft_text="kept"
+        )
+
+    def test_the_next_resume_reads_the_queued_reply_once(self, tmp_path: Path) -> None:
+        tracker, orchestrator, ticket_state, ticket_id = self._setup(tmp_path)
+        messages: list[str] = []
+
+        def run_resume(**kwargs: Any) -> tuple[str, None]:
+            messages.append(kwargs["message"])
+            if len(messages) == 1:
+                self._queue(tracker, ticket_id)
+            return "Done", None
+
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", side_effect=run_resume
+        ):
+            orchestrator._resume_pipeline(ticket_state)
+            stored = tracker.store.get(ticket_id)
+            assert stored is not None
+            final, queued = stored.comments[-2:]
+            assert queued.body == "and then this"
+            assert ticket_state.last_seen_comment_id == final.id
+            orchestrator._resume_pipeline(ticket_state)
+            orchestrator._resume_pipeline(ticket_state)
+
+        assert len(messages) == 2
+        assert "and then this" in messages[1]
+        assert "please continue" not in messages[1]
+
+    def test_a_restart_right_after_delivery_reads_only_the_queued_reply(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, orchestrator, ticket_state, ticket_id = self._setup(tmp_path)
+        finish_turn = tracker.finish_turn
+
+        class DaemonDied(BaseException):
+            pass
+
+        def finish_then_die(id: str, turn: str | None) -> TurnEnd:
+            finish_turn(id, turn)
+            raise DaemonDied
+
+        def run_resume(**_kwargs: Any) -> tuple[str, None]:
+            self._queue(tracker, ticket_id)
+            return "Done", None
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume", side_effect=run_resume
+            ),
+            mock.patch.object(tracker, "finish_turn", side_effect=finish_then_die),
+            pytest.raises(DaemonDied),
+        ):
+            orchestrator._resume_pipeline(ticket_state)
+
+        state_mgr = StateManager(tmp_path / "state.json")
+        state_mgr.load()
+        reloaded = state_mgr.get(ticket_id)
+        assert reloaded is not None
+        assert reloaded.status == TicketStatus.working
+        restarted = Orchestrator(
+            config=_make_config(tmp_path),
+            state=state_mgr,
+            tracker=LocalTracker(tmp_path / "local"),
+            workspace=tmp_path / "workspaces",
+        )
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume",
+            return_value=("Followed up", None),
+        ) as resume:
+            restarted._rerun_interrupted_turn(reloaded, tracker.get_issue(ticket_id))
+            restarted._resume_pipeline(reloaded)
+
+        resume.assert_called_once()
+        message = resume.call_args.kwargs["message"]
+        assert "and then this" in message
+        assert "please continue" not in message
+
+    def test_no_ignored_notice_while_the_delivering_task_runs(
+        self, tmp_path: Path
+    ) -> None:
+        tracker, orchestrator, ticket_state, ticket_id = self._setup(tmp_path)
+        finish_turn = tracker.finish_turn
+
+        def finish_then_tick(id: str, turn: str | None) -> TurnEnd:
+            outcome = finish_turn(id, turn)
+            orchestrator._warn_ignored_comments(ticket_state)
+            return outcome
+
+        def run_resume(**_kwargs: Any) -> tuple[str, None]:
+            self._queue(tracker, ticket_id)
+            return "Done", None
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume", side_effect=run_resume
+            ),
+            mock.patch.object(tracker, "finish_turn", side_effect=finish_then_tick),
+            mock.patch.object(orchestrator, "_is_task_in_flight", return_value=True),
+        ):
+            orchestrator._resume_pipeline(ticket_state)
+
+        stored = tracker.store.get(ticket_id)
+        assert stored is not None
+        assert stored.comments[-1].body == "and then this"
+
+    @pytest.mark.parametrize(
+        "failure",
+        [OpenCodeError("boom"), OpenCodeTimeout("slow", reason="idle")],
+        ids=["failure", "timeout"],
+    )
+    def test_an_unsuccessful_turn_keeps_the_draft_unsent(
+        self, tmp_path: Path, failure: Exception
+    ) -> None:
+        tracker, orchestrator, ticket_state, ticket_id = self._setup(tmp_path)
+
+        def run_resume(**_kwargs: Any) -> tuple[str, None]:
+            self._queue(tracker, ticket_id)
+            raise failure
+
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", side_effect=run_resume
+        ):
+            orchestrator._resume_pipeline(ticket_state)
+
+        stored = tracker.store.get(ticket_id)
+        assert stored is not None
+        assert stored.queued_reply is None
+        assert stored.reply_draft == "kept"
+        assert all(comment.body != "and then this" for comment in stored.comments)
