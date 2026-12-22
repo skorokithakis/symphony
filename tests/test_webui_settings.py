@@ -85,7 +85,7 @@ webui:
         values = {key: field.value for key, field in form.fields.items()}
         assert values["agent"] == "opencode"
         assert values["poll_interval_seconds"] == "30"
-        assert values["turn_timeout_seconds"] == "1800"
+        assert values["turn_timeout_seconds"] == "10800"
         assert values["turn_idle_timeout_seconds"] == "1200"
         assert values["auto_branch"] == "true"
         assert values["webui.soniox_region"] == "us"

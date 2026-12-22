@@ -211,8 +211,8 @@ sandbox:
 # Seconds between poll cycles (default: 30, minimum: 1).
 poll_interval_seconds: 30
 
-# Max seconds per AI turn before the process is killed (default: 1800).
-turn_timeout_seconds: 1800
+# Max seconds per AI turn before the process is killed (default: 10800, 3 hours).
+turn_timeout_seconds: 10800
 
 # Max seconds an AI turn may go without producing any output on stdout or
 # stderr before the process is killed (default: 1200). This is the idle

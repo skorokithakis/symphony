@@ -505,7 +505,13 @@ class AppConfig(BaseModel):
     poll_interval_seconds: int = Field(
         30, gt=0, description="Seconds between poll cycles"
     )
-    turn_timeout_seconds: int = Field(1800, gt=0, description="Max seconds per AI turn")
+    turn_timeout_seconds: int = Field(
+        10800, gt=0, description="Max seconds per AI turn"
+    )
+    # Ten minutes was considered and rejected: an agent can be silent while it
+    # waits for one long command, and Claude Code lets a foreground command run
+    # for ten minutes, so that limit could kill a healthy turn just before the
+    # command returns.
     turn_idle_timeout_seconds: int = Field(
         1200,
         gt=0,
