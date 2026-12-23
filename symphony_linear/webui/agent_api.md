@@ -183,6 +183,8 @@ every comment:
       "author": "agent",
       "kind": "final",
       "body": "Added the flag and one test; all tests pass.\n\n> [!QUESTION] Which storage should the cache use?\n> - **Redis (recommended)**: survives a restart.\n> - In-memory\n\n*Symphony · final*",
+      "summary": "I added the flag and a test; pick the cache storage",
+      "spoken_summary": "I added the dry run flag and one test, and all tests pass. Question one: which storage should the cache use? Redis, which I recommend because it survives a restart, or in memory?",
       "questions": [
         {
           "kind": "choose-one",
@@ -211,6 +213,13 @@ includes the `*Symphony · ...*` footer in `body`) and `human` otherwise.
 ` · model: ...`), `error`, `cleanup`, `qa`, `restart`, `workspace`,
 `attachments` or `ignored`. The polling rules below use it to tell a
 turn-ending comment from a notice.
+
+`summary` is a one-line account of an agent reply and `spoken_summary` is its
+listening script, the text the `reply` speech clip reads. Both are present on
+every comment and are `null` on anything but an agent reply, or when not
+available: without an Anthropic key, while the request runs, after it failed
+and on older replies. Reading a ticket never generates them; making a `reply`
+speech clip writes and stores a missing `spoken_summary`.
 
 `unread` is the browser's New badge. On a ticket it is `true` when an agent
 reply or an `error` was posted after the ticket's seen marker; on a comment it
@@ -580,6 +589,8 @@ curl -s -X POST "$BASE/api/v1/tickets/SYM-7/comments" \
   "author": "human",
   "kind": null,
   "body": "Please also cover the CSV path.",
+  "summary": null,
+  "spoken_summary": null,
   "questions": [],
   "files": [],
   "unread": false,

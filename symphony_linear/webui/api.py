@@ -37,10 +37,10 @@ from symphony_linear.local_tracker import (
 from symphony_linear.tracker import TrackerError, TrackerNotFoundError
 from symphony_linear.webui import editor, views
 from symphony_linear.webui.clips import (
-    Clip,
     ClipError,
     SPEECH_CONTENT_TYPE,
     reply_clip,
+    ReplyClip,
     start_reply_clip,
 )
 from symphony_linear.webui.dictation import DictationError, mint_temporary_key
@@ -187,7 +187,7 @@ def api_soniox_key(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
-def _readable_reply(request: Request) -> Clip | Response:
+def _readable_reply(request: Request) -> ReplyClip | Response:
     """Return the reply clip this request may speak, or a refusal.
 
     Both the POST that starts generation and the GET that streams the audio

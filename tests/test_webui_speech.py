@@ -166,7 +166,7 @@ def _serve_stream(
             transport=httpx.MockTransport(handler),
         )
 
-    monkeypatch.setattr("symphony_linear.webui.clips.script_for_reply", fake_script)
+    monkeypatch.setattr("symphony_linear.webui.summary.script_for_reply", fake_script)
     monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
     return seen
 
@@ -600,7 +600,9 @@ class TestRegion:
             return _FakeStream([b"mp3-bytes"])
 
         monkeypatch.setattr("symphony_linear.webui.dictation.httpx.post", mint)
-        monkeypatch.setattr("symphony_linear.webui.clips.script_for_reply", fake_script)
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
         monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
 
         with _running_server(tmp_path, soniox_region="eu", **dict(_BOTH_KEYS)) as (
@@ -813,7 +815,9 @@ class TestSpeechRoute:
             calls.append("stream")
             return _FakeStream([b"mp3-bytes"])
 
-        monkeypatch.setattr("symphony_linear.webui.clips.script_for_reply", fake_script)
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
         monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
 
         with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
@@ -839,6 +843,34 @@ class TestSpeechRoute:
 
         assert calls == ["script", "stream"]
 
+    def test_a_caller_delayed_by_the_script_uses_the_clip_made_meanwhile(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+
+        def delayed_script(*_: object, **__: object) -> str:
+            calls.append("script")
+            if calls == ["script"]:
+                # A second request runs to completion while the first waits.
+                assert _speech_request(port, ticket_id, comment_id)[0] == 200
+            return "A spoken script."
+
+        def fake_stream(text: str, **_: object) -> _FakeStream:
+            calls.append("stream")
+            return _FakeStream([b"mp3-bytes"])
+
+        monkeypatch.setattr(
+            "symphony_linear.webui.clips.get_or_generate_spoken_summary",
+            delayed_script,
+        )
+        monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
+
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (port, tracker, _state):
+            ticket_id, comment_id = _reply_ticket(tracker)
+            assert _speech_request(port, ticket_id, comment_id)[0] == 200
+
+        assert calls == ["script", "script", "stream"]
+
     def test_get_without_an_entry_is_a_404_and_calls_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -856,7 +888,9 @@ class TestSpeechRoute:
             calls.append("stream")
             return _FakeStream([b"mp3-bytes"])
 
-        monkeypatch.setattr("symphony_linear.webui.clips.script_for_reply", fake_script)
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
         monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
 
         with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
@@ -872,6 +906,35 @@ class TestSpeechRoute:
         assert status == 404
         assert json.loads(body) == {"error": "No audio for that reply."}
         assert calls == []
+
+    def test_the_post_stores_a_missing_script_and_speaks_a_stored_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spoken: list[str] = []
+
+        def fake_stream(text: str, **_: object) -> _FakeStream:
+            spoken.append(text)
+            return _FakeStream([b"mp3-bytes"])
+
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply",
+            lambda reply, **_: f"Script of: {reply}",
+        )
+        monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
+
+        with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (port, tracker, _state):
+            ticket_id, older = _reply_ticket(tracker)
+            stored = tracker.post_comment(ticket_id, "Another reply.", "final").id
+            tracker.store.get_or_generate_spoken_summary(
+                ticket_id, stored, lambda _: "Stored script."
+            )
+            for comment_id in (older, stored):
+                assert _speech_request(port, ticket_id, comment_id)[0] == 200
+            ticket = tracker.store.get(ticket_id)
+
+        assert spoken == ["Script of: I fixed the widget.", "Stored script."]
+        assert ticket is not None
+        assert [comment.spoken_summary for comment in ticket.comments] == spoken
 
     def test_a_human_comment_a_notice_and_an_unknown_comment_are_refused(
         self, tmp_path: Path
@@ -918,7 +981,7 @@ class TestSpeechRoute:
             ticket_id, comment_id = _reply_ticket(tracker)
 
             monkeypatch.setattr(
-                "symphony_linear.webui.clips.script_for_reply", unreachable_script
+                "symphony_linear.webui.summary.script_for_reply", unreachable_script
             )
             status, _headers, body = _speech_request(port, ticket_id, comment_id)
             assert status == 502
@@ -964,7 +1027,9 @@ class TestSpeechRoute:
                 transport=httpx.MockTransport(lambda request: response),
             )
 
-        monkeypatch.setattr("symphony_linear.webui.clips.script_for_reply", fake_script)
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
         monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
 
         with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (
@@ -1040,7 +1105,9 @@ class TestSpeechRoute:
             streams.append(text)
             return _FakeStream(bodies[len(streams) - 1])
 
-        monkeypatch.setattr("symphony_linear.webui.clips.script_for_reply", fake_script)
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
         monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
 
         with _running_server(tmp_path, **dict(_BOTH_KEYS)) as (

@@ -210,7 +210,7 @@ def _fake_clips(
         calls.append("stream")
         return _FakeStream([chunks])
 
-    monkeypatch.setattr("symphony_linear.webui.clips.script_for_reply", fake_script)
+    monkeypatch.setattr("symphony_linear.webui.summary.script_for_reply", fake_script)
     monkeypatch.setattr("symphony_linear.webui.clips.stream_speech", fake_stream)
     return calls
 
@@ -534,6 +534,30 @@ class TestTicketsRead:
         ]
         assert payload["comments"][1]["questions"] == []
         assert payload["comments"][2]["questions"] == []
+
+    def test_comments_carry_stored_summaries_for_agent_replies_only(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = tracker.store.create_started_draft(title="T", description="B")
+            reply = tracker.post_comment(ticket.id, "I fixed it.", "final")
+            tracker.post_comment(ticket.id, "Older reply.", "final")
+            notice = tracker.post_comment(ticket.id, "Cloned.", "workspace")
+            tracker.store.add_human_comment(ticket.id, "Thanks.")
+            for comment_id in (reply.id, notice.id):
+                tracker.store.set_comment_summary(ticket.id, comment_id, "Line")
+                tracker.store.get_or_generate_spoken_summary(
+                    ticket.id, comment_id, lambda _: "Script"
+                )
+            status, payload, _headers = _call(
+                port, "GET", f"/api/v1/tickets/{ticket.id}"
+            )
+
+        assert status == 200
+        assert [
+            (comment["summary"], comment["spoken_summary"])
+            for comment in payload["comments"]
+        ] == [("Line", "Script"), (None, None), (None, None), (None, None)]
 
     def test_a_human_comment_with_footer_like_text_gets_no_questions(
         self, tmp_path: Path

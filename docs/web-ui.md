@@ -712,7 +712,11 @@ line as the reply's label in the conversation outline (see
 [Reading a ticket](#reading-a-ticket)). As with titles, nothing is retried, no error is
 shown, and neither the prompt nor the model is configurable.
 
-`webui.anthropic_base_url` points both requests at an Anthropic-compatible
+A second background request writes the spoken version of each new reply (see
+[Speech](#speech)) and stores it with the reply. It runs with only the
+Anthropic key set, and so adds one paid request per agent reply.
+
+`webui.anthropic_base_url` points these requests at an Anthropic-compatible
 gateway or proxy instead of `https://api.anthropic.com`. It takes the same
 form as the SDK's `ANTHROPIC_BASE_URL`: everything before `/v1`, since
 `/v1/messages` is always appended. The gateway must accept the `x-api-key`
@@ -782,10 +786,12 @@ audio has not started after eight seconds, the page downloads the whole clip
 and plays that instead. The button appears on agent replies only, never
 on your own comments, the ticket text or a notice.
 
-You hear a summary, not the full text. The daemon first asks the Anthropic
+You hear a summary, not the full text. The daemon asks the Anthropic
 Messages API for a spoken version of the reply, written for a listener who
 cannot see the screen: what the agent did, the context needed to decide, and
-every question with its options. It asks for at most about 250 words, which was
+every question with its options. That version is stored with the reply. It is
+written when the reply is posted; a reply that has none, such as an older one,
+gets it on the first click. It asks for at most about 250 words, which was
 97 seconds of speech with the default voice in a test. It then asks Soniox's
 text-to-speech API, on the hosts of `webui.soniox_region`, for the audio in one
 request. Soniox generates at about 1.2 times real time, with the first bytes in
@@ -801,10 +807,10 @@ speed (default `1.15`). A zero, negative or non-finite speed fails at startup,
 while a positive speed outside Soniox's 0.7-1.3 range is sent to Soniox and
 refused there, with its message shown on the button. Both values are
 read when the daemon starts, so a change takes effect after a restart, which
-also clears the in-memory audio cache.
+also clears the in-memory audio cache. Stored spoken versions survive it.
 
-Each first click on a reply therefore costs one Haiku call and one Soniox
-call; clicking the same reply again returns the audio already in memory.
+The first click on a reply therefore costs one Soniox call, plus one Haiku call
+if no spoken version is stored yet; clicking the same reply again returns the audio already in memory.
 Stopping the sound closes the stream but does not stop the generation: Soniox
 finishes the clip in the background, so a later listen starts at once. Audio is
 never written to disk and is kept only in memory, the newest 50 replies, until

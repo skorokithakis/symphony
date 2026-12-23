@@ -36,7 +36,8 @@ bodies:
 ```
 
 `reply` speaks the listening script of an agent reply: the same one the
-browser's speaker button plays. It must name an `agent` comment with a body;
+browser's speaker button plays. It is the comment's `spoken_summary`; if that
+is `null`, this call writes and stores it. It must name an `agent` comment with a body;
 a human comment, a notice or an empty reply answers `404`. `title` speaks
 `Project: <name>. Ticket: <title>`, which is the clip voice mode plays first.
 `text` is spoken as written, apart from its surrounding whitespace, and it is

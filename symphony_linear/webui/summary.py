@@ -1,21 +1,21 @@
-"""One-line summaries of agent replies, shown on the home page's Needs Input
-rows.
+"""The two stored summaries of an agent reply: the one-line summary shown on
+screen and the spoken summary, which is the listening script of ``speech.py``.
 
 The feature is optional: ``cli.py`` builds the tracker's hook with
 :func:`agent_reply_hook` only when ``webui.anthropic_api_key`` is set, and
 passes it to ``LocalTracker``.  The trigger is ``LocalTracker.post_comment``,
 which calls the hook for agent-reply kinds only (``tracker.is_agent_kind``).
-The hook starts a daemon thread and returns immediately, so posting a reply
-never waits for the API.  Nothing is retried and a failure stores nothing; the
-row simply has no summary line.
+The hook starts one daemon thread per summary and returns immediately, so
+posting a reply never waits for the API and one summary failing does not cost
+the other.  A failed background request is not retried and stores nothing.
 
-The result goes to ``LocalComment.summary`` through
-``LocalTicketStore.set_comment_summary``, which takes the store lock and treats
-a deleted ticket or comment as a no-op.  ``updated_at`` is never touched, so a
-summary landing cannot reorder the home list.  ``webui/views.py`` shows the
-summary under the title of a Needs Input row that is not failed, and only for
-the ticket's latest agent reply; it never reaches the ticket page, the JSON API
-or a notification.
+The results go to ``LocalComment.summary`` and ``LocalComment.spoken_summary``.
+``updated_at`` is never touched, so a summary landing cannot reorder the home
+list.  ``webui/views.py`` shows the one-line summary under the title of a Needs
+Input row that is not failed, and only for the ticket's latest agent reply; the
+ticket page uses it as the reply's outline label.  Every reader of the spoken
+summary goes through :func:`get_or_generate_spoken_summary`, so that the
+background request and an on-demand one never both pay for a comment.
 
 The HTTP request itself lives in ``symphony_linear/anthropic.py``, shared with
 automatic titles: the request shape, timeout and model id are the same, and the
@@ -34,8 +34,12 @@ from symphony_linear.anthropic import clean_line, complete
 from symphony_linear.config import _WebUIConfig
 from symphony_linear.local_tracker import (
     AgentReplyCallback,
+    LocalComment,
     LocalTicketStore,
 )
+from symphony_linear.tracker import is_agent_kind
+from symphony_linear.webui.speech import script_for_reply
+from symphony_linear.webui.ticket import strip_footer
 
 logger = logging.getLogger(__name__)
 
@@ -115,13 +119,34 @@ def summarise_reply(
     return summary
 
 
-def agent_reply_hook(webui: _WebUIConfig) -> AgentReplyCallback | None:
-    """Return the tracker's reply-summary hook, or ``None`` without a key.
+def get_or_generate_spoken_summary(
+    store: LocalTicketStore,
+    ticket_id: str,
+    comment_id: str,
+    *,
+    api_key: str,
+    base_url: str | None = None,
+) -> str | None:
+    """Return the stored spoken summary of an agent reply, writing it if missing.
 
-    The hook starts one daemon thread per agent reply and returns immediately,
-    so posting the reply never waits for the API.  Nothing is retried, and a
-    failure stores nothing: the row simply has no summary line.
+    Blocks for the API request, or for the one already in flight for this
+    comment.  Returns ``None`` when the comment is gone, is not an agent reply
+    with text, or the request failed.
     """
+
+    def generate(comment: LocalComment) -> str | None:
+        if not is_agent_kind(comment.kind):
+            return None
+        text = strip_footer(comment.body).strip()
+        if not text:
+            return None
+        return script_for_reply(text, api_key=api_key, base_url=base_url)
+
+    return store.get_or_generate_spoken_summary(ticket_id, comment_id, generate)
+
+
+def agent_reply_hook(webui: _WebUIConfig) -> AgentReplyCallback | None:
+    """Return the tracker's reply-summary hook, or ``None`` without a key."""
     api_key = (webui.anthropic_api_key or "").strip()
     if not api_key:
         return None
@@ -137,6 +162,12 @@ def agent_reply_hook(webui: _WebUIConfig) -> AgentReplyCallback | None:
             daemon=True,
         )
         thread.start()
+        threading.Thread(
+            target=_store_spoken_summary,
+            args=(store, ticket_id, comment_id, api_key, base_url),
+            name=f"webui-spoken-summary-{ticket_id}",
+            daemon=True,
+        ).start()
 
     return on_agent_reply
 
@@ -160,3 +191,19 @@ def _summarise_and_store(
         # WARNING with the ticket id is the whole diagnostic.  Nothing is
         # retried and nothing is changed.
         logger.warning("Reply summary for %s failed unexpectedly", ticket_id)
+
+
+def _store_spoken_summary(
+    store: LocalTicketStore,
+    ticket_id: str,
+    comment_id: str,
+    api_key: str,
+    base_url: str | None,
+) -> None:
+    """The second daemon thread body, with the same failure rule as the first."""
+    try:
+        get_or_generate_spoken_summary(
+            store, ticket_id, comment_id, api_key=api_key, base_url=base_url
+        )
+    except Exception:
+        logger.warning("Spoken summary for %s failed unexpectedly", ticket_id)

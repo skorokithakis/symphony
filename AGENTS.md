@@ -83,7 +83,8 @@ symphony_linear/
                     upload core shared by both APIs), views.py / editor.py /
                     ticket.py (list, editor and ticket pages), files.py (uploaded-file serving),
                     markdown.py (safe Markdown), title.py (optional Anthropic
-                    titles), summary.py (optional one-line reply summaries),
+                    titles), summary.py (optional stored reply summaries, one-line
+                    and spoken),
                     secrets_page.py (the per-project secrets page),
                     sentry.py (the Sentry issue alert webhook: HMAC
                     verification and ticket creation),
@@ -1131,7 +1132,15 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   label is cut at 60 characters, so a long shell command cannot hide a later
   subagent; the list as a whole only meets the 2000-character step cut); pi
   and OMP report a tool when it starts.
-- **Reply summaries are generated only from the post path.** With
+- **A reply has two stored summaries.** `LocalComment.spoken_summary` holds
+  the listening script; the post hook writes it on a second thread, so either
+  request can fail alone. Read or create it only through
+  `summary.get_or_generate_spoken_summary`, which makes concurrent callers for
+  one comment share a single request. Speech POSTs use it, so a reply without
+  a script (an older one, or a failed background request) gets one on demand
+  and keeps it; GETs never generate. `/api/v1` comments carry both fields,
+  `null` for anything but an agent reply.
+- **The one-line summary is generated only from the post path.** With
   `webui.anthropic_api_key` set, `cli._create_tracker` passes
   `webui/summary.py`'s `agent_reply_hook` as `LocalTracker`'s optional
   `on_agent_reply`, which fires only from `post_comment` for agent-reply
@@ -1147,8 +1156,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   non-empty line of its plain text, and because the summary arrives after the
   reply, the ticket poll's snapshot carries `reply_anchor` and
   `reply_summary` (empty without a stored summary) for the newest agent reply
-  alone, so the page can replace that one fallback. It is still never sent as
-  a notification and never exposed by `/api/v1`, and a GET never generates one.
+  alone, so the page can replace that one fallback. It is never sent as a
+  notification, and a GET never generates one.
 - **Reading an agent reply aloud needs both keys and takes a comment id.** With
   both `webui.anthropic_api_key` and `webui.soniox_api_key` set,
   `POST /api/tickets/<ticket>/comments/<comment>/speech` starts generation and
@@ -1158,8 +1167,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   comment id, never text, and accept only an agent comment with a body, so the
   daemon cannot be used as a general speech service, and generation is a POST
   because each uncached call costs money: a GET is not same-origin checked, so
-  another site could otherwise trigger one. One Anthropic call turns the
-  reply into a listening script and one Soniox request synthesises it. The
+  another site could otherwise trigger one. The reply's stored listening
+  script (one Anthropic call, made only if none is stored) goes to one Soniox
+  request that synthesises it. The
   prompt asks for at most about 250 words, which was 97 seconds with this voice
   in a test. Soniox documents a two-minute cut on one request, but it was not
   observed: a 362 word script returned 144 seconds. The 250-word target keeps
@@ -1197,7 +1207,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   entry, wakes the readers so their responses end, and the next click
   generates again. The mp3 lives in `WebUIApp.speech_cache` (in memory, newest
   50, keyed by a prefixed id and body) and is never written to disk; a restart
-  regenerates it. Every entry also carries a random, opaque clip id created
+  regenerates it from the stored script. Every entry also carries a random,
+  opaque clip id created
   with it (`SpeechEntry.clip_id`), which is the only name the agent API uses:
   `POST /api/v1/speech` returns it and `GET /api/v1/speech/<clip id>` streams
   it, looking the entry up by that id rather than re-deriving the source. The
@@ -1369,8 +1380,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   repeat returns the first comment with 200 instead of appending a second.
   Speech clips, temporary dictation keys and the second guide (the voice guide
   at `GET /api/v1/voice`, `webui/agent_voice.md`) are reachable with the bearer
-  token as well; a comment's `summary` is still not exposed anywhere in the
-  API.
+  token as well.
   With a token configured, the whole namespace is CORS-open to any origin:
   `end_headers` adds `Access-Control-Allow-Origin: *` from a per-request flag
   that `_dispatch` sets before any refusal, so no error path can miss it, and

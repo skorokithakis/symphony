@@ -12,19 +12,19 @@ the same reply must produce the same kind of script wherever the daemon runs.
 The one-line summary in ``webui/summary.py`` is deliberately different: it is
 read on screen, while this is spoken.
 
-The cache lives only in memory and is never persisted.  Audio is the largest
-thing the web UI ever holds, a restart can regenerate it, and nothing on disk
-should be able to leak a spoken reply into the workspace the sandbox hides.
+The script is persisted on its comment (``webui/summary.py``), but the audio
+cache lives only in memory.  Audio is the largest thing the web UI ever holds
+and a restart can regenerate it from the stored script.
 Keeping the newest 50 entries bounds it at a few tens of megabytes while
 covering the replies a person is likely to replay.  An entry fills while the
 listener already hears it: one producer thread appends what Soniox sends and
 any number of readers follow the same chunks, so a second listen of a clip
 that is still being made starts at the beginning instead of waiting for the
-clip.  Two concurrent clicks for one comment may both reach the APIs before
-either has created an entry; the loser closes its stream and its audio is
-discarded.  That duplicate costs one request and is accepted rather than
-serialised, because the alternative holds a handler thread under a lock while
-an upstream call runs.
+clip.  Two concurrent clicks for one comment share one script request but may
+both reach Soniox before either has created an entry; the loser closes its
+stream and its audio is discarded.  That duplicate costs one request and is
+accepted rather than serialised, because the alternative holds a handler thread
+under a lock while an upstream call runs.
 """
 
 from __future__ import annotations

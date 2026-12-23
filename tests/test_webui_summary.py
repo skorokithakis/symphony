@@ -10,7 +10,9 @@ Needs Input, only the latest reply, never a failed row).
 from __future__ import annotations
 
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -23,6 +25,7 @@ from symphony_linear.config import AppConfig
 from symphony_linear.local_tracker import (
     STATE_IN_PROGRESS,
     STATE_NEEDS_INPUT,
+    LocalComment,
     LocalTicketStore,
     LocalTracker,
 )
@@ -215,6 +218,7 @@ class TestReplyCallback:
             return "Fixed the widget; please check it."
 
         monkeypatch.setattr(summary, "summarise_reply", fake)
+        monkeypatch.setattr(summary, "script_for_reply", lambda reply, **_: None)
         config = _config("sk-test", base_url="https://anthropic-gateway.example.com")
         tracker = LocalTracker(
             tmp_path, on_agent_reply=summary.agent_reply_hook(config.webui)
@@ -227,6 +231,116 @@ class TestReplyCallback:
             tracker.store, ticket.id, comment.id, "Fixed the widget; please check it."
         )
         assert calls == ["https://anthropic-gateway.example.com"]
+
+
+# ---------------------------------------------------------------------------
+# The spoken summary
+# ---------------------------------------------------------------------------
+
+
+class TestSpokenSummary:
+    @pytest.mark.parametrize("failing", ["summarise_reply", "script_for_reply"])
+    def test_one_failed_request_leaves_the_other_stored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+    ) -> None:
+        def fail(reply: str, **_: object) -> str:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(summary, "summarise_reply", lambda reply, **_: "Line")
+        monkeypatch.setattr(summary, "script_for_reply", lambda reply, **_: "Script")
+        monkeypatch.setattr(summary, failing, fail)
+        tracker = LocalTracker(
+            tmp_path,
+            on_agent_reply=summary.agent_reply_hook(_config("sk-test").webui),
+        )
+        ticket = tracker.store.create_draft(description="x")
+
+        tracker.post_comment(ticket.id, "I fixed it.", "final")
+        for thread in threading.enumerate():
+            if thread.name.startswith("webui-"):
+                thread.join(5)
+
+        stored = tracker.store.get(ticket.id)
+        assert stored is not None
+        assert (stored.comments[0].summary, stored.comments[0].spoken_summary) == (
+            (None, "Script") if failing == "summarise_reply" else ("Line", None)
+        )
+
+    def test_concurrent_callers_share_one_request_and_it_survives_a_restart(
+        self, tmp_path: Path
+    ) -> None:
+        store = LocalTracker(tmp_path).store
+        ticket = store.create_draft(description="x")
+        comment = store.add_comment(ticket.id, "I fixed it.", kind="final")
+        before = store.get(ticket.id)
+        assert before is not None
+        started, release = threading.Event(), threading.Event()
+        generate = Mock()
+
+        def slow(_: LocalComment) -> str:
+            started.set()
+            assert release.wait(5)
+            return "Script"
+
+        generate.side_effect = slow
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(
+                store.get_or_generate_spoken_summary, ticket.id, comment.id, generate
+            )
+            assert started.wait(5)
+            second = pool.submit(
+                store.get_or_generate_spoken_summary, ticket.id, comment.id, generate
+            )
+            with pytest.raises(TimeoutError):
+                second.result(0.1)
+            release.set()
+            assert (first.result(5), second.result(5)) == ("Script", "Script")
+
+        assert generate.call_count == 1
+        reloaded = LocalTracker(tmp_path).store.get(ticket.id)
+        assert reloaded is not None
+        assert reloaded.comments[0].spoken_summary == "Script"
+        assert reloaded.updated_at == before.updated_at
+
+    @pytest.mark.parametrize("failure", [RuntimeError("boom"), None])
+    def test_overlapping_callers_share_a_failure_and_a_later_one_retries(
+        self, tmp_path: Path, failure: Exception | None
+    ) -> None:
+        store = LocalTracker(tmp_path).store
+        ticket = store.create_draft(description="x")
+        comment = store.add_comment(ticket.id, "I fixed it.", kind="final")
+        started, release = threading.Event(), threading.Event()
+
+        def fail(_: LocalComment) -> None:
+            started.set()
+            assert release.wait(5)
+            if failure is not None:
+                raise failure
+
+        generate = Mock(side_effect=fail)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(
+                store.get_or_generate_spoken_summary, ticket.id, comment.id, generate
+            )
+            assert started.wait(5)
+            second = pool.submit(
+                store.get_or_generate_spoken_summary, ticket.id, comment.id, generate
+            )
+            with pytest.raises(TimeoutError):
+                second.result(0.1)
+            release.set()
+            for caller in (first, second):
+                assert caller.exception(5) is failure
+                if failure is None:
+                    assert caller.result() is None
+
+        assert generate.call_count == 1
+        assert (
+            store.get_or_generate_spoken_summary(
+                ticket.id, comment.id, lambda _: "Script"
+            )
+            == "Script"
+        )
 
 
 # ---------------------------------------------------------------------------

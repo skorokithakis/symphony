@@ -13,10 +13,10 @@ answers 404 where the agent API answers 501, and the browser addresses a reply
 by its route while the API addresses every clip by the opaque id the cache
 gives it.
 
-Nothing here writes to a ticket, the workspace database or the seen marker.
-Making a
-clip is a POST because both upstream calls cost money, and streaming one is a
-read of the in-memory cache only.
+The one write is a reply's spoken summary, stored on its comment the first time
+it is needed; nothing here touches the seen marker or a ticket's
+``updated_at``.  Making a clip is a POST because the upstream calls cost money,
+and streaming one is a read of the in-memory cache only.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from symphony_linear.soniox import SonioxError, stream_speech
 from symphony_linear.tracker import is_agent_kind
 from symphony_linear.webui import views
 from symphony_linear.webui.http_types import WebUIApp
-from symphony_linear.webui.speech import script_for_reply
+from symphony_linear.webui.summary import get_or_generate_spoken_summary
 from symphony_linear.webui.ticket import strip_footer
 
 #: The mp3 Soniox returns and every clip route sends.
@@ -78,6 +78,13 @@ class Clip:
 
 
 @dataclass(frozen=True)
+class ReplyClip(Clip):
+    """The clip of an agent reply, whose script is stored on its comment."""
+
+    ticket_id: str
+
+
+@dataclass(frozen=True)
 class ClipRefusal:
     """Text that may not be spoken, with the browser's own explanation."""
 
@@ -92,7 +99,7 @@ class StartedClip:
     created: bool
 
 
-def reply_clip(ticket: LocalTicket, comment_id: str) -> Clip | None:
+def reply_clip(ticket: LocalTicket, comment_id: str) -> ReplyClip | None:
     """Return the reply clip for one comment, or ``None`` when it is unreadable.
 
     The acceptance rule is the ticket page's speak button's: an agent-kind
@@ -107,7 +114,13 @@ def reply_clip(ticket: LocalTicket, comment_id: str) -> Clip | None:
     text = strip_footer(comment.body).strip()
     if not text:
         return None
-    return Clip(key=comment.id, body=text, text=text, identifier=comment.id)
+    return ReplyClip(
+        key=comment.id,
+        body=text,
+        text=text,
+        identifier=comment.id,
+        ticket_id=ticket.id,
+    )
 
 
 def title_clip(store: LocalTicketStore, ticket: LocalTicket) -> Clip:
@@ -199,12 +212,12 @@ def spoken_title(title: str, project: str = "") -> str:
     return cut.rstrip()
 
 
-def start_reply_clip(app: WebUIApp, clip: Clip) -> StartedClip:
+def start_reply_clip(app: WebUIApp, clip: ReplyClip) -> StartedClip:
     """Return the cached reply clip, or make it, script included.
 
     The cache is checked first, so a clip that already exists costs neither
-    upstream call.  The listening script is written on the daemon and Soniox
-    speaks that, never the reply text itself.
+    upstream call.  Soniox speaks the reply's stored spoken summary, never the
+    reply text itself; a reply without one gets it written and stored here.
     """
     entry = app.speech_cache.entry(clip.key, clip.body)
     if entry is not None:
@@ -213,13 +226,19 @@ def start_reply_clip(app: WebUIApp, clip: Clip) -> StartedClip:
     # Both views check their gate before calling, so a missing key here is a
     # programming error rather than a configuration a caller can reach.
     assert webui is not None and webui.anthropic_api_key is not None
-    script = script_for_reply(
-        clip.text,
+    script = get_or_generate_spoken_summary(
+        app.store,
+        clip.ticket_id,
+        clip.identifier,
         api_key=webui.anthropic_api_key.strip(),
         base_url=webui.anthropic_base_url,
     )
     if script is None:
         raise ClipError("Could not summarise the reply. Try again.")
+    # The wait for the script can outlast another request's whole clip.
+    entry = app.speech_cache.entry(clip.key, clip.body)
+    if entry is not None:
+        return StartedClip(entry.clip_id, created=False)
     return _fill(app, clip, script)
 
 

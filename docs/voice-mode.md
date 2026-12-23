@@ -88,8 +88,9 @@ the ticket stays on screen, and an unsent transcript in Review is kept so it
 can still be sent.
 
 The reply summary is the one the ticket page's speaker button plays, so it is
-made and cached the same way: the first play costs one Anthropic call and one
-Soniox call, and the audio is kept in memory. See
+made and cached the same way: the spoken version is stored with the reply, the
+first play costs one Soniox call (and one Anthropic call if no version is
+stored yet), and the audio is kept in memory. See
 [Speech](web-ui.md#speech) for the voice and speed settings.
 
 Voice mode and the agent API share one implementation: the clip cache, the

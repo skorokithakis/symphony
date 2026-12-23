@@ -30,6 +30,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1053,6 +1054,10 @@ class LocalComment(BaseModel):
     replies summarised without ``webui.anthropic_api_key``, and until the
     background request lands.
 
+    ``spoken_summary`` is the listening script of an agent reply, generated
+    beside ``summary`` or on demand.  It is stored because writing it costs an
+    API call that a restart must not repeat.
+
     ``idempotency_key`` is the caller-supplied key an agent API reply was
     posted with.  It is stored on the comment so a retried request can find and
     return the reply the first attempt stored; an empty value means the comment
@@ -1075,6 +1080,7 @@ class LocalComment(BaseModel):
     body: str
     kind: str | None = None
     summary: str | None = None
+    spoken_summary: str | None = None
     idempotency_key: str = ""
     consumed_composer: bool = False
     #: True for a queued reply posted by ``finish_turn``.  Restart recovery
@@ -1817,6 +1823,8 @@ class LocalTicketStore:
     ) -> None:
         self._dir = directory
         self._lock = threading.Lock()
+        # Guarded by ``_lock``.  Keyed by ticket id and comment id.
+        self._spoken_in_flight: dict[tuple[str, str], Future[str | None]] = {}
         self._tickets: dict[str, LocalTicket] = {}
         self._repos: list[RepoEntry] = []
         self._next_id = 1
@@ -3186,19 +3194,73 @@ class LocalTicketStore:
         reorder the home list when it lands.
         """
         with self._lock:
+            return self._update_comment_locked(
+                ticket_id, comment_id, {"summary": summary}
+            )
+
+    def get_or_generate_spoken_summary(
+        self,
+        ticket_id: str,
+        comment_id: str,
+        generate: Callable[[LocalComment], str | None],
+    ) -> str | None:
+        """Return a comment's spoken summary, calling *generate* if it has none.
+
+        Concurrent callers for one comment share a single *generate* call, made
+        outside the store lock, and all get its result or its exception.  A
+        ``None`` result stores nothing, so a later call tries again.  Returns
+        ``None`` for an unknown ticket or comment.  As with ``summary``,
+        ``updated_at`` is untouched.
+        """
+        key = (ticket_id, comment_id)
+        with self._lock:
             ticket = self._tickets.get(ticket_id)
-            if ticket is None:
-                return False
-            for index, comment in enumerate(ticket.comments):
-                if comment.id != comment_id:
-                    continue
-                comments = list(ticket.comments)
-                comments[index] = comment.model_copy(update={"summary": summary})
-                updated = ticket.model_copy(update={"comments": comments})
-                self._persist(updated)
-                self._tickets[ticket_id] = updated
-                return True
+            comments = ticket.comments if ticket is not None else []
+            comment = next((c for c in comments if c.id == comment_id), None)
+            if comment is None:
+                return None
+            if comment.spoken_summary is not None:
+                return comment.spoken_summary
+            pending = self._spoken_in_flight.get(key)
+            if pending is None:
+                future: Future[str | None] = Future()
+                self._spoken_in_flight[key] = future
+        if pending is not None:
+            return pending.result()
+
+        try:
+            script = generate(comment.model_copy(deep=True))
+            with self._lock:
+                if script is not None:
+                    self._update_comment_locked(
+                        ticket_id, comment_id, {"spoken_summary": script}
+                    )
+                future.set_result(script)
+                del self._spoken_in_flight[key]
+        except BaseException as exc:
+            # Waiters block on the future, so it must be resolved on every exit.
+            with self._lock:
+                future.set_exception(exc)
+                del self._spoken_in_flight[key]
+            raise
+        return script
+
+    def _update_comment_locked(
+        self, ticket_id: str, comment_id: str, update: dict[str, str]
+    ) -> bool:
+        ticket = self._tickets.get(ticket_id)
+        if ticket is None:
             return False
+        for index, comment in enumerate(ticket.comments):
+            if comment.id != comment_id:
+                continue
+            comments = list(ticket.comments)
+            comments[index] = comment.model_copy(update=update)
+            updated = ticket.model_copy(update={"comments": comments})
+            self._persist(updated)
+            self._tickets[ticket_id] = updated
+            return True
+        return False
 
     def set_seen_comment(self, ticket_id: str, comment_id: str) -> None:
         """Advance the ticket's seen marker to *comment_id*.
@@ -3463,7 +3525,7 @@ _TRANSITION_EXPECTED: dict[TransitionTarget, frozenset[str]] = {
 
 
 #: The web UI's optional reply-summary hook.  It receives this tracker's
-#: store (the summary is written onto the comment that was just posted), the
+#: store (both summaries are written onto the comment that was just posted), the
 #: ticket id, the new comment id, and the agent's reply text without the bot
 #: footer.  The CLI supplies one only when ``webui.anthropic_api_key`` is set,
 #: and it starts its own thread so posting stays fast.

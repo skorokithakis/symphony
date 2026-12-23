@@ -75,6 +75,7 @@ from symphony_linear.webui.clips import (
     SPEECH_CONTENT_TYPE,
     reply_clip,
     start_plain_clip,
+    ReplyClip,
     start_reply_clip,
     text_clip,
     title_clip,
@@ -566,6 +567,10 @@ def _comment_json(
         "author": "agent" if agent else "human",
         "kind": kind,
         "body": comment.body,
+        "summary": comment.summary if is_agent_kind(comment.kind) else None,
+        "spoken_summary": (
+            comment.spoken_summary if is_agent_kind(comment.kind) else None
+        ),
         "questions": questions,
         "files": [_file_json(ticket_id, record) for record in comment.files],
         "unread": unread,
@@ -1379,10 +1384,8 @@ def _ticket_field(payload: Mapping[str, Any], name: str) -> tuple[str, Response 
     return value, None
 
 
-def _api_clip(
-    request: Request, payload: Mapping[str, Any]
-) -> tuple[Clip, bool] | Response:
-    """Resolve the body's ``source`` to one clip and whether it needs a script.
+def _api_clip(request: Request, payload: Mapping[str, Any]) -> Clip | Response:
+    """Resolve the body's ``source`` to one clip.
 
     The three sources name three kinds of clip the browser can also make, and
     each resolution is the shared core's rule, so the two front ends accept
@@ -1409,7 +1412,7 @@ def _api_clip(
                 "documents the loop.",
                 status=404,
             )
-        return clip, True
+        return clip
 
     if source == "title":
         ticket_id, ticket_error = _ticket_field(payload, "ticket_id")
@@ -1418,7 +1421,7 @@ def _api_clip(
         ticket = request.app.store.get(ticket_id)
         if ticket is None:
             return _no_ticket(ticket_id)
-        return title_clip(request.app.store, ticket), False
+        return title_clip(request.app.store, ticket)
 
     if source == "text":
         text, text_error = _optional_text(payload, "text")
@@ -1432,7 +1435,7 @@ def _api_clip(
                 "GET /api/v1/voice documents the loop.",
                 status=400,
             )
-        return text_result, False
+        return text_result
 
     return error_response(
         "Unknown speech source.",
@@ -1462,9 +1465,9 @@ def api_speech_create(request: Request) -> Response:
     resolved = _api_clip(request, payload)
     if isinstance(resolved, Response):
         return resolved
-    clip, scripted = resolved
+    clip = resolved
     try:
-        if scripted:
+        if isinstance(clip, ReplyClip):
             started = start_reply_clip(request.app, clip)
         else:
             started = start_plain_clip(request.app, clip)
