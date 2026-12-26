@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.15.0](https://github.com/skorokithakis/symphony/compare/v0.14.0...v0.15.0) (2026-12-26)
+
+
+### Features
+
+* Store and share both agent reply summaries (SYM-654) ([98e3e38](https://github.com/skorokithakis/symphony/commit/98e3e38d14cf094e064db4c8d5ca8cec82e7620f))
+
+
+### Bug Fixes
+
+* Stop telling agents that every ticket is on Linear (SYM-702) ([77fa689](https://github.com/skorokithakis/symphony/commit/77fa689e145649a9fd0a7c25867018b45103c6fc))
+
 ## [0.14.0](https://github.com/skorokithakis/symphony/compare/v0.13.0...v0.14.0) (2026-12-22)
 
 
