@@ -321,7 +321,7 @@ def _build_initial_prompt(title: str, description: str | None, agent: str) -> st
             "do not spread it across the turn."
         )
     return (
-        "You're working on a Linear ticket. Anything you say will be posted as a "
+        "You're working on a ticket. Anything you say will be posted as a "
         "comment on the ticket. The human will reply by commenting on the ticket, "
         "and their replies will be delivered to you as user messages. There's no "
         f"other way to talk to them. {reply_rule}\n\n"
