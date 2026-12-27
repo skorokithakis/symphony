@@ -2,6 +2,8 @@
 
 # Symphony
 
+[![Vibe-coded: 5 out of 10](https://skorokithakis.github.io/viberater/keys/5.svg)](https://skorokithakis.github.io/viberater/)
+
 **A self-hosted web UI that runs your coding agent on tickets, in a sandbox,
 on your own machine.**
 
