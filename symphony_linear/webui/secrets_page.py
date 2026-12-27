@@ -63,7 +63,7 @@ class SecretsPage:
 def secrets_page(request: Request) -> Response:
     """List a project's secret names.  Writes nothing."""
     url = _query_url(request)
-    entry = _project(request, url)
+    entry = find_project(request, url)
     if entry is None:
         return _not_found()
     names = read_names(secrets_path(request, url))
@@ -77,7 +77,7 @@ def post_secret(request: Request) -> Response:
         return _bad_request()
 
     url = _field(form, "url")
-    entry = _project(request, url)
+    entry = find_project(request, url)
     if entry is None:
         return _not_found()
     path = secrets_path(request, url)
@@ -116,7 +116,7 @@ def post_remove_secret(request: Request) -> Response:
         return _bad_request()
 
     url = _field(form, "url")
-    if _project(request, url) is None:
+    if find_project(request, url) is None:
         return _not_found()
     path = secrets_path(request, url)
     if path is not None:
@@ -150,7 +150,7 @@ def _page(
     )
 
 
-def _project(request: Request, url: str) -> RepoEntry | None:
+def find_project(request: Request, url: str) -> RepoEntry | None:
     """Return the project stored under exactly *url*, or ``None``."""
     return next(
         (entry for entry in request.app.store.list_repos() if entry.url == url), None

@@ -74,6 +74,16 @@ def quote_value(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
+def validate_secret_name(name: str) -> None:
+    """Raise InvalidSecretError when *name* is not a usable secret name."""
+    if not SECRET_NAME_RE.fullmatch(name):
+        raise InvalidSecretError(
+            "name",
+            "Name must use letters, digits and underscores, and not start with "
+            "a digit.",
+        )
+
+
 def secret_names(path: str) -> tuple[str, ...]:
     """Return the names *path* defines, in file order.
 
@@ -147,12 +157,7 @@ def remove_secret(path: str, name: str) -> None:
 
 
 def _validate(name: str, value: str) -> None:
-    if not SECRET_NAME_RE.fullmatch(name):
-        raise InvalidSecretError(
-            "name",
-            "Name must use letters, digits and underscores, and not start with "
-            "a digit.",
-        )
+    validate_secret_name(name)
     if _VALUE_FORBIDDEN_RE.search(value) is not None:
         raise InvalidSecretError(
             "value",

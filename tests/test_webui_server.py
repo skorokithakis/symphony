@@ -1252,7 +1252,7 @@ class TestAgentAPI:
             assert headers["Access-Control-Allow-Origin"] == "*"
             assert (
                 headers["Access-Control-Allow-Methods"]
-                == "GET, POST, PATCH, DELETE, OPTIONS"
+                == "GET, POST, PUT, PATCH, DELETE, OPTIONS"
             )
             assert headers["Access-Control-Allow-Headers"] == (
                 "Authorization, Content-Type, Mcp-Protocol-Version"

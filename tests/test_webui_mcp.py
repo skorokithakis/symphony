@@ -240,6 +240,29 @@ def test_post_arguments_are_sent_as_the_json_body(tmp_path: Path) -> None:
     assert listed["structuredContent"]["projects"][0]["repo_url"] == "acme/widgets"
 
 
+def test_the_secret_tools_use_the_put_body_and_delete_query(tmp_path: Path) -> None:
+    with _running_server(tmp_path, api_token=_AGENT_TOKEN) as (port, tracker, _s):
+        tracker.store.add_repo("acme/api", "API")
+        created = _call(
+            port,
+            "set_secret",
+            {"repo_url": "acme/api", "name": "TOKEN", "value": "s3cret"},
+        )
+        listed = _call(port, "list_secrets", {"repo_url": "acme/api"})
+        deleted = _call(
+            port, "delete_secret", {"repo_url": "acme/api", "name": "TOKEN"}
+        )
+        empty = _call(port, "list_secrets", {"repo_url": "acme/api"})
+
+    assert "isError" not in created
+    assert created["structuredContent"] == {"repo_url": "acme/api", "name": "TOKEN"}
+    assert "s3cret" not in created["content"][0]["text"]
+    assert listed["structuredContent"]["names"] == ["TOKEN"]
+    assert "s3cret" not in listed["content"][0]["text"]
+    assert deleted["structuredContent"] == {"deleted": "TOKEN"}
+    assert empty["structuredContent"]["names"] == []
+
+
 def test_a_refused_call_is_an_error_result_with_the_apis_hint(tmp_path: Path) -> None:
     with _running_server(tmp_path, api_token=_AGENT_TOKEN) as (port, _t, _s):
         result = _call(port, "get_ticket", {"ticket_id": "SYM-404"})

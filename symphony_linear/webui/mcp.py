@@ -120,6 +120,9 @@ def _tool(
 
 _TICKET_ID = "The ticket id, such as SYM-7."
 _REPO_URL = "A clone URL or an owner/name shorthand."
+_STORED_REPO_URL = (
+    "The stored repo_url of a managed project, as list_projects reports it."
+)
 _MODEL_OR_NULL = {
     "type": ["string", "null"],
     "description": "A model alias from list_models; null means the agent default.",
@@ -295,6 +298,37 @@ _TOOLS: tuple[Tool, ...] = (
         "/api/v1/projects",
         _props(repo_url=_REPO_URL),
         ("repo_url",),
+    ),
+    _tool(
+        "list_secrets",
+        "list the secret names in a managed project's secrets file; values are never returned",
+        "GET",
+        "/api/v1/projects/secrets",
+        _props(repo_url=_STORED_REPO_URL),
+        ("repo_url",),
+    ),
+    _tool(
+        "set_secret",
+        "add or replace one secret in a managed project's secrets file; the value is never returned",
+        "PUT",
+        "/api/v1/projects/secrets",
+        _props(
+            repo_url=_STORED_REPO_URL,
+            name="The secret name: letters, digits and underscores.",
+            value="The one-line secret value.",
+        ),
+        ("repo_url", "name", "value"),
+    ),
+    _tool(
+        "delete_secret",
+        "remove one secret name from a managed project's secrets file",
+        "DELETE",
+        "/api/v1/projects/secrets",
+        _props(
+            repo_url=_STORED_REPO_URL,
+            name="The secret name to remove.",
+        ),
+        ("repo_url", "name"),
     ),
     _tool("list_models", "list the configured model aliases", "GET", "/api/v1/models"),
 )

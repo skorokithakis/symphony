@@ -42,6 +42,9 @@ from symphony_linear.webui.agent_api import (
     api_repo_rename,
     api_repos,
     api_projects,
+    api_secret_delete,
+    api_secret_set,
+    api_secrets_list,
     api_speech_clip,
     api_speech_create,
     api_ticket_action,
@@ -193,6 +196,7 @@ _API_V1_TICKET_FILE = re.compile(
 )
 _API_V1_REPOS = re.compile(r"^/api/v1/repos$")
 _API_V1_PROJECTS = re.compile(r"^/api/v1/projects$")
+_API_V1_PROJECTS_SECRETS = re.compile(r"^/api/v1/projects/secrets$")
 _API_V1_MODELS = re.compile(r"^/api/v1/models$")
 _API_V1_SPEECH = re.compile(r"^/api/v1/speech$")
 _API_V1_SPEECH_CLIP = re.compile(r"^/api/v1/speech/(?P<clip_id>[^/]+)$")
@@ -312,6 +316,11 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", _API_V1_REPOS, api_repo_add),
     Route("PATCH", _API_V1_REPOS, api_repo_rename),
     Route("DELETE", _API_V1_REPOS, api_repo_delete),
+    # The per-repo secrets file the browser secrets page edits, for a bearer
+    # caller.  Values are write-only: no response, errors included, carries one.
+    Route("GET", _API_V1_PROJECTS_SECRETS, api_secrets_list),
+    Route("PUT", _API_V1_PROJECTS_SECRETS, api_secret_set),
+    Route("DELETE", _API_V1_PROJECTS_SECRETS, api_secret_delete),
     Route("GET", _API_V1_MODELS, api_models),
     # The voice guide and the speech/dictation routes are part of the namespace
     # whether or not the speech keys are configured: the guide always answers,

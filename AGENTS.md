@@ -469,21 +469,32 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `WorkspaceError`. `.` and `..` URL components are rejected outright,
   because a `..` that stays inside `secrets_dir` would still select another
   repo's file. On the web UI backend the same file is also written from the
-  browser: `GET /projects/secrets?url=` and its two POSTs
-  (`webui/secrets_page.py`) resolve the path with the same
-  `resolve_secrets_dir`, `_clone_url` and `repo_secrets_path`, so the page
-  and the sandbox always name one file, and the file edits live outside the
-  web layer in `secrets_file.py`. Values are write-only from the browser: no
-  response, an error re-render included, carries a stored or submitted value,
-  and the page lists names only. Names come from lines matching
-  `^\s*(export\s+)?NAME=`; every other line is kept byte for byte, a set
-  replaces the first defining line and drops later ones, and a remove that
-  leaves only comments and blanks deletes the file. Writes go through one
-  process-wide lock and `os.replace` (mode 0600). Only a project in the
-  store's project list has a page (otherwise 404). A project whose mapping
-  raises, or whose mapped path exists but is not a regular file (a directory,
-  a FIFO or a symlink), is "not available" for that project alone: a plain
-  Secrets link and the page's note, never a failed Projects page. The file is
+  browser (`GET /projects/secrets?url=` and its two POSTs,
+  `webui/secrets_page.py`) and from the bearer-authenticated agent API
+  (`GET`, `PUT` and `DELETE /api/v1/projects/secrets` in
+  `webui/agent_api.py`, also exposed as `list_secrets`, `set_secret` and
+  `delete_secret` MCP tools). Both resolve the path through the page's
+  `secrets_path` (which calls the same `resolve_secrets_dir`, `_clone_url`
+  and `repo_secrets_path`) and its `read_names`, and both edit through
+  `secrets_file.py`, so the page, the API and the sandbox always name one
+  file and share one lock. Values are write-only on both: no response, an
+  error re-render or API error included, carries a stored or submitted value,
+  and both list names only. The API answers 404 for a project outside the
+  managed list, 409 for a project with no usable file (`secrets_path` or
+  `read_names` is `None`), and 400 for a bad name or value, an omitted or
+  null PUT `value` (an explicit `""` is allowed), or an invalid DELETE
+  `name`; a valid but absent name stays an idempotent 200. A write takes
+  effect on the next agent turn, `.symphony/setup` or QA serve launch for
+  the project, and `.symphony/stop` reuses the serve's existing copy. Names
+  come from lines matching `^\s*(export\s+)?NAME=`; every other line is kept
+  byte for byte, a set replaces the first defining line and drops later ones,
+  and a remove that leaves only comments and blanks deletes the file. Writes
+  go through one process-wide lock and `os.replace` (mode 0600). Only a
+  project in the store's project list has a page (otherwise 404). A project
+  whose mapping raises, or whose mapped path exists but is not a regular file
+  (a directory, a FIFO or a symlink), is "not available" for that project
+  alone: a plain Secrets link and the page's note, never a failed Projects
+  page. The file is
   only ever read through one `os.open` with `O_NOFOLLOW|O_NONBLOCK` followed
   by an `fstat` of that descriptor that must say regular file; do not check a
   path and open it afterwards, and never open a FIFO without `O_NONBLOCK`.
@@ -1411,6 +1422,17 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   APIs share one upload implementation and one inline/attachment rule. Files
   cannot be attached to an API comment, and `start: true` cannot carry them;
   the guide says to create a Draft, upload, then start.
+  The project secrets endpoints (`GET`, `PUT` and `DELETE
+  /api/v1/projects/secrets`) reuse the secrets page's `find_project`,
+  `secrets_path` and `read_names` plus `secrets_file.py`'s `set_secret` and
+  `remove_secret`, so the page and the API edit one file under one lock. Their
+  values are write-only: no response, error responses included, carries a
+  stored or submitted value, and no log line can contain one either — the
+  request-line and view-failure sites in `server.py` log only the method,
+  path and traceback, never the body, and the PUT value travels in the body.
+  A missing `repo_url` or `name` is 400, a project outside the managed list is
+  404, a project with no usable file is 409, and a bad name or value is 400
+  from `InvalidSecretError`. PUT is in the preflight's allowed methods.
 - **The MCP endpoint is a tool table over the route table, not a second API.**
   `webui/mcp.py` serves `POST /api/v1/mcp` as MCP's Streamable HTTP transport in
   its stateless JSON-only form: one JSON-RPC message per POST, one
@@ -1431,7 +1453,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   Speech and dictation deliberately have no tools. `upload_file` wraps the mint
   route and answers with the URL and the command to run, never with the bytes,
   because the file must not pass through the model's context; `delete_file`
-  wraps the description-file delete. Authentication, CORS,
+  wraps the description-file delete. The secrets tools wrap the three project
+  secrets routes, so `set_secret` sends its arguments in the PUT body and
+  `delete_secret` sends its in the query string. Authentication, CORS,
   the body cap and the security headers come from the `/api/v1` choke point, so
   the namespace's no-token 404 and bearer 401 cover this route too. `get_guide`
   returns the same Markdown guide, which documents the endpoint.

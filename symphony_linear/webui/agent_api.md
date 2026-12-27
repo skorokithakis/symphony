@@ -853,6 +853,73 @@ curl -s -X DELETE "$BASE/api/v1/projects?repo_url=acme/widgets" \
 {"deleted": "acme/widgets"}
 ```
 
+### `GET /api/v1/projects/secrets`
+
+List the secret names in a managed project's per-repo secrets file, the same
+file the web UI's secrets page edits. `repo_url` is a stored project URL, as
+`GET /api/v1/projects` reports it. Values are write-only: no response, error
+responses included, ever carries a stored or submitted value.
+
+```bash
+curl -sG "$BASE/api/v1/projects/secrets" \
+  --data-urlencode "repo_url=acme/widgets" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN"
+```
+
+```json
+{"repo_url": "acme/widgets", "names": ["DATABASE_URL", "TOKEN"]}
+```
+
+A repo URL that is not in the managed list answers `404`. A project whose repo
+URL has no remote host, or whose mapped path is not a regular file, answers
+`409`.
+
+### `PUT /api/v1/projects/secrets`
+
+Add or replace one secret in that file. Send `repo_url`, `name` and `value` as
+a JSON object. A name uses letters, digits and underscores and cannot start
+with a digit. A value is one line: it cannot contain a line break or a NUL
+character. The value never appears in a response.
+
+```bash
+curl -s -X PUT "$BASE/api/v1/projects/secrets" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"repo_url": "acme/widgets", "name": "DATABASE_URL", "value": "postgres://host/db"}'
+```
+
+```json
+{"repo_url": "acme/widgets", "name": "DATABASE_URL"}
+```
+
+An invalid name or value answers `400`; a missing or `null` `value` also
+answers `400`, while an explicit `""` sets an empty value. A project not in the
+managed list answers `404`; a project with no usable secrets file answers
+`409`. The change takes effect on the next agent turn, `.symphony/setup` or QA
+serve launch for the project; `.symphony/stop` reuses the serve's existing
+copy.
+
+### `DELETE /api/v1/projects/secrets`
+
+Remove one secret name from that file. `repo_url` and `name` are query
+parameters, and `name` follows the same rule as `PUT`: letters, digits and
+underscores, not starting with a digit. Removing a valid name the file does not
+define changes nothing.
+
+```bash
+curl -s -X DELETE \
+  "$BASE/api/v1/projects/secrets?repo_url=acme/widgets&name=DATABASE_URL" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN"
+```
+
+```json
+{"deleted": "DATABASE_URL"}
+```
+
+A missing `repo_url` or `name`, or a `name` that breaks the rule, answers
+`400`; the `404` and `409` cases are the same as for the other two secrets
+calls.
+
 ### `GET /api/v1/models`
 
 List the configured model aliases, in configuration order. Use one of these as
