@@ -47,6 +47,7 @@ from symphony_linear.webui.agent_api import (
     api_secrets_list,
     api_speech_clip,
     api_speech_create,
+    api_spoken_summary,
     api_ticket_action,
     api_ticket_comment,
     api_ticket_create,
@@ -185,6 +186,10 @@ _API_V1_TICKET = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)$")
 _API_V1_TICKET_START = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/start$")
 _API_V1_TICKET_ACTIONS = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/actions$")
 _API_V1_TICKET_COMMENTS = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/comments$")
+_API_V1_TICKET_COMMENT_SPOKEN_SUMMARY = re.compile(
+    r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/comments/"
+    r"(?P<comment_id>[^/]+)/spoken-summary$"
+)
 _API_V1_TICKET_SEEN = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/seen$")
 _API_V1_TICKET_FILES = re.compile(r"^/api/v1/tickets/(?P<ticket_id>[^/]+)/files$")
 _API_V1_TICKET_UPLOAD_URLS = re.compile(
@@ -276,6 +281,13 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", _API_V1_TICKET_START, api_ticket_start),
     Route("POST", _API_V1_TICKET_ACTIONS, api_ticket_action),
     Route("POST", _API_V1_TICKET_COMMENTS, api_ticket_comment),
+    # Always registered, like the speech routes: without the Anthropic key it
+    # answers 501 so a client can tell "not configured" from "does not exist".
+    Route(
+        "POST",
+        _API_V1_TICKET_COMMENT_SPOKEN_SUMMARY,
+        api_spoken_summary,
+    ),
     # Marking a ticket read is a write (the seen marker persists), so it is a
     # POST; it deliberately wakes nothing.
     Route("POST", _API_V1_TICKET_SEEN, api_ticket_seen),

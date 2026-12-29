@@ -1149,8 +1149,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `summary.get_or_generate_spoken_summary`, which makes concurrent callers for
   one comment share a single request. Speech POSTs use it, so a reply without
   a script (an older one, or a failed background request) gets one on demand
-  and keeps it; GETs never generate. `/api/v1` comments carry both fields,
-  `null` for anything but an agent reply.
+  and keeps it; GETs never generate. `POST
+  /api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary` (MCP
+  `get_spoken_summary`) reads or creates it the same way, needs only
+  `webui.anthropic_api_key` (501 without it), and answers 502 without storing
+  anything when generation fails, so the next call retries. `/api/v1` comments
+  carry both fields, `null` for anything but an agent reply.
 - **The one-line summary is generated only from the post path.** With
   `webui.anthropic_api_key` set, `cli._create_tracker` passes
   `webui/summary.py`'s `agent_reply_hook` as `LocalTracker`'s optional

@@ -47,6 +47,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+import httpx
+
 from symphony_linear.local_tracker import (
     REPLY_STATES,
     STATE_DONE,
@@ -101,6 +103,7 @@ from symphony_linear.webui.secrets_page import (
     read_names,
     secrets_path,
 )
+from symphony_linear.webui.summary import get_or_generate_spoken_summary
 from symphony_linear.webui.ticket import (
     MAX_TOKEN_LENGTH,
     state_action_target,
@@ -1380,6 +1383,23 @@ def _require_dictation(request: Request) -> Response | None:
     )
 
 
+def _require_anthropic(request: Request) -> Response | None:
+    """Return the 501 for a daemon with no Anthropic key, or ``None``.
+
+    A spoken summary needs only the Anthropic key: it is the listening script,
+    not the audio, so it works without the Soniox key that speech clips need.
+    """
+    webui = request.app.config.webui
+    if webui is not None and (webui.anthropic_api_key or "").strip():
+        return None
+    return error_response(
+        "Spoken summaries are not configured.",
+        "Set webui.anthropic_api_key in config.yaml to enable spoken summaries, "
+        "then restart the daemon. GET /api/v1 documents the endpoint.",
+        status=501,
+    )
+
+
 def _clip_json(clip_id: str) -> dict[str, Any]:
     """Describe one clip by the address that streams it."""
     return {
@@ -1524,6 +1544,56 @@ def api_speech_clip(request: Request) -> Response:
         headers=(("Cache-Control", "no-store"),),
         body_chunks=entry.iter_chunks(),
     )
+
+
+def api_spoken_summary(request: Request) -> Response:
+    """Return a reply's spoken summary, generating and storing it if missing.
+
+    The summary is generated in the background when an agent reply posts, but
+    it is null while that request runs, after it failed and on replies older
+    than the hook.  This endpoint shares the background request's in-flight
+    work through :func:`get_or_generate_spoken_summary`, so a call during one
+    waits for it instead of paying for a second.  It never makes a speech
+    clip, so it needs only the Anthropic key.  A failed generation stores
+    nothing, and the next call tries again.
+    """
+    refusal = _require_anthropic(request)
+    if refusal is not None:
+        return refusal
+    match = request.match
+    ticket_id = match.group("ticket_id") if match is not None else ""
+    comment_id = match.group("comment_id") if match is not None else ""
+    ticket = request.app.store.get(ticket_id)
+    if ticket is None:
+        return _no_ticket(ticket_id)
+    if reply_clip(ticket, comment_id) is None:
+        return error_response(
+            f"Ticket {ticket_id} has no agent reply {comment_id} to summarise.",
+            f"GET /api/v1/tickets/{ticket_id} lists the comments and their "
+            "authors; pick an 'agent' comment with a body. GET /api/v1 "
+            "documents the endpoint.",
+            status=404,
+        )
+    webui = request.app.config.webui
+    assert webui is not None and webui.anthropic_api_key is not None
+    try:
+        summary = get_or_generate_spoken_summary(
+            request.app.store,
+            ticket_id,
+            comment_id,
+            api_key=webui.anthropic_api_key.strip(),
+            base_url=webui.anthropic_base_url,
+        )
+    except httpx.HTTPError:
+        summary = None
+    if summary is None:
+        return error_response(
+            "Could not summarise the reply.",
+            "The summary was not stored; POST the endpoint again to retry. "
+            "GET /api/v1 documents the endpoint.",
+            status=502,
+        )
+    return json_response({"spoken_summary": summary})
 
 
 def api_dictation_key(request: Request) -> Response:

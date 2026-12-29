@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -36,7 +37,7 @@ from symphony_linear.local_tracker import (
     LocalTracker,
 )
 from symphony_linear.state import StateManager, TicketStatus, load_state
-from symphony_linear.webui import agent_api
+from symphony_linear.webui import agent_api, summary
 from symphony_linear.webui.routes import ROUTES
 from symphony_linear.webui.server import WebUIServer
 from symphony_linear.webui.uploads import UploadShort, UploadStorageFailed
@@ -2275,6 +2276,244 @@ class TestSpeechAndDictation:
         assert minted[0][1]["headers"] == {"Authorization": "Bearer soniox-test"}
 
 
+class TestSpokenSummary:
+    def test_the_route_answers_501_without_the_anthropic_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+
+        def fake_script(
+            reply: str, *, api_key: str, base_url: str | None = None
+        ) -> str:
+            calls.append(reply)
+            return "A spoken script."
+
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
+        with _server(tmp_path, soniox_api_key="soniox-test") as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            ticket_id, comment_id = _reply_ticket(tracker)
+            status, payload, headers = _call(
+                port,
+                "POST",
+                f"/api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary",
+            )
+            stored = tracker.store.get(ticket_id)
+
+        assert status == 501
+        assert set(payload) == {"error", "hint"}
+        assert headers["Content-Type"] == "application/json; charset=utf-8"
+        assert "webui.anthropic_api_key" in payload["hint"]
+        assert calls == []
+        assert stored is not None and stored.comments[0].spoken_summary is None
+
+    def test_it_returns_a_stored_summary_or_generates_and_stores_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        replies: list[str] = []
+
+        def fake_script(
+            reply: str, *, api_key: str, base_url: str | None = None
+        ) -> str:
+            replies.append(reply)
+            return "A spoken script."
+
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
+        with _server(tmp_path, anthropic_api_key="sk-ant-test") as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            ticket_id, comment_id = _reply_ticket(tracker)
+            path = f"/api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary"
+            # No request body: Content-Length 0 is enough.
+            first_status, _headers, raw = _request(
+                port,
+                "POST",
+                path,
+                auth=False,
+                headers={"Authorization": f"Bearer {_TOKEN}"},
+                body=b"",
+            )
+            second = _call(port, "POST", path)
+            stored = tracker.store.get(ticket_id)
+
+        assert first_status == 200
+        first = json.loads(raw)
+        assert first == {"spoken_summary": "A spoken script."}
+        assert second[0] == 200
+        assert second[1] == first
+        assert replies == ["I fixed the widget."]
+        assert stored is not None
+        assert stored.comments[0].spoken_summary == "A spoken script."
+
+    def test_it_answers_404_for_an_unknown_ticket_or_a_non_reply_comment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+
+        def fake_script(
+            reply: str, *, api_key: str, base_url: str | None = None
+        ) -> str:
+            calls.append(reply)
+            return "A spoken script."
+
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
+        with _server(tmp_path, anthropic_api_key="sk-ant-test") as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            ticket_id, _reply_id = _reply_ticket(tracker)
+            human = tracker.store.add_human_comment(ticket_id, "Thanks.")
+            empty = tracker.post_comment(ticket_id, "", "final")
+            paths = [
+                "/api/v1/tickets/SYM-99/comments/c-1/spoken-summary",
+                f"/api/v1/tickets/{ticket_id}/comments/missing/spoken-summary",
+                f"/api/v1/tickets/{ticket_id}/comments/{human.id}/spoken-summary",
+                f"/api/v1/tickets/{ticket_id}/comments/{empty.id}/spoken-summary",
+            ]
+            responses = [_call(port, "POST", path) for path in paths]
+
+        for status, payload, _headers in responses:
+            assert status == 404
+            assert set(payload) == {"error", "hint"}
+        assert calls == []
+
+    def test_failed_generation_answers_502_stores_nothing_and_retries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        outcomes: list[str | Exception | None] = [
+            None,
+            httpx.ConnectError("down"),
+            "Recovered script.",
+        ]
+        calls: list[str] = []
+
+        def fake_script(
+            reply: str, *, api_key: str, base_url: str | None = None
+        ) -> str | None:
+            calls.append(reply)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
+        with _server(tmp_path, anthropic_api_key="sk-ant-test") as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            ticket_id, comment_id = _reply_ticket(tracker)
+            path = f"/api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary"
+            failed = [_call(port, "POST", path), _call(port, "POST", path)]
+            stored_after_failures = tracker.store.get(ticket_id)
+            recovered = _call(port, "POST", path)
+            stored_after_recovery = tracker.store.get(ticket_id)
+
+        for status, payload, _headers in failed:
+            assert status == 502
+            assert set(payload) == {"error", "hint"}
+        assert stored_after_failures is not None
+        assert stored_after_failures.comments[0].spoken_summary is None
+        assert recovered[0] == 200
+        assert recovered[1] == {"spoken_summary": "Recovered script."}
+        assert stored_after_recovery is not None
+        assert stored_after_recovery.comments[0].spoken_summary == "Recovered script."
+        assert calls == ["I fixed the widget."] * 3
+
+    def test_a_post_waits_for_a_background_request_in_flight(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        post_entered = threading.Event()
+        calls: list[str] = []
+
+        def fake_script(
+            reply: str, *, api_key: str, base_url: str | None = None
+        ) -> str:
+            calls.append(reply)
+            started.set()
+            assert release.wait(timeout=5)
+            return "A spoken script."
+
+        monkeypatch.setattr(
+            "symphony_linear.webui.summary.script_for_reply", fake_script
+        )
+        original = summary.get_or_generate_spoken_summary
+
+        def observe(*args: Any, **kwargs: Any) -> str | None:
+            post_entered.set()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(agent_api, "get_or_generate_spoken_summary", observe)
+        with _server(tmp_path, anthropic_api_key="sk-ant-test") as (
+            port,
+            tracker,
+            _state,
+            _wake,
+        ):
+            ticket_id, comment_id = _reply_ticket(tracker)
+            path = f"/api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary"
+            background: list[str | None] = []
+            background_errors: list[BaseException] = []
+
+            def first() -> None:
+                try:
+                    background.append(
+                        summary.get_or_generate_spoken_summary(
+                            tracker.store,
+                            ticket_id,
+                            comment_id,
+                            api_key="sk-ant-test",
+                        )
+                    )
+                except BaseException as exc:
+                    background_errors.append(exc)
+
+            first_thread = threading.Thread(target=first)
+            first_thread.start()
+            assert started.wait(timeout=5)
+            post_result: list[tuple[int, dict[str, Any], dict[str, str]]] = []
+
+            def post() -> None:
+                post_result.append(_call(port, "POST", path))
+
+            post_thread = threading.Thread(target=post)
+            post_thread.start()
+            try:
+                assert post_entered.wait(timeout=5)
+            finally:
+                release.set()
+                post_thread.join(timeout=5)
+                first_thread.join(timeout=5)
+            stored = tracker.store.get(ticket_id)
+
+        assert background_errors == []
+        assert background == ["A spoken script."]
+        assert post_result[0][0] == 200
+        assert post_result[0][1] == {"spoken_summary": "A spoken script."}
+        assert calls == ["I fixed the widget."]
+        assert stored is not None
+        assert stored.comments[0].spoken_summary == "A spoken script."
+
+
 # ---------------------------------------------------------------------------
 # The bearer exception still holds for every new route
 # ---------------------------------------------------------------------------
@@ -2292,6 +2531,7 @@ class TestAuthOnEveryRoute:
             ("POST", "/api/v1/tickets/SYM-1/start"),
             ("POST", "/api/v1/tickets/SYM-1/actions"),
             ("POST", "/api/v1/tickets/SYM-1/comments"),
+            ("POST", "/api/v1/tickets/SYM-1/comments/c-1/spoken-summary"),
             ("POST", "/api/v1/tickets/SYM-1/seen"),
             ("POST", "/api/v1/tickets/SYM-1/files?name=a.txt"),
             ("POST", "/api/v1/tickets/SYM-1/upload-urls"),

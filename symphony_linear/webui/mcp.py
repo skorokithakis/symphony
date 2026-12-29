@@ -119,6 +119,7 @@ def _tool(
 
 
 _TICKET_ID = "The ticket id, such as SYM-7."
+_COMMENT_ID = "The id of an agent reply comment."
 _REPO_URL = "A clone URL or an owner/name shorthand."
 _STORED_REPO_URL = (
     "The stored repo_url of a managed project, as list_projects reports it."
@@ -269,6 +270,14 @@ _TOOLS: tuple[Tool, ...] = (
             ticket_id=_TICKET_ID,
             comment_id="The newest comment id you have read.",
         ),
+        ("ticket_id", "comment_id"),
+    ),
+    _tool(
+        "get_spoken_summary",
+        "return an agent reply's spoken summary, generating and storing it if missing",
+        "POST",
+        "/api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary",
+        _props(ticket_id=_TICKET_ID, comment_id=_COMMENT_ID),
         ("ticket_id", "comment_id"),
     ),
     _tool("list_projects", "list the managed projects", "GET", "/api/v1/projects"),

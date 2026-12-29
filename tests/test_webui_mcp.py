@@ -35,7 +35,7 @@ _PATH_PARAMETER = re.compile(r"{(\w+)}")
 #: A plausible value for every path placeholder a tool uses today.  A new
 #: placeholder without an entry fails the drift test with a KeyError, which is
 #: the point: it needs a value here before a client can call it.
-_PATH_ARGUMENTS = {"ticket_id": "SYM-1", "name": "spec.pdf"}
+_PATH_ARGUMENTS = {"ticket_id": "SYM-1", "comment_id": "c-1", "name": "spec.pdf"}
 
 _JSON_HEADERS = {"Content-Type": "application/json"}
 

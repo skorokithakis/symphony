@@ -216,10 +216,24 @@ turn-ending comment from a notice.
 
 `summary` is a one-line account of an agent reply and `spoken_summary` is its
 listening script, the text the `reply` speech clip reads. Both are present on
-every comment and are `null` on anything but an agent reply, or when not
-available: without an Anthropic key, while the request runs, after it failed
-and on older replies. Reading a ticket never generates them; making a `reply`
-speech clip writes and stores a missing `spoken_summary`.
+every comment and are `null` on anything but an agent reply. When an agent
+reply posts, the daemon generates both in the background, usually within
+seconds. Reading a ticket never generates either summary.
+
+On an agent reply, `null` means the request is still running, the request
+failed, the reply is older than this feature, or no Anthropic key is
+configured. A missing `summary` is never generated again. A missing
+`spoken_summary` can be generated on demand with the endpoint below, except
+without an Anthropic key.
+
+To get a missing `spoken_summary`, call
+`POST /api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary` (or the
+`get_spoken_summary` MCP tool). It returns the stored script or generates and
+stores one, sharing any background request already in flight, and needs only
+the Anthropic key, not a speech clip. A client should use the `spoken_summary`
+field when it is a string; otherwise, for an agent reply with a body, POST the
+endpoint, and if that answers `501` or `502`, summarise the reply locally
+instead. Notices, empty replies and other non-reply comments answer `404`.
 
 `unread` is the browser's New badge. On a ticket it is `true` when an agent
 reply or an `error` was posted after the ticket's seen marker; on a comment it
@@ -334,6 +348,8 @@ parameters, and its result is the same JSON. A refused tool call answers with
 `isError` set, and its text is the same `{"error": ..., "hint": ...}` object, so
 read the hint as you would over HTTP. `get_guide` returns this document, so call
 it first. Speech and dictation have no tools; use their HTTP paths for those.
+`get_spoken_summary` wraps
+`POST /api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary`.
 
 `upload_file` is the one tool whose useful answer is a command rather than a
 result: it mints a one-time upload URL, and you run the command it returns in
@@ -616,6 +632,36 @@ the first request stored, without posting a second one, and it succeeds even if
 the ticket has since moved to a state that refuses comments. The first
 request's `body` is the one returned; a later edit is ignored. Without the field
 every request is a new comment.
+
+### `POST /api/v1/tickets/{ticket_id}/comments/{comment_id}/spoken-summary`
+
+Return the spoken summary of one agent reply, generating and storing it if it
+is missing. No request body is needed; send an empty one.
+
+```bash
+curl -s -X POST "$BASE/api/v1/tickets/SYM-7/comments/c-0f4a9b8e6d2c4f0e9a1b3c5d7e9f1a2b/spoken-summary" \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+`200 OK` returns:
+
+```json
+{
+  "spoken_summary": "I added the dry run flag and one test, and all tests pass."
+}
+```
+
+A stored summary returns without an Anthropic request. When none is stored the
+call generates one with Anthropic, sharing the background request started when
+the reply posted if that is still running, so a call during it waits instead
+of paying twice. It never makes a speech clip and needs only
+`webui.anthropic_api_key`, not `webui.soniox_api_key`.
+
+An unknown ticket, or a comment that is not an agent reply with a body, answers
+`404`. Without `webui.anthropic_api_key` it answers `501`. If generation fails
+it answers `502` and stores nothing, so the next call retries.
 
 ### `POST /api/v1/tickets/{ticket_id}/seen`
 
