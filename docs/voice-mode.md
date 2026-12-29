@@ -66,11 +66,21 @@ heard it, and the normal unread queue follows.
   a second tone marks that stop. The large button also stops it when you tap
   it. Say only "skip" to move to the next ticket without answering; punctuation
   and case do not matter.
-- **Review.** The transcript is shown, and nothing has been sent. **Send** posts
-  it as your reply, which resumes the agent's session; **Clear** throws the
-  transcript away and listens again; **Read back** speaks the transcript;
-  **Skip ticket** moves on without answering. The reply was marked seen when
-  its clip played, so this skip does not make it unread again.
+- **Review.** The transcript is shown, a start tone marks a five-second
+  countdown, and the large button reads **Sending in 5 s** / **Tap to cancel**
+  with a progress bar that fills over those five seconds. When the countdown
+  ends, the reply posts by itself, the same way **Send** does, and resumes the
+  agent's session. Tapping the large button cancels the countdown and leaves
+  the manual **Send** on screen: nothing is sent until you tap it again, and
+  that transcript gets no new countdown. **Clear** throws the transcript away
+  and listens again; **Read back** speaks the transcript; **Skip ticket** moves
+  on without answering. Each of those, a state change, or turning voice mode
+  off cancels the countdown first. If sending fails, the page shows the manual
+  Review with the error and starts no new countdown. The countdown also runs
+  while the page is hidden, including with the screen off, though a browser
+  that suspends a hidden page may send only when it resumes. The reply was
+  marked seen when its clip played, so this skip does not make it unread
+  again.
 
 Tap the ticket's title to open its ticket page. This turns voice mode off,
 stops the audio and any open dictation, and throws away an unsent transcript.
@@ -85,7 +95,8 @@ it discards the unsent transcript, marks the reply seen, and moves to the next
 ticket, exactly as **Skip ticket** does. If the daemon refuses the change (for
 example because the ticket moved meanwhile), its message appears in the hint,
 the ticket stays on screen, and an unsent transcript in Review is kept so it
-can still be sent.
+can still be sent; the countdown does not restart, so it waits for you to tap
+**Send**.
 
 The reply summary is the one the ticket page's speaker button plays, so it is
 made and cached the same way: the spoken version is stored with the reply, the
@@ -103,10 +114,11 @@ describe.
 ## Tones
 
 The tones let you use the page without looking at it. A short tone marks
-listening starting, and another marks the automatic stop at the pause. The reply
-box and the editor's ticket text also use tones for dictation: one when the
-microphone is ready and one when the reply box stops by itself after the pause.
-A manual stop, a Send or a Start stays quiet.
+listening starting, another marks the automatic stop at the pause, and a start
+tone marks the review countdown beginning. The reply box and the editor's
+ticket text also use tones for dictation: one when the microphone is ready and
+one when the reply box stops by itself after the pause. A manual stop, a Send
+or a Start stays quiet.
 
 The tones are ordinary audio clips, so a browser that blocks autoplay keeps
 working without them. The first tap on the page is what unlocks the audio
@@ -129,7 +141,10 @@ with the page in front, the ticket is skipped as usual. A listen that heard
 nothing waits for you to tap **Answer now**, because the microphone does not
 restart on its own.
 A reply that played to the end is still marked seen at that moment, and a
-listen that did hear something still goes to Review.
+listen that did hear something still goes to Review. The review countdown
+still runs while the screen is off, so an answer you finished giving is sent
+without unlocking the phone; a browser that suspends a hidden page may send
+only when it resumes.
 
 ## Testing
 

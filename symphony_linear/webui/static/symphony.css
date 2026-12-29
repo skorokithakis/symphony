@@ -2335,6 +2335,7 @@ dialog.confirm:not([open]) { display: none; }
 .voice-transcript:empty::before { content: "Listening…"; color: var(--ink-3); }
 
 .voice-action {
+  position: relative; overflow: hidden;
   flex: 1 1 auto; min-height: 200px;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: var(--s2); padding: var(--s5);
@@ -2346,6 +2347,30 @@ dialog.confirm:not([open]) { display: none; }
 }
 .voice-action:active { transform: translateY(1px); }
 .voice-action-sub { font-size: var(--t-sm); font-weight: 400; opacity: 0.72; }
+/* The countdown bar is drawn inside the action, anchored to its bottom edge;
+   the script's timer, not the animation, decides when the reply sends. */
+.voice-progress {
+  display: none; position: absolute; left: 0; right: 0; bottom: 0; height: 6px;
+  background: currentColor; opacity: 0.35;
+  transform-origin: left center; transform: scaleX(0);
+  pointer-events: none;
+}
+.voice[data-countdown="true"] .voice-progress {
+  display: block;
+  animation: voice-countdown 5000ms linear forwards;
+}
+@keyframes voice-countdown {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+/* The shared reduced-motion rule removes the animation, which would leave the
+   bar invisible.  Show it at full width instead while the countdown runs. */
+@media (prefers-reduced-motion: reduce) {
+  .voice[data-countdown="true"] .voice-progress {
+    animation: none !important;
+    transform: scaleX(1);
+  }
+}
 
 /* Start and Answer now are the page's primary actions; Send is the one
    action that changes anything outside this page, so it takes the accent. */

@@ -5,7 +5,9 @@
  * clip and then the reply's audio, which is the same streamed Soniox audio the
  * ticket page's speak button uses.  Listening is one Sym.dictate session from
  * dictation.js, so this page never copies the microphone or WebSocket code.
- * Nothing is sent until the human taps Send.
+ * Review shows the transcript and starts a short countdown that posts it on
+ * its own; tapping the large button cancels the countdown and leaves the
+ * manual Send the page had before, and the timer is the only thing that posts.
  *
  * Two page-wide audio elements are in play.  app.js owns the cue tones and
  * speech.js owns the ticket page's reply playback; voice mode needs neither
@@ -73,6 +75,10 @@
      browser, where the daemon has the first bytes before the POST answers. */
   var STREAM_START_TIMEOUT_MS = 8000;
 
+  /* The review countdown.  The timer decides when to send; the CSS animation
+     on .voice-progress only draws the bar and shares this duration. */
+  var SEND_COUNTDOWN_MS = 5000;
+
   /* 0.1 seconds of 8-bit silence at 8 kHz, copied from speech.js.  It is never
      meant to be heard; it carries the first tap's gesture into the speech
      element so the audio a POST produces later may play. */
@@ -101,6 +107,14 @@
      lost response reuses it, so the daemon recognises the original commit;
      a successful send clears it and the next review mints a new one. */
   var sendToken = "";
+  /* The review countdown's timer, or null outside the countdown.  Every exit
+     from Review clears it, and the callback also checks ``generation`` so a
+     timer that somehow survives cannot post to a newer view. */
+  var countdownTimer = null;
+  /* The stop cue that just ended Listening.  Review's start tone waits for it
+     to settle rather than cutting it off; only a cue from the current listen
+     is kept, because beginListening resets it. */
+  var listeningStopTone = null;
   var dictation = null;
   /* False while the microphone permission prompt is still open.  A Stop then
      cancels the session instead of asking it to finish, which would record a
@@ -499,6 +513,9 @@
       return;
     }
     var open = stateMenu.hidden;
+    if (open) {
+      cancelCountdown();
+    }
     stateMenu.hidden = !open;
     stateButton.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) {
@@ -531,6 +548,7 @@
   }
 
   function showOff() {
+    clearCountdownTimer();
     state = "off";
     root.setAttribute("data-state", "off");
     current = null;
@@ -548,6 +566,7 @@
   }
 
   function showWaiting(message) {
+    clearCountdownTimer();
     state = "waiting";
     root.setAttribute("data-state", "waiting");
     ticketBox.hidden = true;
@@ -563,6 +582,7 @@
 
   function showReading() {
     closeStateMenu(false);
+    clearCountdownTimer();
     state = "reading";
     root.setAttribute("data-state", "reading");
     ticketBox.hidden = false;
@@ -582,6 +602,7 @@
 
   function showListening() {
     closeStateMenu(false);
+    clearCountdownTimer();
     state = "listening";
     root.setAttribute("data-state", "listening");
     ticketBox.hidden = false;
@@ -599,6 +620,7 @@
 
   function showReview() {
     closeStateMenu(false);
+    clearCountdownTimer();
     state = "review";
     root.setAttribute("data-state", "review");
     ticketBox.hidden = false;
@@ -909,6 +931,7 @@
     transcript = "";
     sendToken = "";
     dictationRecording = false;
+    listeningStopTone = null;
     showListening();
     /* The cue is decoration and never rejects, so a browser that refuses it
        still gets a dictation session.  Dictation starts only after the cue
@@ -940,8 +963,9 @@
             }
             /* Every end of listening is cued, whether a tap, the silence
                deadline, or a stop with no speech at all; Skip plays it itself
-               because cancel() deliberately reports no stop. */
-            Sym.playTone("stop");
+               because cancel() deliberately reports no stop.  The promise is
+               kept so Review's start tone plays after this cue, not over it. */
+            listeningStopTone = Sym.playTone("stop");
           },
         });
       } catch (error) {
@@ -1020,6 +1044,7 @@
     transcript = trimmed;
     sendToken = newSendToken();
     showReview();
+    beginCountdown();
   }
 
   function stopListening() {
@@ -1069,6 +1094,61 @@
       token += bytes[index].toString(16).padStart(2, "0");
     }
     return token;
+  }
+
+  function clearCountdownTimer() {
+    if (countdownTimer !== null) {
+      window.clearTimeout(countdownTimer);
+      countdownTimer = null;
+    }
+    root.removeAttribute("data-countdown");
+  }
+
+  /* Cancelling returns Review to the manual Send the page had before the
+     countdown existed.  Only a live countdown needs the labels reset; calling
+     this while already manual keeps its hint and error text untouched. */
+  function cancelCountdown() {
+    if (countdownTimer === null) {
+      return;
+    }
+    clearCountdownTimer();
+    if (state === "review" && current) {
+      setAction("Send", "Post this as your reply", false);
+      hint.textContent = "Nothing is sent until you tap Send.";
+    }
+  }
+
+  /* A fresh transcript from finishListening is the only thing that starts the
+     countdown.  Returning to Review after a failed state change goes through
+     showReview alone, so it never restarts it. */
+  function beginCountdown() {
+    clearCountdownTimer();
+    var run = generation;
+    root.setAttribute("data-countdown", "true");
+    setAction("Sending in 5 s", "Tap to cancel", false);
+    hint.textContent = "Sending automatically when the countdown ends.";
+    countdownTimer = window.setTimeout(function () {
+      countdownTimer = null;
+      root.removeAttribute("data-countdown");
+      if (run !== generation || state !== "review" || !current) {
+        return;
+      }
+      setAction("Send", "Post this as your reply", false);
+      sendReview();
+    }, SEND_COUNTDOWN_MS);
+    var stopTone = listeningStopTone;
+    listeningStopTone = null;
+    function playStartTone() {
+      if (run !== generation || countdownTimer === null || state !== "review") {
+        return;
+      }
+      Sym.playTone("start");
+    }
+    if (stopTone) {
+      stopTone.then(playStartTone);
+    } else {
+      playStartTone();
+    }
   }
 
   function sendReview() {
@@ -1123,6 +1203,7 @@
     if (state !== "review") {
       return;
     }
+    cancelCountdown();
     speech.stop();
     transcript = "";
     sendToken = "";
@@ -1133,6 +1214,7 @@
     if (state !== "review" || !transcript) {
       return;
     }
+    cancelCountdown();
     /* Each Read back supersedes the previous one: two clicks must not let the
        slower answer start after the newer one. */
     var run = ++generation;
@@ -1183,6 +1265,7 @@
     var item = current;
     var from = state;
     closeStateMenu(false);
+    cancelCountdown();
     stateBusy = true;
     /* Exclude the ticket from every later queue answer while the request is
        in flight.  Off and On must not offer it again: the move is still
@@ -1256,6 +1339,7 @@
   function nextItem(message) {
     ++generation;
     stateBusy = false;
+    cancelCountdown();
     speech.stop();
     if (dictation) {
       var handle = dictation;
@@ -1278,6 +1362,7 @@
     if (!current) {
       return;
     }
+    cancelCountdown();
     var item = current;
     /* cancel() reports no stop, which is why Skip cues the end itself.  Off
        is the one ending that stays silent, because it must stop instantly. */
@@ -1319,6 +1404,7 @@
     enabled = false;
     stateBusy = false;
     ++generation;
+    cancelCountdown();
     advancePollEpoch();
     pollPending = false;
     /* Off must be quiet at once, including a start or stop cue still
@@ -1368,7 +1454,11 @@
     } else if (state === "listening") {
       stopListening();
     } else if (state === "review") {
-      sendReview();
+      if (countdownTimer !== null) {
+        cancelCountdown();
+      } else {
+        sendReview();
+      }
     }
   });
 
@@ -1387,6 +1477,9 @@
   /* The menu opens on its button and closes on an outside tap or Escape, the
      same two gestures the ticket page's menu answers. */
   document.addEventListener("click", function (event) {
+    if (event.target.closest("a[href]")) {
+      cancelCountdown();
+    }
     if (event.target.closest("#voice-state-button")) {
       event.preventDefault();
       toggleStateMenu();

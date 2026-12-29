@@ -46,8 +46,8 @@ For a quick tour with more screenshots, see
 - **Dictation.** Speak the ticket or the reply instead of typing it (needs a
   [Soniox](https://soniox.com) key).
 - **Voice mode.** On your phone, a single page reads each unread Needs Input
-  reply aloud, listens to your answer and sends it when you tap Send (needs
-  Anthropic and Soniox keys). See
+  reply aloud, listens to your answer and sends it after a 5-second countdown
+  you can cancel (needs Anthropic and Soniox keys). See
   [Voice mode](https://github.com/skorokithakis/symphony/blob/master/docs/voice-mode.md).
 - **Notes on the reply.** Select a passage in the agent's reply and write a
   note on it. Your notes go out with your next reply, each one quoting its
