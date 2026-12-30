@@ -1287,6 +1287,7 @@ class Orchestrator:
                             # session id into the entry we keep.
                             self._cancel_ticket(tid)
                             cancelled = True
+                        parked = in_flight and self._park_stopped_turn(tid)
                         needs_input_name = self._tracker.transition_name_for(
                             TransitionTarget.needs_input
                         )
@@ -1346,35 +1347,23 @@ class Orchestrator:
                         # wherever it already was.  A later tick deletes only
                         # when the ticket has moved away from that state.
                         #
-                        # A killed in-flight turn leaves the entry in
-                        # working/bootstrapping, which step 4 skips, so a human
-                        # reply would never resume it.  Park it at needs_input
-                        # and anchor last_seen to the refusal comment so the
-                        # notice does not start a turn; the old anchor goes to
-                        # replay_from_comment_id so the comments that fed the
-                        # cancelled turn are read by the next turn together with
-                        # the human comment that resumes it.  Re-check the live
-                        # entry under the lock: a pipeline may have written it
-                        # since we snapshot the loop list, and get() returns the
-                        # live object (never upsert a stale snapshot here).
+                        # An in-flight turn was parked at needs_input before the
+                        # transition via _park_stopped_turn, which already moved
+                        # last_seen to the baseline and kept the old anchor in
+                        # replay_from_comment_id.  Anchor it to the refusal
+                        # comment only if it parked, so the notice does not
+                        # start a turn.  Re-check the live entry under the lock:
+                        # a pipeline may have written it since we snapshot the
+                        # loop list, and get() returns the live object (never
+                        # upsert a stale snapshot here).
                         with self._state_lock:
                             live_entry = self._state.get(tid)
                             if live_entry is not None:
                                 live_entry.cleanup_refused_state = (
                                     needs_input_name if transition_ok else current.state
                                 )
-                                if in_flight and live_entry.status in (
-                                    TicketStatus.working,
-                                    TicketStatus.bootstrapping,
-                                ):
-                                    live_entry.status = TicketStatus.needs_input
-                                    _remember_replay_anchor(live_entry)
-                                    if comment is not None:
-                                        live_entry.last_seen_comment_id = comment.id
-                                    else:
-                                        baseline = self._baseline_comment_id(tid)
-                                        if baseline is not None:
-                                            live_entry.last_seen_comment_id = baseline
+                                if parked and comment is not None:
+                                    live_entry.last_seen_comment_id = comment.id
                                 live_entry.updated_at = _iso_now()
                                 self._state.save()
                         continue
@@ -1591,21 +1580,12 @@ class Orchestrator:
                             )
                             continue
 
-                        repaired = False
-                        with self._state_lock:
-                            state_entry = self._state.get(tid)
-                            if (
-                                state_entry is not None
-                                and state_entry.status == TicketStatus.working
-                            ):
-                                # Without this write, the ticket stays working forever and
-                                # tick step 4 never reaches the needs_input/failed resume
-                                # branch for new human comments.
-                                state_entry.status = TicketStatus.needs_input
-                                state_entry.updated_at = _iso_now()
-                                self._state.upsert(state_entry)
-                                self._state.save()
-                                repaired = True
+                        # Without this park, the ticket stays working forever
+                        # and tick step 4 never reaches the needs_input/failed
+                        # resume branch for new human comments.
+                        repaired = self._park_stopped_turn(
+                            tid, allowed_statuses=(TicketStatus.working,)
+                        )
                         if repaired:
                             comment = self._post_comment_safe(
                                 tid,
@@ -1613,24 +1593,7 @@ class Orchestrator:
                                 return_comment=True,
                                 kind="qa",
                             )
-                            with self._state_lock:
-                                # Advance last_seen past the notice so the
-                                # notice does not start a turn and re-enter the
-                                # work, which would kill the serve again; keep
-                                # the old anchor so the next turn still reads
-                                # the comments that fed the stopped turn.
-                                # Re-check the entry: step-3 cleanup removes
-                                # entries without holding _state_lock.
-                                live_entry = self._state.get(tid)
-                                if live_entry is not None:
-                                    _remember_replay_anchor(live_entry)
-                                    if comment is not None:
-                                        live_entry.last_seen_comment_id = comment.id
-                                    else:
-                                        baseline = self._baseline_comment_id(tid)
-                                        if baseline is not None:
-                                            live_entry.last_seen_comment_id = baseline
-                                    self._state.save()
+                            self._anchor_stop_notice(tid, comment)
                             logger.info(
                                 "Repaired stale working QA ticket %s to needs_input",
                                 tid,
@@ -1983,6 +1946,53 @@ class Orchestrator:
         )
         t.start()
 
+    def _park_stopped_turn(
+        self,
+        ticket_id: str,
+        *,
+        allowed_statuses: tuple[TicketStatus, ...] = (
+            TicketStatus.working,
+            TicketStatus.bootstrapping,
+        ),
+    ) -> bool:
+        """Park a stopped turn and move its cursor before any notice posts.
+
+        Moving ``last_seen_comment_id`` to the newest existing comment here,
+        in the same save as the status change, closes the window where a
+        daemon exit after posting the stop notice but before the anchor write
+        left the cursor behind the comment that started the stopped turn, so
+        the next tick would start it again.  The notice is a bot comment, so
+        posting it after the cursor moved cannot start a turn either.
+
+        Returns whether the live entry parked.  ``get()`` returns the live
+        object and never upserts a stale snapshot, because step-3 cleanup can
+        remove entries without holding ``_state_lock``.
+        """
+        baseline = self._baseline_comment_id(ticket_id)
+        with self._state_lock:
+            state_entry = self._state.get(ticket_id)
+            if state_entry is None or state_entry.status not in allowed_statuses:
+                return False
+            state_entry.status = TicketStatus.needs_input
+            state_entry.updated_at = _iso_now()
+            _remember_replay_anchor(state_entry)
+            if baseline is not None:
+                state_entry.last_seen_comment_id = baseline
+            self._state.save()
+        return True
+
+    def _anchor_stop_notice(self, ticket_id: str, comment: Comment | None) -> None:
+        """Anchor ``last_seen_comment_id`` to a posted stop notice."""
+        if comment is None:
+            return
+        with self._state_lock:
+            # Re-check the entry: step-3 cleanup may have removed it while the
+            # comment post was in flight, and get() returns the live object.
+            live_entry = self._state.get(ticket_id)
+            if live_entry is not None:
+                live_entry.last_seen_comment_id = comment.id
+                self._state.save()
+
     def _park_cancelled_turn(
         self, ticket_id: str, notice_body: str, *, kind: str
     ) -> None:
@@ -1990,58 +2000,25 @@ class Orchestrator:
 
         A killed turn leaves its state entry in ``working``/``bootstrapping``,
         which tick step 4 skips, so without this a human reply would never
-        reach it.  When the live entry is in one of those states, set it to
-        ``needs_input`` and post exactly one *notice_body* comment
-        (*kind* labels its footer), then anchor ``last_seen_comment_id`` to
-        that notice (falling back to the newest comment via
-        ``_baseline_comment_id``) so the notice itself never starts a turn.
-        The old anchor is kept in ``replay_from_comment_id`` (when unset), so
-        the comments that fed the cancelled turn are read by the next turn
-        together with the human comment that resumes it.  Does nothing when
-        the entry is missing or already in any other state.
+        reach it.  When the live entry is in one of those states, park it at
+        ``needs_input`` and move ``last_seen_comment_id`` to the newest
+        existing comment (keeping the old anchor in ``replay_from_comment_id``
+        when unset) before posting exactly one *notice_body* comment (*kind*
+        labels its footer), then anchor ``last_seen_comment_id`` to that
+        notice.  The old anchor lets the next turn read the comments that fed
+        the cancelled turn together with the human comment that resumes it.
+        Does nothing when the entry is missing or already in any other state.
 
-        Shared by the QA serve reconciliation and the mid-turn
-        left-In-Progress stop.  The tracker ticket's workflow state is
+        Shared by the QA serve reconciliation, the mid-turn left-In-Progress
+        stop and the projectless stop.  The tracker ticket's workflow state is
         deliberately left alone: the caller owns that decision.
-
-        Lock discipline mirrors the QA path: re-read the live entry under
-        ``_state_lock`` and never upsert a stale snapshot, because step-3
-        cleanup removes entries without holding the lock and an upsert would
-        resurrect a cleaned-up ticket.  ``get()`` returns the live object, so
-        mutating it needs no upsert.
         """
-        made_resumable = False
-        with self._state_lock:
-            state_entry = self._state.get(ticket_id)
-            if state_entry is not None and state_entry.status in (
-                TicketStatus.working,
-                TicketStatus.bootstrapping,
-            ):
-                state_entry.status = TicketStatus.needs_input
-                state_entry.updated_at = _iso_now()
-                self._state.save()
-                made_resumable = True
-        if not made_resumable:
+        if not self._park_stopped_turn(ticket_id):
             return
         comment = self._post_comment_safe(
             ticket_id, notice_body, return_comment=True, kind=kind
         )
-        with self._state_lock:
-            # Advance last_seen past the notice so the notice does not start a
-            # turn; keep the old anchor so the cancelled turn's comments are
-            # replayed by the next one.  Re-check the entry: step-3 cleanup may
-            # have removed it while the comment post was in flight, and get()
-            # returns the live entry.
-            live_entry = self._state.get(ticket_id)
-            if live_entry is not None:
-                _remember_replay_anchor(live_entry)
-                if comment is not None:
-                    live_entry.last_seen_comment_id = comment.id
-                else:
-                    baseline = self._baseline_comment_id(ticket_id)
-                    if baseline is not None:
-                        live_entry.last_seen_comment_id = baseline
-                self._state.save()
+        self._anchor_stop_notice(ticket_id, comment)
 
     def _start_qa_setup(self, winner_id: str, winner: Issue) -> None:
         """Schedule workspace preparation for a never-worked QA winner.
@@ -3289,22 +3266,30 @@ class Orchestrator:
             return
 
         # --- Run agent (B3: pass hide_paths) ---
-        ticket_state.status = TicketStatus.working
-        # An initial turn starts a new session, so an override pins that
-        # session from now on and no override leaves it following the agent's
-        # own configuration.  The mark is persisted before the harness starts
-        # because a turn killed early may already have stored the model.
-        ticket_state.model_override = model is not None
-        # Persisted before the harness starts, so a turn killed or interrupted
-        # before it returns leaves the mark set for the next resume.
-        ticket_state.previous_turn_unfinished = True
-        # Agent takes a turn — re-arm the dirty-workspace guard.
-        ticket_state.cleanup_refused_state = None
-        if not recovering:
-            # A turn started from genuinely new input ends any interruption
-            # streak.
-            ticket_state.interrupted_turns = 0
         with self._state_lock:
+            # A stop sets the cancel flag before it parks the entry, so
+            # re-checking under the same lock as the working write closes the
+            # gap where a stop could park between the check above and this
+            # upsert and then be overwritten as working.
+            if self._is_cancelled(tid):
+                return
+            ticket_state.status = TicketStatus.working
+            # An initial turn starts a new session, so an override pins that
+            # session from now on and no override leaves it following the
+            # agent's own configuration.  The mark is persisted before the
+            # harness starts because a turn killed early may already have
+            # stored the model.
+            ticket_state.model_override = model is not None
+            # Persisted before the harness starts, so a turn killed or
+            # interrupted before it returns leaves the mark set for the next
+            # resume.
+            ticket_state.previous_turn_unfinished = True
+            # Agent takes a turn — re-arm the dirty-workspace guard.
+            ticket_state.cleanup_refused_state = None
+            if not recovering:
+                # A turn started from genuinely new input ends any interruption
+                # streak.
+                ticket_state.interrupted_turns = 0
             self._state.upsert(ticket_state)
             self._state.save()
 
@@ -3815,6 +3800,12 @@ class Orchestrator:
                 )
 
         with self._state_lock:
+            # A stop sets the cancel flag before it parks the entry, so
+            # re-checking under the same lock as the working write closes the
+            # gap where a stop could park between the check above and this
+            # upsert and then be overwritten as working.
+            if self._is_cancelled(tid):
+                return
             ticket_state.status = TicketStatus.working
             # A resume that carries an override pins the session from now on;
             # persist that before the harness starts, because a killed turn may

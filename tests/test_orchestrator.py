@@ -1802,6 +1802,76 @@ class TestNewTicketPipeline:
 
         assert orchestrator._state.learned_default is None
 
+    @pytest.mark.parametrize("pipeline", ["initial", "resume"])
+    def test_stop_park_between_cancel_check_and_working_write_wins(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        pipeline: Literal["initial", "resume"],
+    ) -> None:
+        """A stop that parks after the cancel check cannot be overwritten."""
+        armed = False
+        original_qnote = orchestrator._with_question_format_note
+        original_is_cancelled = orchestrator._is_cancelled
+
+        def arm_on_qnote(text: str) -> str:
+            nonlocal armed
+            armed = True
+            return original_qnote(text)
+
+        def is_cancelled(tid: str) -> bool:
+            nonlocal armed
+            if armed:
+                armed = False
+                assert not original_is_cancelled(tid)
+                # Simulate a stop landing after the check saw "not cancelled":
+                # it sets the cancel flag and parks the entry before the
+                # pipeline's working write.
+                orchestrator._cancel_ticket(tid)
+                assert orchestrator._park_stopped_turn(tid)
+                return False
+            return original_is_cancelled(tid)
+
+        with (
+            mock.patch.object(
+                orchestrator, "_with_question_format_note", side_effect=arm_on_qnote
+            ),
+            mock.patch.object(orchestrator, "_is_cancelled", side_effect=is_cancelled),
+            mock.patch("symphony_linear.orchestrator.run_initial") as m_run_initial,
+            mock.patch("symphony_linear.orchestrator.run_resume") as m_run_resume,
+        ):
+            if pipeline == "initial":
+                with (
+                    mock.patch(
+                        "symphony_linear.orchestrator.clone_workspace"
+                    ) as mock_clone,
+                    mock.patch(
+                        "symphony_linear.orchestrator.finalize_workspace"
+                    ) as mock_finalize,
+                    mock.patch(
+                        "symphony_linear.orchestrator.load_project_config"
+                    ) as mock_load_config,
+                ):
+                    issue = self._setup_mocks(
+                        mock_clone,
+                        mock_finalize,
+                        mock_load_config,
+                        m_run_initial,
+                        linear,
+                    )
+                    orchestrator._new_ticket_pipeline(issue)
+            else:
+                ts = _add_ticket_state(orchestrator, status=TicketStatus.working)
+                orchestrator._state.save()
+                orchestrator._resume_pipeline(ts, replay_message="Work")
+
+        m_run_initial.assert_not_called()
+        m_run_resume.assert_not_called()
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert orchestrator._is_cancelled("ticket-1")
+
 
 # ---------------------------------------------------------------------------
 # Project config integration in new-ticket pipeline
@@ -10783,6 +10853,258 @@ class TestStoppedTurnInputReplay:
         updated = orchestrator._state.get("ticket-1")
         assert updated is not None
         assert updated.replay_from_comment_id == "cmt-seen-1"
+
+    @staticmethod
+    def _restarted(orchestrator: Orchestrator, tmp_path: Path) -> Orchestrator:
+        reloaded = StateManager(tmp_path / "state.json")
+        reloaded.load()
+        return Orchestrator(
+            config=orchestrator._config,
+            state=reloaded,
+            tracker=orchestrator._tracker,
+            workspace=orchestrator._workspace,
+        )
+
+    @staticmethod
+    def _wait_for_tasks(orchestrator: Orchestrator) -> None:
+        with orchestrator._task_lock:
+            futures = list(orchestrator._active_tasks.values())
+        for future in futures:
+            future.result(timeout=5)
+
+    def test_stop_exit_after_notice_does_not_restart_turn(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        tmp_path: Path,
+    ) -> None:
+        """A daemon exit between the mid-turn stop notice and the anchor write
+        leaves the ticket parked, and the notice does not start a turn."""
+        _add_ticket_state(orchestrator, status=TicketStatus.working)
+        orchestrator._state.save()
+        self._register_live_proc(orchestrator)
+
+        timeline = [
+            _make_comment("cmt-seen-1", "previous answer", user_id="usr-bot"),
+            _make_comment("cmt-human-1", "first instruction"),
+        ]
+        linear.set_response("list_comments_since", list(timeline))
+        tick_issue = _make_issue(id="ticket-1", state="Needs Input", labels=["Agent"])
+        linear.set_response("list_triggered_issues", [tick_issue])
+        linear.set_response("get_issue", tick_issue)
+
+        def die_after_notice(tid: str, body: str, **kwargs: Any) -> Comment:
+            timeline.append(
+                _make_comment(
+                    "cmt-ticket-1-2",
+                    f"{body}\n\n*Symphony · {kwargs['kind']}*",
+                    user_id="usr-bot",
+                )
+            )
+            linear.set_response("list_comments_since", list(timeline))
+            raise SystemExit(1)
+
+        with mock.patch.object(
+            orchestrator, "_post_comment_safe", side_effect=die_after_notice
+        ):
+            with pytest.raises(SystemExit):
+                orchestrator._tick()
+
+        restarted = self._restarted(orchestrator, tmp_path)
+        saved = restarted._state.get("ticket-1")
+        assert saved is not None
+        assert saved.status == TicketStatus.needs_input
+        assert saved.last_seen_comment_id == "cmt-human-1"
+        assert saved.replay_from_comment_id == "cmt-seen-1"
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+            ) as m_run_resume,
+        ):
+            restarted._tick()
+            self._wait_for_tasks(restarted)
+            m_run_resume.assert_not_called()
+
+            timeline.append(_make_comment("cmt-human-2", "second instruction"))
+            linear.set_response("list_comments_since", list(timeline))
+            restarted._tick()
+            self._wait_for_tasks(restarted)
+
+        m_run_resume.assert_called_once()
+        msg = m_run_resume.call_args.kwargs["message"]
+        assert "first instruction" in msg
+        assert "second instruction" in msg
+        assert msg.index("first instruction") < msg.index("second instruction")
+        assert "previous answer" not in msg
+
+    def test_dirty_refusal_exit_after_notice_does_not_restart_turn(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+        tmp_path: Path,
+    ) -> None:
+        """A daemon exit between the dirty-workspace refusal post and the
+        cleanup_refused_state write leaves the ticket parked at the baseline."""
+        ws_dir = tmp_path / "workspaces" / "TEAM-1" / "repo"
+        ws_dir.mkdir(parents=True)
+        (ws_dir / "sentinel").write_text("x")
+
+        _add_ticket_state(
+            orchestrator,
+            workspace_path=str(ws_dir),
+            status=TicketStatus.working,
+        )
+        orchestrator._state.save()
+        timeline = [
+            _make_comment("cmt-seen-1", "previous answer", user_id="usr-bot"),
+            _make_comment("cmt-human-1", "first instruction"),
+        ]
+        linear.set_response("list_comments_since", list(timeline))
+        linear.set_response("list_triggered_issues", [])
+        linear.set_response("get_issue", _make_issue(state="Done"))
+        orchestrator._active_tasks["ticket-1"] = Future()
+
+        def die_after_notice(tid: str, body: str, **kwargs: Any) -> Comment:
+            timeline.append(
+                _make_comment(
+                    "cmt-ticket-1-2",
+                    f"{body}\n\n*Symphony · {kwargs['kind']}*",
+                    user_id="usr-bot",
+                )
+            )
+            linear.set_response("list_comments_since", list(timeline))
+            raise SystemExit(1)
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.dirty_summary",
+                return_value="2 uncommitted files.",
+            ),
+            mock.patch.object(orchestrator, "_cancel_ticket"),
+            mock.patch.object(
+                orchestrator, "_post_comment_safe", side_effect=die_after_notice
+            ),
+        ):
+            with pytest.raises(SystemExit):
+                orchestrator._tick()
+
+        restarted = self._restarted(orchestrator, tmp_path)
+        saved = restarted._state.get("ticket-1")
+        assert saved is not None
+        assert saved.status == TicketStatus.needs_input
+        assert saved.last_seen_comment_id == "cmt-human-1"
+        assert saved.replay_from_comment_id == "cmt-seen-1"
+        assert saved.cleanup_refused_state is None
+        assert ws_dir.exists()
+
+        moved = _make_issue(id="ticket-1", state="Needs Input", labels=["Agent"])
+        linear.set_response("list_triggered_issues", [moved])
+        linear.set_response("get_issue", moved)
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+            ) as m_run_resume,
+        ):
+            restarted._tick()
+            self._wait_for_tasks(restarted)
+            m_run_resume.assert_not_called()
+
+            timeline.append(_make_comment("cmt-human-2", "second instruction"))
+            linear.set_response("list_comments_since", list(timeline))
+            restarted._tick()
+            self._wait_for_tasks(restarted)
+
+        m_run_resume.assert_called_once()
+        msg = m_run_resume.call_args.kwargs["message"]
+        assert "first instruction" in msg
+        assert "second instruction" in msg
+        assert msg.index("first instruction") < msg.index("second instruction")
+        assert "previous answer" not in msg
+
+    def test_qa_repair_exit_after_notice_does_not_restart_turn(
+        self,
+        tmp_path: Path,
+        state_mgr: StateManager,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A daemon exit between the stale QA repair notice and the anchor
+        write leaves the ticket parked, and the notice starts no turn."""
+        config = _make_qa_config(tmp_path)
+        orch = Orchestrator(
+            config=config,
+            state=state_mgr,
+            tracker=LinearTracker(linear=linear, config=config.linear),
+            workspace=tmp_path / "ws",
+        )  # type: ignore[arg-type]
+        _add_ticket_state(orch, status=TicketStatus.working)
+        orch._state.save()
+        qa_issue = _make_issue(id="ticket-1", state="In Review", labels=["Agent"])
+        timeline = [
+            _make_comment("cmt-seen-1", "previous answer", user_id="usr-bot"),
+            _make_comment("cmt-human-1", "first instruction"),
+        ]
+        linear.set_response("list_comments_since", list(timeline))
+        linear.set_response("list_triggered_issues", [qa_issue])
+
+        def die_after_notice(tid: str, body: str, **kwargs: Any) -> Comment:
+            timeline.append(
+                _make_comment(
+                    "cmt-ticket-1-2",
+                    f"{body}\n\n*Symphony · {kwargs['kind']}*",
+                    user_id="usr-bot",
+                )
+            )
+            linear.set_response("list_comments_since", list(timeline))
+            raise SystemExit(1)
+
+        with (
+            mock.patch.object(orch, "_reconcile_serve"),
+            mock.patch.object(orch, "_post_comment_safe", side_effect=die_after_notice),
+        ):
+            with pytest.raises(SystemExit):
+                orch._tick()
+
+        restarted = self._restarted(orch, tmp_path)
+        saved = restarted._state.get("ticket-1")
+        assert saved is not None
+        assert saved.status == TicketStatus.needs_input
+        assert saved.last_seen_comment_id == "cmt-human-1"
+        assert saved.replay_from_comment_id == "cmt-seen-1"
+
+        with (
+            mock.patch.object(restarted, "_reconcile_serve"),
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+            ) as m_run_resume,
+        ):
+            restarted._tick()
+            self._wait_for_tasks(restarted)
+            m_run_resume.assert_not_called()
+
+            timeline.append(_make_comment("cmt-human-2", "second instruction"))
+            linear.set_response("list_comments_since", list(timeline))
+            restarted._tick()
+            self._wait_for_tasks(restarted)
+
+        m_run_resume.assert_called_once()
+        msg = m_run_resume.call_args.kwargs["message"]
+        assert "first instruction" in msg
+        assert "second instruction" in msg
+        assert msg.index("first instruction") < msg.index("second instruction")
+        assert "previous answer" not in msg
 
 
 # ---------------------------------------------------------------------------

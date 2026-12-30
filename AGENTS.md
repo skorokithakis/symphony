@@ -227,11 +227,14 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   to the workflow state the ticket was left in (Needs Input if the transition
   succeeded, the state it was already in if it failed). When the stopped turn
   had left the entry in `working`/`bootstrapping`, the refusal also parks it at
-  `TicketStatus.needs_input`, anchors `last_seen_comment_id` to the refusal
-  comment (falling back to `_baseline_comment_id`) so the notice does not start
-  a turn, and keeps the old anchor in `replay_from_comment_id` so a later human
-  comment resumes work and reads the comments that fed the cancelled turn;
-  without this the entry would stay `working` + `cleanup_refused_state`, which
+  `TicketStatus.needs_input` and moves `last_seen_comment_id` to the newest
+  existing comment before the transition and comment post (the shared
+  `_park_stopped_turn`), keeps the old anchor in `replay_from_comment_id`, and
+  then anchors `last_seen_comment_id` to the refusal comment only if it
+  parked, so the notice does not start a turn and a daemon exit before that
+  second write still cannot restart the stopped turn; a later human comment
+  resumes work and reads the comments that fed the cancelled turn. Without
+  this the entry would stay `working` + `cleanup_refused_state`, which
   step 4 skips, and no reply could ever resume it. A later cleanup deletes
   (rmtree) only when the ticket has moved away from that recorded state; if the
   ticket is still in it — human never moved it again, or the refusal transition
@@ -628,6 +631,17 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `_park_cancelled_turn` (Stop, left In Progress, QA entry, untriggered
   projectless stop), the dirty-workspace refusal park in tick step 3, and the
   tick step 4 repair of a stale `working` ticket found in QA after a restart.
+  All three park through `_park_stopped_turn`, which in one save moves the
+  status to `needs_input`, records `replay_from_comment_id` and moves
+  `last_seen_comment_id` to the newest existing comment before the notice
+  posts. `_park_cancelled_turn` and the QA repair then call
+  `_anchor_stop_notice`; the dirty refusal makes its own post-comment write,
+  anchoring `last_seen_comment_id` to the refusal comment only if it parked.
+  After a successful baseline fetch the notice and earlier comments cannot by
+  themselves start a turn even if the daemon exits between the notice post and
+  that second write, while a later human reply still replays the stopped
+  turn's input. A failed baseline fetch still parks but leaves the cursor
+  where it was.
   It is written only when it is `None`, so repeated stops keep the oldest
   anchor; `REPLAY_FROM_START` (the empty string) is stored when the old anchor
   was `None`, because `None` in the field means "no stopped turn left input
@@ -787,11 +801,11 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   still neither In Progress nor QA it stops the turn: `_cancel_ticket`, then
   the shared `_park_cancelled_turn` helper — the same park/notice/anchor logic
   `_reconcile_serve` uses for a QA winner — which, for a `working` or
-  `bootstrapping` entry, sets `TicketStatus.needs_input`, posts one
-  `cleanup`-kind notice naming the current state, anchors
-  `last_seen_comment_id` to that notice (falling back to
-  `_baseline_comment_id`) and keeps the old anchor in
-  `replay_from_comment_id`, deliberately leaving the tracker state alone. The
+  `bootstrapping` entry, sets `TicketStatus.needs_input` and moves
+  `last_seen_comment_id` to the newest existing comment before posting one
+  `cleanup`-kind notice naming the current state, keeps the old anchor in
+  `replay_from_comment_id`, and anchors `last_seen_comment_id` to that notice
+  afterwards, deliberately leaving the tracker state alone. The
   rest of step 4 is then skipped for that ticket (no mid-turn warning, no
   scheduling); a `TrackerError` on the re-fetch is logged and the ticket is
   skipped until the next tick. "Task in flight" is not the signal — the daemon
@@ -829,10 +843,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `needs_input_state`. When a winner has an in-flight agent turn,
   `_reconcile_serve` cancels it before starting the serve. For a `working` or
   `bootstrapping` state entry, the cancellation parks the internal status at
-  `TicketStatus.needs_input`, posts one `qa`-kind comment telling the human to
-  reply to continue, and advances `last_seen_comment_id` to that comment (or to
-  the newest comment id if the post fails) so earlier comments are not
-  replayed; it deliberately leaves the tracker ticket in QA.
+  `TicketStatus.needs_input` and moves `last_seen_comment_id` to the newest
+  existing comment before posting one `qa`-kind comment telling the human to
+  reply to continue, then advances `last_seen_comment_id` to that comment, so
+  earlier comments cannot start a turn on their own even if the post fails
+  (a later human reply still replays them); it deliberately
+  leaves the tracker ticket in QA.
   Nothing about the serve is persisted to the workspace database; on daemon restart the
   reconciliation loop sees the ticket still in `qa_state` and relaunches the
   serve naturally. A serve that dies (within or after the 10s watchdog window)
