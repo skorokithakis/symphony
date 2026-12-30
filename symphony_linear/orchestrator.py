@@ -3384,27 +3384,30 @@ class Orchestrator:
                 body,
                 return_comment=True,
             )
+            stopped = False
             with self._state_lock:
                 live_entry = self._state.get(tid)
                 if live_entry is None:
                     return
                 # A stop that parked the ticket while the error comment was
-                # being posted kept its replay anchor; this late write must
-                # not erase it.
-                stopped = self._is_cancelled(tid) or (
-                    live_entry.status != TicketStatus.working
-                )
-                live_entry.status = TicketStatus.failed
-                live_entry.updated_at = _iso_now()
-                if err_comment is not None:
-                    live_entry.last_seen_comment_id = err_comment.id  # B1
+                # being posted kept its status, anchor and replay anchor; this
+                # late write must change none of them.
+                stopped = self._turn_write_stopped(tid, live_entry)
                 if not stopped:
+                    live_entry.status = TicketStatus.failed
+                    live_entry.updated_at = _iso_now()
+                    if err_comment is not None:
+                        live_entry.last_seen_comment_id = err_comment.id  # B1
                     live_entry.replay_from_comment_id = None
-                live_entry.session_id = exc.session_id  # salvaged session, if any
-                live_entry.agent = (
-                    self._config.agent if exc.session_id is not None else None
-                )
-                self._state.save()
+                    live_entry.session_id = exc.session_id  # salvaged session, if any
+                    live_entry.agent = (
+                        self._config.agent if exc.session_id is not None else None
+                    )
+                    self._state.save()
+            if stopped:
+                # A stopped timeout still keeps its parsed session so the next
+                # human reply resumes it instead of starting over.
+                self._salvage_cancelled_session(tid, exc.session_id)
             return
         except AgentCancelled as exc:
             logger.info("Agent turn cancelled for %s", tid)
@@ -3423,17 +3426,15 @@ class Orchestrator:
                 if live_entry is None:
                     return
                 # A stop that parked the ticket while the error comment was
-                # being posted kept its replay anchor; this late write must
-                # not erase it.
-                stopped = self._is_cancelled(tid) or (
-                    live_entry.status != TicketStatus.working
-                )
+                # being posted kept its status, anchor, replay anchor and
+                # session; this late write must change none of them.
+                if self._turn_write_stopped(tid, live_entry):
+                    return
                 live_entry.status = TicketStatus.failed
                 live_entry.updated_at = _iso_now()
                 if err_comment is not None:
                     live_entry.last_seen_comment_id = err_comment.id  # B1
-                if not stopped:
-                    live_entry.replay_from_comment_id = None
+                live_entry.replay_from_comment_id = None
                 live_entry.session_id = None  # ensure no-session path on retry
                 live_entry.agent = None
                 self._state.save()
@@ -3489,10 +3490,15 @@ class Orchestrator:
             except Exception:
                 logger.exception("Failed to edit metadata comment for %s", tid)
 
-        ticket_state.session_id = session_id
-        ticket_state.agent = self._config.agent
         with self._state_lock:
-            self._state.upsert(ticket_state)
+            live_entry = self._state.get(tid)
+            if live_entry is None:
+                logger.info(
+                    "Ticket %s was removed before its session write — skipping", tid
+                )
+                return
+            live_entry.session_id = session_id
+            live_entry.agent = self._config.agent
             self._state.save()
 
         # Fix 2: guard before _post_final_message.
@@ -3511,7 +3517,6 @@ class Orchestrator:
         )
         if last_comment is None:
             return  # state saved as failed inside _post_final_message
-        ticket_state.last_seen_comment_id = last_comment.id
 
         # Guard: if cancelled between final message and transition (e.g. ticket moved
         # to QA state by a human), do not clobber the QA state with needs_input.
@@ -3551,15 +3556,18 @@ class Orchestrator:
                     tid,
                 )
                 return
-            stopped = self._is_cancelled(tid) or (
-                live_entry.status != TicketStatus.working
-            )
+            if self._turn_write_stopped(tid, live_entry):
+                logger.info(
+                    "Ticket %s was stopped before its final state write — leaving state unchanged",
+                    tid,
+                )
+                return
             live_entry.status = (
                 TicketStatus.needs_input if transition_ok else TicketStatus.failed
             )
+            live_entry.last_seen_comment_id = last_comment.id
+            live_entry.replay_from_comment_id = None
             live_entry.updated_at = _iso_now()
-            if not stopped:
-                live_entry.replay_from_comment_id = None
             self._state.save()
 
         logger.info("New ticket pipeline complete for %s", tid)
@@ -3913,17 +3921,15 @@ class Orchestrator:
                 if live_entry is None:
                     return
                 # A stop that parked the ticket while the error comment was
-                # being posted kept its replay anchor; this late write must
-                # not erase it.
-                stopped = self._is_cancelled(tid) or (
-                    live_entry.status != TicketStatus.working
-                )
+                # being posted kept its status, anchor and replay anchor; this
+                # late write must change none of them.
+                if self._turn_write_stopped(tid, live_entry):
+                    return
                 live_entry.status = TicketStatus.failed
                 live_entry.updated_at = _iso_now()
                 if err_comment is not None:
                     live_entry.last_seen_comment_id = err_comment.id
-                if not stopped:
-                    live_entry.replay_from_comment_id = None
+                live_entry.replay_from_comment_id = None
                 self._state.save()
             return
         except AgentCancelled as exc:
@@ -3943,17 +3949,15 @@ class Orchestrator:
                 if live_entry is None:
                     return
                 # A stop that parked the ticket while the error comment was
-                # being posted kept its replay anchor; this late write must
-                # not erase it.
-                stopped = self._is_cancelled(tid) or (
-                    live_entry.status != TicketStatus.working
-                )
+                # being posted kept its status, anchor, replay anchor and
+                # session; this late write must change none of them.
+                if self._turn_write_stopped(tid, live_entry):
+                    return
                 live_entry.status = TicketStatus.failed
                 live_entry.updated_at = _iso_now()
                 if err_comment is not None:
                     live_entry.last_seen_comment_id = err_comment.id
-                if not stopped:
-                    live_entry.replay_from_comment_id = None
+                live_entry.replay_from_comment_id = None
                 self._state.save()
             return
 
@@ -3977,7 +3981,6 @@ class Orchestrator:
         )
         if last_comment is None:
             return
-        ticket_state.last_seen_comment_id = last_comment.id
 
         # Guard: if cancelled between final message and transition (e.g. ticket moved
         # to QA state by a human), do not clobber the QA state with needs_input.
@@ -4016,15 +4019,18 @@ class Orchestrator:
                     tid,
                 )
                 return
-            stopped = self._is_cancelled(tid) or (
-                live_entry.status != TicketStatus.working
-            )
+            if self._turn_write_stopped(tid, live_entry):
+                logger.info(
+                    "Ticket %s was stopped before its final state write — leaving state unchanged",
+                    tid,
+                )
+                return
             live_entry.status = (
                 TicketStatus.needs_input if transition_ok else TicketStatus.failed
             )
+            live_entry.last_seen_comment_id = last_comment.id
+            live_entry.replay_from_comment_id = None
             live_entry.updated_at = _iso_now()
-            if not stopped:
-                live_entry.replay_from_comment_id = None
             self._state.save()
 
         logger.info("Resume pipeline complete for %s", tid)
@@ -4047,6 +4053,15 @@ class Orchestrator:
         elif outcome is TurnEnd.delivered:
             with self._task_lock:
                 self._delivered_replies.add(tid)
+
+    def _turn_write_stopped(self, tid: str, live_entry: TicketState) -> bool:
+        """Whether a stop parked *live_entry* after the turn's input was fixed.
+
+        A cancel only marks the ticket, and a park that already landed moved
+        the status off ``working``.  Either means an end-of-turn write must
+        leave the stopped entry alone.  Callers hold ``_state_lock``.
+        """
+        return self._is_cancelled(tid) or live_entry.status != TicketStatus.working
 
     def _clear_previous_turn_unfinished(self, ticket_id: str) -> None:
         """Clear the interrupted-turn mark once a harness call returns normally.
@@ -4295,10 +4310,9 @@ class Orchestrator:
             logger.exception("Failed to post final message for %s", tid)
             with self._state_lock:
                 ts = self._state.get(tid)
-                if ts is not None:
+                if ts is not None and not self._turn_write_stopped(tid, ts):
                     ts.status = TicketStatus.failed
                     ts.updated_at = _iso_now()
-                    self._state.upsert(ts)
                     self._state.save()
             # The reply is lost; park the tracker ticket in Needs Input so it
             # does not sit in In Progress with nothing working.  No error

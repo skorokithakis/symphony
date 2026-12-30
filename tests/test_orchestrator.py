@@ -1413,8 +1413,8 @@ class TestNewTicketPipeline:
         """A cancelled ticket's failure path skips the Needs Input transition.
 
         A human may have moved the ticket to QA mid-turn; the failure handler
-        must not drag it back.  The error comment and internal failed state
-        still happen.
+        must not drag it back or overwrite the entry a stop will park.  The
+        error comment still posts.
         """
         linear.set_response(
             "get_project",
@@ -1454,12 +1454,13 @@ class TestNewTicketPipeline:
         transitions = linear.calls.get("transition_to_state", [])
         assert ("ticket-1", "Needs Input") not in transitions
 
-        # The error comment is still posted, and the internal state stays failed.
+        # The error comment is still posted, but the stopped write changes nothing.
         post_calls = linear.calls.get("post_comment", [])
         assert any("timed out" in body for _, body in post_calls)
         ts = orchestrator._state.get("ticket-1")
         assert ts is not None
-        assert ts.status == TicketStatus.failed
+        assert ts.status == TicketStatus.working
+        assert ts.last_seen_comment_id is None
 
     def test_failed_transition_saves_failed(
         self, orchestrator: Orchestrator, linear: FakeLinearClient
@@ -10236,9 +10237,8 @@ class TestStoppedTurnInputReplay:
     ) -> None:
         """A stop parked while the final reply posts survives the late write."""
         ts = _add_ticket_state(orchestrator, status=TicketStatus.needs_input)
-        linear.set_response(
-            "list_comments_since", [_make_comment("cmt-human-1", "Work")]
-        )
+        timeline = [_make_comment("cmt-human-1", "Work")]
+        linear.set_response("list_comments_since", timeline)
 
         def park_during_final_post(*args: Any, **kwargs: Any) -> Comment:
             orchestrator._cancel_ticket("ticket-1")
@@ -10261,7 +10261,27 @@ class TestStoppedTurnInputReplay:
 
         updated = orchestrator._state.get("ticket-1")
         assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert updated.last_seen_comment_id == "cmt-ticket-1-2"
         assert updated.replay_from_comment_id == "cmt-seen-1"
+
+        timeline.extend(
+            [
+                _make_comment(
+                    "cmt-ticket-1-2",
+                    "stopped\n\n*Symphony · cleanup*",
+                    user_id="usr-bot",
+                ),
+                _make_comment("cmt-human-2", "Next"),
+            ]
+        )
+        orchestrator._clear_cancelled("ticket-1")
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+        ) as m_run_resume:
+            orchestrator._resume_pipeline(updated)
+        m_run_resume.assert_called_once()
+        assert "Next" in m_run_resume.call_args.kwargs["message"]
 
     def test_stop_during_error_post_keeps_replay_anchor(
         self,
@@ -10270,9 +10290,8 @@ class TestStoppedTurnInputReplay:
     ) -> None:
         """A stop parked while the error comment posts survives the late write."""
         ts = _add_ticket_state(orchestrator, status=TicketStatus.needs_input)
-        linear.set_response(
-            "list_comments_since", [_make_comment("cmt-human-1", "Work")]
-        )
+        timeline = [_make_comment("cmt-human-1", "Work")]
+        linear.set_response("list_comments_since", timeline)
         orig_post = orchestrator._post_comment_safe
         parked = False
 
@@ -10299,7 +10318,406 @@ class TestStoppedTurnInputReplay:
 
         updated = orchestrator._state.get("ticket-1")
         assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert updated.last_seen_comment_id == "cmt-ticket-1-2"
         assert updated.replay_from_comment_id == "cmt-seen-1"
+        assert updated.session_id == "ses-abc"
+
+        timeline.extend(
+            [
+                _make_comment(
+                    "cmt-ticket-1-2",
+                    "stopped\n\n*Symphony · cleanup*",
+                    user_id="usr-bot",
+                ),
+                _make_comment("cmt-human-2", "Next"),
+            ]
+        )
+        orchestrator._clear_cancelled("ticket-1")
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+        ) as m_run_resume:
+            orchestrator._resume_pipeline(updated)
+        m_run_resume.assert_called_once()
+        assert "Next" in m_run_resume.call_args.kwargs["message"]
+
+    def test_new_ticket_stop_during_final_post_keeps_park(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A stop parked while a first turn's reply posts survives the late write."""
+        linear.set_response(
+            "get_project",
+            Project(
+                id="proj-1",
+                name="Test",
+                links=[
+                    ProjectLink(label="Repo", url="https://github.com/org/repo.git")
+                ],
+            ),
+        )
+        linear.set_response("get_issue", _make_issue(description="Fix"))
+        timeline: list[Comment] = []
+        linear.set_response("list_comments_since", timeline)
+
+        def park_during_final_post(*args: Any, **kwargs: Any) -> Comment:
+            orchestrator._cancel_ticket("ticket-1")
+            orchestrator._park_cancelled_turn(
+                "ticket-1", "**Symphony**: stopped", kind="cleanup"
+            )
+            return _make_comment("cmt-final-1", "Done!")
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.clone_workspace",
+                return_value="/tmp/ws/TEAM-1",
+            ),
+            mock.patch("symphony_linear.orchestrator.finalize_workspace"),
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_initial",
+                return_value=("ses-abc", "Done!", None),
+            ),
+            mock.patch.object(
+                orchestrator,
+                "_post_final_message",
+                side_effect=park_during_final_post,
+            ),
+        ):
+            orchestrator._new_ticket_pipeline(_make_issue(description="Fix"))
+
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert updated.last_seen_comment_id == "cmt-ticket-1-3"
+        assert updated.replay_from_comment_id == REPLAY_FROM_START
+        assert updated.session_id == "ses-abc"
+
+        timeline.extend(
+            [
+                _make_comment(
+                    "cmt-ticket-1-3",
+                    "stopped\n\n*Symphony · cleanup*",
+                    user_id="usr-bot",
+                ),
+                _make_comment("cmt-human-1", "Next"),
+            ]
+        )
+        orchestrator._clear_cancelled("ticket-1")
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+        ) as m_run_resume:
+            orchestrator._resume_pipeline(updated)
+        m_run_resume.assert_called_once()
+        assert "Next" in m_run_resume.call_args.kwargs["message"]
+
+    def test_new_ticket_stop_during_error_post_keeps_park_and_session(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A stopped first-turn timeout keeps the park and salvages its session."""
+        linear.set_response(
+            "get_project",
+            Project(
+                id="proj-1",
+                name="Test",
+                links=[
+                    ProjectLink(label="Repo", url="https://github.com/org/repo.git")
+                ],
+            ),
+        )
+        linear.set_response("get_issue", _make_issue(description="Fix"))
+        timeline: list[Comment] = []
+        linear.set_response("list_comments_since", timeline)
+        orig_post = orchestrator._post_comment_safe
+        parked = False
+
+        def post_safe(tid: str, body: str, **kwargs: Any) -> Comment | None:
+            nonlocal parked
+            if not parked:
+                parked = True
+                orchestrator._cancel_ticket(tid)
+                orchestrator._park_cancelled_turn(
+                    tid, "**Symphony**: stopped", kind="cleanup"
+                )
+            return orig_post(tid, body, **kwargs)
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.clone_workspace",
+                return_value="/tmp/ws/TEAM-1",
+            ),
+            mock.patch("symphony_linear.orchestrator.finalize_workspace"),
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_initial",
+                side_effect=OpenCodeTimeout(
+                    "timeout",
+                    session_id="ses_salvaged",
+                    reason="produced no output for 1200s",
+                ),
+            ),
+            mock.patch.object(
+                orchestrator, "_post_comment_safe", side_effect=post_safe
+            ),
+        ):
+            orchestrator._new_ticket_pipeline(_make_issue(description="Fix"))
+
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert updated.last_seen_comment_id == "cmt-ticket-1-3"
+        assert updated.replay_from_comment_id == REPLAY_FROM_START
+        assert updated.session_id == "ses_salvaged"
+        assert updated.agent == "opencode"
+
+        timeline.extend(
+            [
+                _make_comment(
+                    "cmt-ticket-1-3",
+                    "stopped\n\n*Symphony · cleanup*",
+                    user_id="usr-bot",
+                ),
+                _make_comment("cmt-human-1", "Next"),
+            ]
+        )
+        orchestrator._clear_cancelled("ticket-1")
+        with mock.patch(
+            "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+        ) as m_run_resume:
+            orchestrator._resume_pipeline(updated)
+        m_run_resume.assert_called_once()
+        assert "Next" in m_run_resume.call_args.kwargs["message"]
+
+    def test_new_ticket_stop_during_agent_error_keeps_park(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A stopped first-turn error does not overwrite the park."""
+        linear.set_response(
+            "get_project",
+            Project(
+                id="proj-1",
+                name="Test",
+                links=[
+                    ProjectLink(label="Repo", url="https://github.com/org/repo.git")
+                ],
+            ),
+        )
+        linear.set_response("get_issue", _make_issue(description="Fix"))
+        orig_post = orchestrator._post_comment_safe
+        parked = False
+
+        def post_safe(tid: str, body: str, **kwargs: Any) -> Comment | None:
+            nonlocal parked
+            if not parked:
+                parked = True
+                orchestrator._cancel_ticket(tid)
+                orchestrator._park_cancelled_turn(
+                    tid, "**Symphony**: stopped", kind="cleanup"
+                )
+            return orig_post(tid, body, **kwargs)
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.clone_workspace",
+                return_value="/tmp/ws/TEAM-1",
+            ),
+            mock.patch("symphony_linear.orchestrator.finalize_workspace"),
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_initial",
+                side_effect=OpenCodeError("boom"),
+            ),
+            mock.patch.object(
+                orchestrator, "_post_comment_safe", side_effect=post_safe
+            ),
+        ):
+            orchestrator._new_ticket_pipeline(_make_issue(description="Fix"))
+
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert updated.last_seen_comment_id == "cmt-ticket-1-3"
+        assert updated.replay_from_comment_id == REPLAY_FROM_START
+
+    def test_stop_during_finish_turn_keeps_park(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A stop parked during the final transition survives the guarded write."""
+        ts = _add_ticket_state(orchestrator, status=TicketStatus.needs_input)
+        linear.set_response(
+            "list_comments_since", [_make_comment("cmt-human-1", "Work")]
+        )
+
+        def park_during_finish_turn(tid: str, turn: str | None) -> None:
+            orchestrator._cancel_ticket(tid)
+            orchestrator._park_cancelled_turn(
+                tid, "**Symphony**: stopped", kind="cleanup"
+            )
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+            ),
+            mock.patch.object(
+                orchestrator, "_finish_turn", side_effect=park_during_finish_turn
+            ),
+        ):
+            orchestrator._resume_pipeline(ts)
+
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert updated.last_seen_comment_id == "cmt-ticket-1-3"
+        assert updated.replay_from_comment_id == "cmt-seen-1"
+
+    def test_new_ticket_stop_during_finish_turn_keeps_park(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A first-turn stop during the final transition survives the guarded write."""
+        linear.set_response(
+            "get_project",
+            Project(
+                id="proj-1",
+                name="Test",
+                links=[
+                    ProjectLink(label="Repo", url="https://github.com/org/repo.git")
+                ],
+            ),
+        )
+        linear.set_response("get_issue", _make_issue(description="Fix"))
+        linear.set_response("list_comments_since", [])
+
+        def park_during_finish_turn(tid: str, turn: str | None) -> None:
+            orchestrator._cancel_ticket(tid)
+            orchestrator._park_cancelled_turn(
+                tid, "**Symphony**: stopped", kind="cleanup"
+            )
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.clone_workspace",
+                return_value="/tmp/ws/TEAM-1",
+            ),
+            mock.patch("symphony_linear.orchestrator.finalize_workspace"),
+            mock.patch(
+                "symphony_linear.orchestrator.load_project_config",
+                return_value=ProjectConfig(),
+            ),
+            mock.patch(
+                "symphony_linear.orchestrator.run_initial",
+                return_value=("ses-abc", "Done!", None),
+            ),
+            mock.patch.object(
+                orchestrator, "_finish_turn", side_effect=park_during_finish_turn
+            ),
+        ):
+            orchestrator._new_ticket_pipeline(_make_issue(description="Fix"))
+
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert updated.last_seen_comment_id == "cmt-ticket-1-4"
+        assert updated.replay_from_comment_id == REPLAY_FROM_START
+        assert updated.session_id == "ses-abc"
+
+    def test_final_post_failure_after_park_does_not_overwrite_park(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+    ) -> None:
+        """The failure write skips an entry parked without setting the cancel flag."""
+        ts = _add_ticket_state(orchestrator, status=TicketStatus.needs_input)
+        linear.set_response(
+            "list_comments_since", [_make_comment("cmt-human-1", "Work")]
+        )
+        orig_retry = orchestrator._retry_transient
+
+        def retry(tid: str, description: str, call: Any) -> Any:
+            if description == "posting the final reply":
+                orchestrator._park_cancelled_turn(
+                    tid, "**Symphony**: stopped", kind="cleanup"
+                )
+                raise TrackerError("post failed")
+            return orig_retry(tid, description, call)
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume", return_value=("Done!", None)
+            ),
+            mock.patch.object(orchestrator, "_retry_transient", side_effect=retry),
+        ):
+            orchestrator._resume_pipeline(ts)
+
+        assert not orchestrator._is_cancelled("ticket-1")
+        updated = orchestrator._state.get("ticket-1")
+        assert updated is not None
+        assert updated.status == TicketStatus.needs_input
+        assert updated.last_seen_comment_id == "cmt-ticket-1-2"
+        assert updated.replay_from_comment_id == "cmt-seen-1"
+
+    def test_error_write_between_cancel_and_park_leaves_entry_for_park(
+        self,
+        orchestrator: Orchestrator,
+        linear: FakeLinearClient,
+    ) -> None:
+        """A cancel before the park lets the error write skip, then the park lands."""
+        ts = _add_ticket_state(orchestrator, status=TicketStatus.needs_input)
+        linear.set_response(
+            "list_comments_since", [_make_comment("cmt-human-1", "Work")]
+        )
+        orig_post = orchestrator._post_comment_safe
+
+        def cancel_during_error_post(
+            tid: str, body: str, **kwargs: Any
+        ) -> Comment | None:
+            orchestrator._cancel_ticket(tid)
+            return orig_post(tid, body, **kwargs)
+
+        with (
+            mock.patch(
+                "symphony_linear.orchestrator.run_resume",
+                side_effect=OpenCodeError("boom"),
+            ),
+            mock.patch.object(
+                orchestrator,
+                "_post_comment_safe",
+                side_effect=cancel_during_error_post,
+            ),
+        ):
+            orchestrator._resume_pipeline(ts)
+
+        after_error = orchestrator._state.get("ticket-1")
+        assert after_error is not None
+        assert after_error.status == TicketStatus.working
+        assert after_error.last_seen_comment_id == "cmt-seen-1"
+        assert after_error.replay_from_comment_id is None
+
+        orchestrator._park_cancelled_turn(
+            "ticket-1", "**Symphony**: stopped", kind="cleanup"
+        )
+        parked = orchestrator._state.get("ticket-1")
+        assert parked is not None
+        assert parked.status == TicketStatus.needs_input
+        assert parked.last_seen_comment_id == "cmt-ticket-1-3"
+        assert parked.replay_from_comment_id == "cmt-seen-1"
 
     def test_deleted_replay_anchor_no_session_path_uses_post_notice_comments(
         self,
