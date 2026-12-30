@@ -105,6 +105,13 @@ class LearnedDefaultModel(BaseModel):
 # Ticket state model
 # ---------------------------------------------------------------------------
 
+#: Sentinel stored in :attr:`TicketState.replay_from_comment_id` when a stopped
+#: turn's input began at the start of the comment thread (its old
+#: ``last_seen_comment_id`` was ``None``).  The field itself uses ``None`` for
+#: "no stopped turn left input to replay", so the empty string carries the
+#: "from the start" meaning instead; no tracker gives a comment an empty id.
+REPLAY_FROM_START = ""
+
 
 class TicketState(BaseModel):
     """State for a single ticket being processed by the daemon."""
@@ -130,6 +137,13 @@ class TicketState(BaseModel):
     branch: str = Field(..., description="Git branch name for this ticket")
     last_seen_comment_id: str | None = Field(
         None, description="Last Linear comment ID the bot has seen"
+    )
+    replay_from_comment_id: str | None = Field(
+        None,
+        description="Comment id anchor a stopped turn left behind for the next "
+        "turn to read its human input from; REPLAY_FROM_START means the old "
+        "anchor was None (read from the start of the thread). None means no "
+        "stopped turn left input behind",
     )
     status: TicketStatus = TicketStatus.bootstrapping
     metadata_comment_id: str | None = Field(

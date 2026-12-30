@@ -186,15 +186,17 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   in-flight turn and, for a `working` or `bootstrapping` state entry, parks the
   daemon status at `TicketStatus.needs_input` with one `qa`-kind
   reply-to-continue comment while deliberately leaving the tracker ticket in
-  QA. That notice becomes the new `last_seen_comment_id`, so the comments that
-  fed the cancelled turn are not replayed on the following tick. Tick step 4
-  repairs a stale `working` + in-QA entry to `TicketStatus.needs_input` instead
-  of skipping it, posting a `qa`-kind restart notice and anchoring
-  `last_seen_comment_id` to it the same way. The repair starts no turn, so the
-  normal comment-gated resume pipeline runs on the following tick when a
-  session id is available; without one, the existing fresh-start branch handles
-  the reply. Either way only a human comment posted after the notice resumes
-  work, so the serve survives across ticks until then.
+  QA. That notice becomes the new `last_seen_comment_id`, and the old anchor is
+  kept in `replay_from_comment_id` (when unset), so the notice does not start a
+  turn but the next turn started by a human reply still reads the comments that
+  fed the cancelled turn. Tick step 4 repairs a stale `working` + in-QA entry
+  to `TicketStatus.needs_input` instead of skipping it, posting a `qa`-kind
+  restart notice and anchoring `last_seen_comment_id` to it while keeping the
+  old anchor in `replay_from_comment_id` the same way. The repair starts no
+  turn, so the normal comment-gated resume pipeline runs on the following tick
+  when a session id is available; without one, the existing fresh-start branch
+  handles the reply. Either way only a human comment posted after the notice
+  resumes work, so the serve survives across ticks until then.
 - **The bot's own comments are filtered out** via a visible Markdown footer
   of the form `*Symphony · {kind}*` appended at the tracker-adapter layer
   from a `kind` string supplied by the caller (e.g. `"workspace"`, `"final"`,
@@ -225,9 +227,10 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   to the workflow state the ticket was left in (Needs Input if the transition
   succeeded, the state it was already in if it failed). When the stopped turn
   had left the entry in `working`/`bootstrapping`, the refusal also parks it at
-  `TicketStatus.needs_input` and anchors `last_seen_comment_id` to the refusal
-  comment (falling back to `_baseline_comment_id`), so the comments that fed
-  the cancelled turn are not replayed and a later human comment resumes work;
+  `TicketStatus.needs_input`, anchors `last_seen_comment_id` to the refusal
+  comment (falling back to `_baseline_comment_id`) so the notice does not start
+  a turn, and keeps the old anchor in `replay_from_comment_id` so a later human
+  comment resumes work and reads the comments that fed the cancelled turn;
   without this the entry would stay `working` + `cleanup_refused_state`, which
   step 4 skips, and no reply could ever resume it. A later cleanup deletes
   (rmtree) only when the ticket has moved away from that recorded state; if the
@@ -618,6 +621,33 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `status = working`), and the recovery re-run only fires for tickets that are
   still in the tick's trigger list and not cleanup-refused, so untriggered
   tickets and dirty-workspace refusals are left alone.
+- **A stopped turn's input is kept for the next turn.**
+  `TicketState.replay_from_comment_id` records the anchor a stop notice moved
+  `last_seen_comment_id` past, and the next turn reads human comments from it
+  when set. It is set only where a stop notice is anchored: the three paths are
+  `_park_cancelled_turn` (Stop, left In Progress, QA entry, untriggered
+  projectless stop), the dirty-workspace refusal park in tick step 3, and the
+  tick step 4 repair of a stale `working` ticket found in QA after a restart.
+  It is written only when it is `None`, so repeated stops keep the oldest
+  anchor; `REPLAY_FROM_START` (the empty string) is stored when the old anchor
+  was `None`, because `None` in the field means "no stopped turn left input
+  behind" and the empty string carries "read from the start of the thread".
+  The trigger gate still measures from `last_seen_comment_id` (only a human
+  comment after the stop notice starts a turn); `_resume_pipeline`, the tick
+  step 4 no-session fresh-start path (the pending input it hands
+  `_new_ticket_pipeline`) and `_rerun_interrupted_turn` read input from
+  `replay_from_comment_id` when set, else `last_seen_comment_id`.
+  `_prepare_workspace` carries the field onto the fresh state entry a retried
+  or recovery initial pipeline creates, so two stops in a row still keep the
+  oldest anchor. Pipelines clear it to `None` wherever they advance
+  `last_seen_comment_id` at turn end (success and error paths), so a daemon
+  restart mid-turn still replays the carried comments; a turn cancelled before
+  its end leaves it for recovery. A stop that parked the entry while the final
+  or error post was in flight keeps its anchor (the late write checks the live
+  entry under `_state_lock`), `_park_interrupted_turn` clears it when recovery
+  gives up and advances `last_seen_comment_id`, and a replay anchor comment
+  deleted on the tracker falls back to the post-notice comments. `SessionRecord`
+  does not carry it.
 - **Auto-restart on checkout change is detection only.** `CheckoutWatcher`
   (in `checkout.py`) stores the package checkout's `HEAD` at `run()` startup
   and, each loop iteration *before* `_tick`, re-reads it. A change counts only
@@ -730,11 +760,12 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `_is_cancelled` early return), a warned comment remains pending. In the QA
   case, `_reconcile_serve` parks the cancelled `working`/`bootstrapping` entry
   at `TicketStatus.needs_input` and advances `last_seen_comment_id` to its
-  reply-to-continue notice, so the comments that fed the cancelled turn
-  (including any warned mid-turn comment) are deliberately dropped rather than
-  consumed by the next turn; only a later human comment resumes. An untriggered
-  ticket is left alone; preserving restart recovery is worth more than
-  suppressing that late read.
+  reply-to-continue notice while keeping the old anchor in
+  `replay_from_comment_id`, so the next turn, started by a later human comment,
+  reads the comments that fed the cancelled turn (including any warned
+  mid-turn comment) together with that reply; the notice alone starts no turn.
+  An untriggered ticket is left alone; preserving restart recovery is worth
+  more than suppressing that late read.
 - **No auto-retry on failure.** A failed ticket goes to `TicketStatus.failed`
   and only retries if the user comments (resume path) or if there's no
   session id yet (re-runs the initial pipeline). The internal status and the
@@ -757,9 +788,10 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the shared `_park_cancelled_turn` helper — the same park/notice/anchor logic
   `_reconcile_serve` uses for a QA winner — which, for a `working` or
   `bootstrapping` entry, sets `TicketStatus.needs_input`, posts one
-  `cleanup`-kind notice naming the current state, and anchors
+  `cleanup`-kind notice naming the current state, anchors
   `last_seen_comment_id` to that notice (falling back to
-  `_baseline_comment_id`), deliberately leaving the tracker state alone. The
+  `_baseline_comment_id`) and keeps the old anchor in
+  `replay_from_comment_id`, deliberately leaving the tracker state alone. The
   rest of step 4 is then skipped for that ticket (no mid-turn warning, no
   scheduling); a `TrackerError` on the re-fetch is logged and the ticket is
   skipped until the next tick. "Task in flight" is not the signal — the daemon
@@ -771,9 +803,9 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `run_setup` raise `SetupFailed`; `_prepare_workspace`'s finalize failure path
   checks `_is_cancelled` first and returns quietly (no error comment, no
   `failed` state, no sticky `setup_error`), so it cannot clobber the parked
-  entry. This is the same trade-off as the QA path
-  (gnosis `udbvzt`) — the comments that fed the stopped turn are dropped, and
-  only a later human reply resumes.
+  entry. As with the QA path, the notice anchors `last_seen_comment_id` while
+  `replay_from_comment_id` keeps the old anchor, so only a later human reply
+  resumes and that turn reads the comments that fed the stopped turn too.
 - **Setup errors are sticky.** `setup_error` is set when project/repo-link/
   workspace prep fails, and is cleared only when the user comments on the
   ticket. Don't clear it elsewhere. A failed `.symphony/setup` in the

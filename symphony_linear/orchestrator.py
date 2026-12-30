@@ -28,7 +28,13 @@ from symphony_linear.project_config import (
     load_project_config,
 )
 from symphony_linear.sandbox import is_sandboxed, is_strict_ancestor
-from symphony_linear.state import SessionRecord, StateManager, TicketState, TicketStatus
+from symphony_linear.state import (
+    REPLAY_FROM_START,
+    SessionRecord,
+    StateManager,
+    TicketState,
+    TicketStatus,
+)
 from symphony_linear.tracker import (
     ReplyFiles,
     ReplyMetadata,
@@ -86,7 +92,8 @@ _RESTART_NOTICE_BODY = (
 )
 # Posted when a stale `working` entry is found on a ticket that is already in
 # QA after a daemon restart.  The comment id becomes the new
-# ``last_seen_comment_id`` anchor, so earlier comments are not replayed.
+# ``last_seen_comment_id`` anchor; the comments that fed the stopped turn are
+# kept in ``replay_from_comment_id`` for the next turn.
 _QA_RESTART_NOTICE_BODY = (
     "**Symphony**: The daemon restarted during a turn, and this ticket is now "
     "in QA, so I stopped. I will not re-read earlier comments. Reply with "
@@ -339,6 +346,39 @@ def _format_comments_message(comments: list[Comment]) -> str:
         author = c.user_id or "unknown"
         parts.append(f"[{author} at {c.created_at}]\n{c.body}")
     return "\n\n".join(parts)
+
+
+def _replay_anchor(ticket_state: TicketState) -> str | None:
+    """Return the comment anchor the next turn should read human input from.
+
+    A stopped turn remembers its old ``last_seen_comment_id`` in
+    ``replay_from_comment_id`` before moving last_seen past its stop notice.
+    ``None`` in that field means no stopped turn left input behind, so the
+    ordinary ``last_seen_comment_id`` anchor applies; ``REPLAY_FROM_START``
+    means the old anchor was ``None`` (read from the beginning of the thread).
+    """
+    replay_from = ticket_state.replay_from_comment_id
+    if replay_from is None:
+        return ticket_state.last_seen_comment_id
+    if replay_from == REPLAY_FROM_START:
+        return None
+    return replay_from
+
+
+def _remember_replay_anchor(ticket_state: TicketState) -> None:
+    """Keep the input anchor before a stop notice moves last_seen past it.
+
+    Only the first stop stores its anchor: later stops on the same ticket keep
+    the oldest one, so two stops in a row still carry every earlier comment
+    into the next turn.
+    """
+    if ticket_state.replay_from_comment_id is not None:
+        return
+    ticket_state.replay_from_comment_id = (
+        ticket_state.last_seen_comment_id
+        if ticket_state.last_seen_comment_id is not None
+        else REPLAY_FROM_START
+    )
 
 
 def _agent_callables(agent: str) -> tuple[Any, Any]:
@@ -894,6 +934,7 @@ class Orchestrator:
             # that write, so the next tick reads the delivered reply alone.
             with self._state_lock:
                 ticket_state.last_seen_comment_id = anchor
+                ticket_state.replay_from_comment_id = None
                 ticket_state.status = TicketStatus.needs_input
                 ticket_state.interrupted_turns = 0
                 ticket_state.updated_at = _iso_now()
@@ -915,7 +956,7 @@ class Orchestrator:
 
         try:
             pending = self._fetch_pending_human_comments(
-                tid, ticket_state.last_seen_comment_id
+                tid, _replay_anchor(ticket_state)
             )
         except Exception:
             # A flaky fetch must not be mistaken for "nothing pending":
@@ -1027,12 +1068,19 @@ class Orchestrator:
             # interruption counter and could loop forever).  When the comment
             # post fails, always try the baseline; never clobber a good value
             # with a failed baseline (None).
+            advanced = False
             if comment is not None:
                 ticket_state.last_seen_comment_id = comment.id
+                advanced = True
             else:
                 baseline = self._baseline_comment_id(tid)
                 if baseline is not None:
                     ticket_state.last_seen_comment_id = baseline
+                    advanced = True
+            if advanced:
+                # Recovery gave up on this input: the next reply must not
+                # resend it through the replay anchor.
+                ticket_state.replay_from_comment_id = None
             ticket_state.status = TicketStatus.needs_input
             ticket_state.updated_at = _iso_now()
             self._state.upsert(ticket_state)
@@ -1302,11 +1350,13 @@ class Orchestrator:
                         # working/bootstrapping, which step 4 skips, so a human
                         # reply would never resume it.  Park it at needs_input
                         # and anchor last_seen to the refusal comment so the
-                        # comments that fed the cancelled turn are not replayed;
-                        # only a later human comment resumes work.  Re-check the
-                        # live entry under the lock: a pipeline may have written
-                        # it since we snapshot the loop list, and get() returns
-                        # the live object (never upsert a stale snapshot here).
+                        # notice does not start a turn; the old anchor goes to
+                        # replay_from_comment_id so the comments that fed the
+                        # cancelled turn are read by the next turn together with
+                        # the human comment that resumes it.  Re-check the live
+                        # entry under the lock: a pipeline may have written it
+                        # since we snapshot the loop list, and get() returns the
+                        # live object (never upsert a stale snapshot here).
                         with self._state_lock:
                             live_entry = self._state.get(tid)
                             if live_entry is not None:
@@ -1318,6 +1368,7 @@ class Orchestrator:
                                     TicketStatus.bootstrapping,
                                 ):
                                     live_entry.status = TicketStatus.needs_input
+                                    _remember_replay_anchor(live_entry)
                                     if comment is not None:
                                         live_entry.last_seen_comment_id = comment.id
                                     else:
@@ -1564,13 +1615,15 @@ class Orchestrator:
                             )
                             with self._state_lock:
                                 # Advance last_seen past the notice so the
-                                # comments that preceded the restart are not
-                                # re-seen as new and replayed, which would
-                                # re-enter the work and kill the serve again.
+                                # notice does not start a turn and re-enter the
+                                # work, which would kill the serve again; keep
+                                # the old anchor so the next turn still reads
+                                # the comments that fed the stopped turn.
                                 # Re-check the entry: step-3 cleanup removes
                                 # entries without holding _state_lock.
                                 live_entry = self._state.get(tid)
                                 if live_entry is not None:
+                                    _remember_replay_anchor(live_entry)
                                     if comment is not None:
                                         live_entry.last_seen_comment_id = comment.id
                                     else:
@@ -1625,16 +1678,37 @@ class Orchestrator:
                         # starts out of nowhere.  Tickets not in the trigger
                         # list (e.g. cleanup-refused ones) are left alone.
                         if tracked_issue is not None:
-                            pending = self._pending_human_comments(
+                            trigger_pending = self._pending_human_comments(
                                 tid, ticket_state.last_seen_comment_id
                             )
-                            if pending is not None:
-                                self._schedule_task(
-                                    tid,
-                                    self._new_ticket_pipeline,
-                                    tracked_issue,
-                                    pending,
-                                )
+                            if trigger_pending is not None:
+                                anchor = _replay_anchor(ticket_state)
+                                if anchor == ticket_state.last_seen_comment_id:
+                                    pending = trigger_pending
+                                else:
+                                    try:
+                                        pending = self._fetch_pending_human_comments(
+                                            tid, anchor
+                                        )
+                                    except Exception:
+                                        logger.exception(
+                                            "Failed to fetch replay comments for %s",
+                                            tid,
+                                        )
+                                        continue
+                                    if pending is None:
+                                        # The replay anchor comment may have
+                                        # been deleted on the tracker; fall
+                                        # back to the post-notice comments
+                                        # that passed the gate.
+                                        pending = trigger_pending
+                                if pending is not None:
+                                    self._schedule_task(
+                                        tid,
+                                        self._new_ticket_pipeline,
+                                        tracked_issue,
+                                        pending,
+                                    )
 
             self._record_state_metrics()
 
@@ -1920,9 +1994,11 @@ class Orchestrator:
         ``needs_input`` and post exactly one *notice_body* comment
         (*kind* labels its footer), then anchor ``last_seen_comment_id`` to
         that notice (falling back to the newest comment via
-        ``_baseline_comment_id``) so the comments that fed the cancelled turn
-        are not replayed on the following tick.  Does nothing when the entry is
-        missing or already in any other state.
+        ``_baseline_comment_id``) so the notice itself never starts a turn.
+        The old anchor is kept in ``replay_from_comment_id`` (when unset), so
+        the comments that fed the cancelled turn are read by the next turn
+        together with the human comment that resumes it.  Does nothing when
+        the entry is missing or already in any other state.
 
         Shared by the QA serve reconciliation and the mid-turn
         left-In-Progress stop.  The tracker ticket's workflow state is
@@ -1951,12 +2027,14 @@ class Orchestrator:
             ticket_id, notice_body, return_comment=True, kind=kind
         )
         with self._state_lock:
-            # Advance last_seen past the notice so the comments that fed the
-            # cancelled turn are not re-seen as new and replayed.  Re-check the
-            # entry: step-3 cleanup may have removed it while the comment post
-            # was in flight, and get() returns the live entry.
+            # Advance last_seen past the notice so the notice does not start a
+            # turn; keep the old anchor so the cancelled turn's comments are
+            # replayed by the next one.  Re-check the entry: step-3 cleanup may
+            # have removed it while the comment post was in flight, and get()
+            # returns the live entry.
             live_entry = self._state.get(ticket_id)
             if live_entry is not None:
+                _remember_replay_anchor(live_entry)
                 if comment is not None:
                     live_entry.last_seen_comment_id = comment.id
                 else:
@@ -2026,6 +2104,7 @@ class Orchestrator:
                 live_state.session_id = None
                 live_state.agent = None
                 live_state.last_seen_comment_id = baseline
+                live_state.replay_from_comment_id = None
                 live_state.updated_at = _iso_now()
                 self._state.save()
 
@@ -2657,6 +2736,12 @@ class Orchestrator:
             last_seen_comment_id=(
                 previous_state.last_seen_comment_id if previous_state else None
             ),
+            # Keep a stopped turn's replay anchor across the fresh entry too:
+            # a second stop before this pipeline's turn finishes must still
+            # replay from the oldest anchor, not from the first stop notice.
+            replay_from_comment_id=(
+                previous_state.replay_from_comment_id if previous_state else None
+            ),
             # Carry the previous override across the fresh entry so a failure
             # before the config is read (a clone error on a retry) does not
             # silently fall back to the global timeout on the next resume.
@@ -3040,6 +3125,7 @@ class Orchestrator:
             ticket_state.session_id = session_record.session_id
             ticket_state.agent = self._config.agent
             ticket_state.last_seen_comment_id = session_record.last_seen_comment_id
+            ticket_state.replay_from_comment_id = None
             # The snapshot may predate a fresh session: a restored one is still
             # pinned by whatever override its recorded turn carried, so the mark
             # must come back with it or the next Default resume sends nothing.
@@ -3299,15 +3385,25 @@ class Orchestrator:
                 return_comment=True,
             )
             with self._state_lock:
-                ticket_state.status = TicketStatus.failed
-                ticket_state.updated_at = _iso_now()
+                live_entry = self._state.get(tid)
+                if live_entry is None:
+                    return
+                # A stop that parked the ticket while the error comment was
+                # being posted kept its replay anchor; this late write must
+                # not erase it.
+                stopped = self._is_cancelled(tid) or (
+                    live_entry.status != TicketStatus.working
+                )
+                live_entry.status = TicketStatus.failed
+                live_entry.updated_at = _iso_now()
                 if err_comment is not None:
-                    ticket_state.last_seen_comment_id = err_comment.id  # B1
-                ticket_state.session_id = exc.session_id  # salvaged session, if any
-                ticket_state.agent = (
+                    live_entry.last_seen_comment_id = err_comment.id  # B1
+                if not stopped:
+                    live_entry.replay_from_comment_id = None
+                live_entry.session_id = exc.session_id  # salvaged session, if any
+                live_entry.agent = (
                     self._config.agent if exc.session_id is not None else None
                 )
-                self._state.upsert(ticket_state)
                 self._state.save()
             return
         except AgentCancelled as exc:
@@ -3323,13 +3419,23 @@ class Orchestrator:
                 return_comment=True,
             )
             with self._state_lock:
-                ticket_state.status = TicketStatus.failed
-                ticket_state.updated_at = _iso_now()
+                live_entry = self._state.get(tid)
+                if live_entry is None:
+                    return
+                # A stop that parked the ticket while the error comment was
+                # being posted kept its replay anchor; this late write must
+                # not erase it.
+                stopped = self._is_cancelled(tid) or (
+                    live_entry.status != TicketStatus.working
+                )
+                live_entry.status = TicketStatus.failed
+                live_entry.updated_at = _iso_now()
                 if err_comment is not None:
-                    ticket_state.last_seen_comment_id = err_comment.id  # B1
-                ticket_state.session_id = None  # ensure no-session path on retry
-                ticket_state.agent = None
-                self._state.upsert(ticket_state)
+                    live_entry.last_seen_comment_id = err_comment.id  # B1
+                if not stopped:
+                    live_entry.replay_from_comment_id = None
+                live_entry.session_id = None  # ensure no-session path on retry
+                live_entry.agent = None
                 self._state.save()
             return
 
@@ -3438,11 +3544,22 @@ class Orchestrator:
             return
 
         with self._state_lock:
-            ticket_state.status = (
+            live_entry = self._state.get(tid)
+            if live_entry is None:
+                logger.info(
+                    "Ticket %s was removed before its final state write — skipping",
+                    tid,
+                )
+                return
+            stopped = self._is_cancelled(tid) or (
+                live_entry.status != TicketStatus.working
+            )
+            live_entry.status = (
                 TicketStatus.needs_input if transition_ok else TicketStatus.failed
             )
-            ticket_state.updated_at = _iso_now()
-            self._state.upsert(ticket_state)
+            live_entry.updated_at = _iso_now()
+            if not stopped:
+                live_entry.replay_from_comment_id = None
             self._state.save()
 
         logger.info("New ticket pipeline complete for %s", tid)
@@ -3475,9 +3592,10 @@ class Orchestrator:
         tid = ticket_state.ticket_id
         logger.debug("Resume pipeline tick for %s", tid)
 
+        newest_input_comment_id: str | None = None
         if replay_message is None:
             try:
-                new_comments = self._tracker.list_comments_since(
+                gate_comments = self._tracker.list_comments_since(
                     tid,
                     ticket_state.last_seen_comment_id,
                 )
@@ -3485,20 +3603,40 @@ class Orchestrator:
                 logger.exception("Failed to fetch comments for %s", tid)
                 return
 
-            human_comments = [c for c in new_comments if not is_bot_comment(c.body)]
-            if not human_comments:
+            if not any(not is_bot_comment(c.body) for c in gate_comments):
                 logger.debug("No new human comments on %s", tid)
                 return
 
             if self._is_cancelled(tid):
                 return
 
+            # The trigger gate above measures from last_seen_comment_id (a
+            # human comment after the stop notice is required); the turn's
+            # input comes from the replay anchor when a stop kept one, so the
+            # comments that fed the stopped turn are read first, in order.
+            anchor = _replay_anchor(ticket_state)
+            if anchor == ticket_state.last_seen_comment_id:
+                input_comments = gate_comments
+            else:
+                try:
+                    input_comments = self._tracker.list_comments_since(tid, anchor)
+                except Exception:
+                    logger.exception("Failed to fetch comments for %s", tid)
+                    return
+                if not input_comments:
+                    # The replay anchor comment may have been deleted on the
+                    # tracker; fall back to the post-notice comments that
+                    # passed the gate.
+                    input_comments = gate_comments
+
+            human_comments = [c for c in input_comments if not is_bot_comment(c.body)]
             logger.info(
                 "Resume pipeline starting for %s (%d new human comment(s))",
                 tid,
                 len(human_comments),
             )
             message = _format_comments_message(human_comments)
+            newest_input_comment_id = input_comments[-1].id
         else:
             message = replay_message
 
@@ -3584,6 +3722,7 @@ class Orchestrator:
                 ticket_state.updated_at = _iso_now()
                 if err_comment is not None:
                     ticket_state.last_seen_comment_id = err_comment.id
+                ticket_state.replay_from_comment_id = None
                 self._state.upsert(ticket_state)
                 self._state.save()
             return
@@ -3694,9 +3833,9 @@ class Orchestrator:
         # point, never the comment(s) this turn is consuming.
         marker: str | None
         if replay_message is None:
-            # new_comments is the unfiltered fetch from above; its last
-            # element is the newest comment on the ticket at fetch time.
-            marker = new_comments[-1].id
+            # input_comments is the unfiltered fetch above; its last element
+            # is the newest comment on the ticket at fetch time.
+            marker = newest_input_comment_id
         else:
             # The caller only passed the formatted text, so fetch the
             # newest comment id fresh (None if the fetch fails).
@@ -3770,11 +3909,21 @@ class Orchestrator:
                 return_comment=True,
             )
             with self._state_lock:
-                ticket_state.status = TicketStatus.failed
-                ticket_state.updated_at = _iso_now()
+                live_entry = self._state.get(tid)
+                if live_entry is None:
+                    return
+                # A stop that parked the ticket while the error comment was
+                # being posted kept its replay anchor; this late write must
+                # not erase it.
+                stopped = self._is_cancelled(tid) or (
+                    live_entry.status != TicketStatus.working
+                )
+                live_entry.status = TicketStatus.failed
+                live_entry.updated_at = _iso_now()
                 if err_comment is not None:
-                    ticket_state.last_seen_comment_id = err_comment.id
-                self._state.upsert(ticket_state)
+                    live_entry.last_seen_comment_id = err_comment.id
+                if not stopped:
+                    live_entry.replay_from_comment_id = None
                 self._state.save()
             return
         except AgentCancelled as exc:
@@ -3790,11 +3939,21 @@ class Orchestrator:
                 return_comment=True,
             )
             with self._state_lock:
-                ticket_state.status = TicketStatus.failed
-                ticket_state.updated_at = _iso_now()
+                live_entry = self._state.get(tid)
+                if live_entry is None:
+                    return
+                # A stop that parked the ticket while the error comment was
+                # being posted kept its replay anchor; this late write must
+                # not erase it.
+                stopped = self._is_cancelled(tid) or (
+                    live_entry.status != TicketStatus.working
+                )
+                live_entry.status = TicketStatus.failed
+                live_entry.updated_at = _iso_now()
                 if err_comment is not None:
-                    ticket_state.last_seen_comment_id = err_comment.id
-                self._state.upsert(ticket_state)
+                    live_entry.last_seen_comment_id = err_comment.id
+                if not stopped:
+                    live_entry.replay_from_comment_id = None
                 self._state.save()
             return
 
@@ -3850,11 +4009,22 @@ class Orchestrator:
             return
 
         with self._state_lock:
-            ticket_state.status = (
+            live_entry = self._state.get(tid)
+            if live_entry is None:
+                logger.info(
+                    "Ticket %s was removed before its final state write — skipping",
+                    tid,
+                )
+                return
+            stopped = self._is_cancelled(tid) or (
+                live_entry.status != TicketStatus.working
+            )
+            live_entry.status = (
                 TicketStatus.needs_input if transition_ok else TicketStatus.failed
             )
-            ticket_state.updated_at = _iso_now()
-            self._state.upsert(ticket_state)
+            live_entry.updated_at = _iso_now()
+            if not stopped:
+                live_entry.replay_from_comment_id = None
             self._state.save()
 
         logger.info("Resume pipeline complete for %s", tid)
@@ -4167,6 +4337,7 @@ class Orchestrator:
                     "status": TicketStatus.failed,
                     "setup_error": error_code,
                     "last_seen_comment_id": last_seen,
+                    "replay_from_comment_id": None,
                     "updated_at": _iso_now(),
                 }
             )
