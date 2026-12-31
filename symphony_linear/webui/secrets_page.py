@@ -29,6 +29,7 @@ from symphony_linear.secrets_file import (
     UnusableSecretsFileError,
     remove_secret,
     secret_names,
+    secrets_lock,
     set_secret,
 )
 from symphony_linear.webui.http_types import Request, Response
@@ -63,11 +64,12 @@ class SecretsPage:
 def secrets_page(request: Request) -> Response:
     """List a project's secret names.  Writes nothing."""
     url = _query_url(request)
-    entry = find_project(request, url)
-    if entry is None:
-        return _not_found()
-    names = read_names(secrets_path(request, url))
-    return _render(request, _page(url, entry.name, names=names))
+    with secrets_lock():
+        entry = find_project(request, url)
+        if entry is None:
+            return _not_found()
+        names = read_names(secrets_path(request, url))
+        return _render(request, _page(url, entry.name, names=names))
 
 
 def post_secret(request: Request) -> Response:
@@ -77,35 +79,35 @@ def post_secret(request: Request) -> Response:
         return _bad_request()
 
     url = _field(form, "url")
-    entry = find_project(request, url)
-    if entry is None:
-        return _not_found()
-    path = secrets_path(request, url)
-    names = read_names(path)
-    if path is None or names is None:
-        # The page shows no form for such a project, so the request did not
-        # come from it.  Answer with that page rather than a bare error.
-        return _render(request, _page(url, entry.name), status=400)
-
     name = _field(form, "name")
     value = _field(form, "value")
-    try:
-        set_secret(path, name, value)
-    except InvalidSecretError as exc:
-        # The value is deliberately not passed on: an error page must not carry
-        # it, not even back into the field it came from.
-        return _render(
-            request,
-            _page(
-                url,
-                entry.name,
-                names=names,
-                error=str(exc),
-                bad_field=exc.field,
-                name_value=name,
-            ),
-            status=400,
-        )
+    with secrets_lock():
+        entry = find_project(request, url)
+        if entry is None:
+            return _not_found()
+        path = secrets_path(request, url)
+        names = read_names(path)
+        if path is None or names is None:
+            # The page shows no form for such a project, so the request did not
+            # come from it.  Answer with that page rather than a bare error.
+            return _render(request, _page(url, entry.name), status=400)
+        try:
+            set_secret(path, name, value)
+        except InvalidSecretError as exc:
+            # The value is deliberately not passed on: an error page must not
+            # carry it, not even back into the field it came from.
+            return _render(
+                request,
+                _page(
+                    url,
+                    entry.name,
+                    names=names,
+                    error=str(exc),
+                    bad_field=exc.field,
+                    name_value=name,
+                ),
+                status=400,
+            )
     return _redirect(url)
 
 
@@ -116,16 +118,18 @@ def post_remove_secret(request: Request) -> Response:
         return _bad_request()
 
     url = _field(form, "url")
-    if find_project(request, url) is None:
-        return _not_found()
-    path = secrets_path(request, url)
-    if path is not None:
-        try:
-            remove_secret(path, _field(form, "name"))
-        except UnusableSecretsFileError:
-            # Such a project's page lists nothing to remove and says why;
-            # sending the browser back to it is the whole answer.
-            pass
+    name = _field(form, "name")
+    with secrets_lock():
+        if find_project(request, url) is None:
+            return _not_found()
+        path = secrets_path(request, url)
+        if path is not None:
+            try:
+                remove_secret(path, name)
+            except UnusableSecretsFileError:
+                # Such a project's page lists nothing to remove and says why;
+                # sending the browser back to it is the whole answer.
+                pass
     return _redirect(url)
 
 
@@ -151,10 +155,23 @@ def _page(
 
 
 def find_project(request: Request, url: str) -> RepoEntry | None:
-    """Return the project stored under exactly *url*, or ``None``."""
-    return next(
-        (entry for entry in request.app.store.list_repos() if entry.url == url), None
-    )
+    """Return the project stored under *url*, or ``None``.
+
+    The exact stored string wins; a trimmed comparison is a fallback for an
+    input with surrounding whitespace.  Archived projects count: their tickets
+    still run, so their secrets stay editable.
+    """
+    projects = request.app.store.list_projects(include_archived=True)
+    for entry in projects:
+        if entry.url == url:
+            return entry
+    stripped = url.strip()
+    if not stripped:
+        return None
+    for entry in projects:
+        if entry.url.strip() == stripped:
+            return entry
+    return None
 
 
 def secrets_path(request: Request, url: str) -> str | None:

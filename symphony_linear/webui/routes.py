@@ -107,6 +107,8 @@ from symphony_linear.webui.push import api_push_subscription, serve_service_work
 from symphony_linear.webui.repos import (
     post_add_repo,
     post_remove_repo,
+    post_restore_repo,
+    post_update_repo,
     repos_page,
     repos_redirect,
 )
@@ -223,6 +225,8 @@ ROUTES: tuple[Route, ...] = (
     Route("GET", re.compile(r"^/projects$"), repos_page),
     Route("POST", re.compile(r"^/projects$"), post_add_repo),
     Route("POST", re.compile(r"^/projects/remove$"), post_remove_repo),
+    Route("POST", re.compile(r"^/projects/restore$"), post_restore_repo),
+    Route("POST", re.compile(r"^/projects/update$"), post_update_repo),
     # The per-project secrets page edits one repo's secrets file.  The page
     # never sends a value back, so unlike the settings page it needs no
     # Cache-Control override; the POSTs go through the same Basic auth,

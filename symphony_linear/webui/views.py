@@ -193,12 +193,35 @@ class SearchPage:
 
 
 def repo_names(repos: Iterable[RepoEntry]) -> dict[str, str]:
-    """Map each managed repository's URL to the name the user saved for it.
+    """Map each managed project's URL to the name the user saved for it.
 
     Keys are stripped because the store compares repository URLs after
-    stripping, while a ticket keeps whatever string it was created with.
+    stripping, while a legacy value kept whatever string it was created with.
     """
     return {entry.url.strip(): entry.name for entry in repos}
+
+
+def projects_by_id(repos: Iterable[RepoEntry]) -> dict[int, RepoEntry]:
+    """Index managed projects (archived included) by their id."""
+    return {entry.id: entry for entry in repos}
+
+
+def ticket_repo(
+    ticket: LocalTicket,
+    projects: Mapping[int, RepoEntry],
+    names: Mapping[str, str] | None = None,
+) -> tuple[str, str]:
+    """Return a ticket's ``(display label, repository URL)``.
+
+    A ticket's URL comes from the project it references, so renaming or
+    editing the project changes what every one of its tickets shows.  An
+    unstarted Draft may hold an inline new URL instead; a projectless ticket
+    has neither.
+    """
+    project = projects.get(ticket.project_id) if ticket.project_id is not None else None
+    url = project.url.strip() if project is not None else ticket.new_project_url.strip()
+    label_names = names if names is not None else repo_names(projects.values())
+    return short_repo(url, label_names), url
 
 
 def short_repo(repo: str, names: Mapping[str, str] | None = None) -> str:
@@ -278,6 +301,7 @@ def latest_agent_summary(ticket: LocalTicket) -> str | None:
 def _row(
     ticket: LocalTicket,
     state_entry: TicketState | None,
+    projects: Mapping[int, RepoEntry],
     names: Mapping[str, str],
 ) -> Row:
     failed = turn_failed(state_entry)
@@ -290,12 +314,13 @@ def _row(
         if ticket.state == STATE_NEEDS_INPUT and not failed
         else None
     )
+    repo, repo_url = ticket_repo(ticket, projects, names)
     return Row(
         id=ticket.id,
         title=display_title(ticket),
         summary=summary,
-        repo=short_repo(ticket.repo, names),
-        repo_url=ticket.repo.strip(),
+        repo=repo,
+        repo_url=repo_url,
         updated_at=ticket.updated_at,
         updated_text=_utc_text(ticket.updated_at),
         working=working,
@@ -333,14 +358,17 @@ def home_list(request: Request) -> HomeList:
     """Build the home page's groups and the fingerprint of their rendering."""
     tickets = request.app.store.list_tickets()
     state_entries = _state_entries(request)
-    names = repo_names(request.app.store.list_repos())
+    all_projects = request.app.store.list_projects(include_archived=True)
+    names = repo_names(all_projects)
+    projects = projects_by_id(all_projects)
 
     groups: list[Group] = []
     for state, state_class, empty_text in _HOME_GROUPS:
         matching = [ticket for ticket in tickets if ticket.state == state]
         matching.sort(key=lambda ticket: _sort_key(ticket.updated_at), reverse=True)
         rows = tuple(
-            _row(ticket, state_entries.get(ticket.id), names) for ticket in matching
+            _row(ticket, state_entries.get(ticket.id), projects, names)
+            for ticket in matching
         )
         groups.append(
             Group(
@@ -367,10 +395,12 @@ def finished_list(request: Request, state: str) -> FinishedList:
         ticket for ticket in request.app.store.list_tickets() if ticket.state == state
     ]
     tickets.sort(key=lambda ticket: _sort_key(ticket.state_changed_at), reverse=True)
-    names = repo_names(request.app.store.list_repos())
+    all_projects = request.app.store.list_projects(include_archived=True)
+    names = repo_names(all_projects)
+    projects = projects_by_id(all_projects)
     # The working/failed row variants belong to the home page; a finished
     # ticket is shown plainly even if a stale StateManager entry lingers.
-    rows = tuple(_row(ticket, None, names) for ticket in tickets)
+    rows = tuple(_row(ticket, None, projects, names) for ticket in tickets)
     return FinishedList(
         rows=rows,
         count=len(rows),
@@ -406,10 +436,12 @@ def search_page(request: Request) -> SearchPage:
     searched = bool(query.split())
     hits = request.app.store.search(query) if searched else []
     state_entries = _state_entries(request)
-    names = repo_names(request.app.store.list_repos())
+    all_projects = request.app.store.list_projects(include_archived=True)
+    names = repo_names(all_projects)
+    projects = projects_by_id(all_projects)
     rows = tuple(
         replace(
-            _row(hit.ticket, state_entries.get(hit.ticket.id), names),
+            _row(hit.ticket, state_entries.get(hit.ticket.id), projects, names),
             # A search row shows where the query matched, never the reply
             # summary: the summary answers "what is this waiting on" and would
             # bury the match line, and the match line is what the result is for.

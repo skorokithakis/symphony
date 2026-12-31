@@ -14,12 +14,12 @@
 (function () {
   "use strict";
 
-  /* Ask before removing a project, like the secrets page does for a name.
+  /* Ask before archiving a project, like the secrets page does for a name.
    * This sits before the filter's guard so it never depends on the filter's
-   * elements.  Without script the form submits and the removal just happens. */
+   * elements.  Without script the form submits and the archive just happens. */
   document.querySelectorAll("form[data-repo-remove]").forEach(function (form) {
     form.addEventListener("submit", function (event) {
-      if (!window.confirm("Remove " + (form.dataset.repoName || "this project") + "?")) {
+      if (!window.confirm("Archive " + (form.dataset.repoName || "this project") + "?")) {
         event.preventDefault();
       }
     });
@@ -28,7 +28,7 @@
   var field = document.getElementById("repo-filter");
   var count = document.getElementById("repo-count");
   var empty = document.getElementById("repo-empty");
-  var rows = document.querySelectorAll(".repo-row");
+  var rows = document.querySelectorAll("#repo-saved .repo-row");
   if (!field || !count || !empty || rows.length === 0) {
     return;
   }

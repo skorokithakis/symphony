@@ -129,7 +129,7 @@ def title_clip(store: LocalTicketStore, ticket: LocalTicket) -> Clip:
     No script is written: the text is derived from the ticket, so a caller
     cannot use this route to make the daemon speak arbitrary text.
     """
-    text = spoken_title(views.display_title(ticket), spoken_project(store, ticket.repo))
+    text = spoken_title(views.display_title(ticket), spoken_project(store, ticket))
     return Clip(
         key=_TITLE_KEY_PREFIX + ticket.id,
         body=text,
@@ -179,7 +179,7 @@ def text_clip_key(digest: str) -> str:
     return _TEXT_KEY_PREFIX + digest
 
 
-def spoken_project(store: LocalTicketStore, repo: str) -> str:
+def spoken_project(store: LocalTicketStore, ticket: LocalTicket) -> str:
     """Return the project name to speak, or "" for a ticket with no project.
 
     It starts from the label the pages show, then keeps only the part after the
@@ -187,9 +187,12 @@ def spoken_project(store: LocalTicketStore, repo: str) -> str:
     it) is read badly by text-to-speech, and the owner adds nothing when
     listening.  A ticket with no project says nothing rather than "No project".
     """
-    if not repo.strip():
+    all_projects = store.list_projects(include_archived=True)
+    projects = views.projects_by_id(all_projects)
+    names = views.repo_names(all_projects)
+    _label, repo = views.ticket_repo(ticket, projects, names)
+    if not repo:
         return ""
-    names = views.repo_names(store.list_repos())
     return views.short_repo(repo, names).rsplit("/", 1)[-1].strip()
 
 

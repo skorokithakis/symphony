@@ -1,6 +1,36 @@
 {% extends "base.html" %}
 {% from "_macros.html" import dock, push_bell, search_icon, settings_gear, site_footer %}
 
+{% macro project_row(repo, page, archived) %}
+      <li class="repo-row">
+        <span class="repo-name">{{ repo.name }}</span>
+        <span class="repo-url mono">{{ repo.url }}</span>
+        <a class="btn btn--quiet repo-secrets" href="{{ repo.secrets_url }}">{% if repo.secret_count %}Secrets · {{ repo.secret_count }}{% else %}Secrets{% endif %}</a>
+        {% if archived %}
+        <form method="post" action="/projects/restore">
+          <input type="hidden" name="project_id" value="{{ repo.id }}">
+          <button class="btn btn--quiet" type="submit">Restore</button>
+        </form>
+        {% else %}
+        <form method="post" action="/projects/remove" data-repo-remove data-repo-name="{{ repo.name }}">
+          <input type="hidden" name="project_id" value="{{ repo.id }}">
+          <button class="btn btn--quiet" type="submit">Remove</button>
+        </form>
+        {% endif %}
+        <form class="repo-url-edit" method="post" action="/projects/update">
+          <input type="hidden" name="project_id" value="{{ repo.id }}">
+          <label class="sr" for="repo-name-{{ repo.id }}">Name for {{ repo.name }}</label>
+          <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input" id="repo-name-{{ repo.id }}" name="name" type="text" value="{% if page.edit_project_id == repo.id %}{{ page.edit_name }}{% else %}{{ repo.name }}{% endif %}">
+          <label class="sr" for="repo-url-{{ repo.id }}">Repo URL for {{ repo.name }}</label>
+          <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input mono" id="repo-url-{{ repo.id }}" name="new_url" type="text" value="{% if page.edit_project_id == repo.id %}{{ page.edit_value }}{% else %}{{ repo.url }}{% endif %}"{% if page.edit_project_id == repo.id and page.edit_error %} aria-invalid="true" aria-describedby="repo-url-err-{{ repo.id }}"{% endif %}>
+          <button class="btn btn--quiet" type="submit">Save</button>
+          {% if page.edit_project_id == repo.id and page.edit_error %}
+          <p class="field-err" id="repo-url-err-{{ repo.id }}"><svg class="ic ic--sm" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 14H2zM10 8.5v4M10 15v.2"></path></svg>{{ page.edit_error }}</p>
+          {% endif %}
+        </form>
+      </li>
+{% endmacro %}
+
 {% block title %}Projects · Symphony{% endblock %}
 
 {% block scripts %}<script src="{{ static_url('repos.js') }}" defer></script>{% endblock %}
@@ -16,7 +46,7 @@
 </header>
 <main class="home">
   <h1 class="page-t">Projects</h1>
-  <p class="page-sub">The editor offers these projects when you write a ticket. Removing one does not change tickets that already use it.</p>
+  <p class="page-sub">The editor offers these projects when you write a ticket. Removing one archives it without changing its tickets. Changing a URL moves its secrets file; existing checkouts keep their old remote and only new clones use the new URL.</p>
 
   {% if page.error %}
   <div class="alert alert--warn" role="alert">
@@ -49,22 +79,26 @@
     {# Hidden until repos.js reveals it, so a browser without script keeps the
        plain list and the plain count. #}
     <input data-bwignore data-1p-ignore data-lpignore="true" data-form-type="other" class="input repo-filter" id="repo-filter" type="search" placeholder="Filter projects" aria-label="Filter projects" autocomplete="off" hidden>
-    <ul class="repo-list">
-      {% for repo in page.repos %}
-      <li class="repo-row">
-        <span class="repo-name">{{ repo.name }}</span>
-        <span class="repo-url mono">{{ repo.url }}</span>
-        <a class="btn btn--quiet repo-secrets" href="{{ repo.secrets_url }}">{% if repo.secret_count %}Secrets · {{ repo.secret_count }}{% else %}Secrets{% endif %}</a>
-        <form method="post" action="/projects/remove" data-repo-remove data-repo-name="{{ repo.name }}">
-          <input type="hidden" name="url" value="{{ repo.url }}">
-          <button class="btn btn--quiet" type="submit">Remove</button>
-        </form>
-      </li>
-      {% endfor %}
+    <ul class="repo-list" id="repo-saved">
+      {% for repo in page.repos %}{{ project_row(repo, page, false) }}{% endfor %}
     </ul>
     <p class="group-empty" id="repo-empty" hidden>No projects match.</p>
     {% else %}
     <p class="group-empty">No projects yet. Add one above.</p>
+    {% endif %}
+  </section>
+
+  <section class="group">
+    <h2 class="group-h">
+      <span class="page-sub">Archived projects</span>
+      <span class="group-n" id="repo-archived-count">{{ page.archived_repos|length }}</span>
+    </h2>
+    {% if page.archived_repos %}
+    <ul class="repo-list">
+      {% for repo in page.archived_repos %}{{ project_row(repo, page, true) }}{% endfor %}
+    </ul>
+    {% else %}
+    <p class="group-empty">No archived projects.</p>
     {% endif %}
   </section>
 </main>

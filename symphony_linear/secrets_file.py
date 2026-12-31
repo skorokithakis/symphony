@@ -24,6 +24,8 @@ import re
 import stat
 import tempfile
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 #: A valid secret name, the same set of characters ``sh`` accepts for one.
 SECRET_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -35,12 +37,21 @@ _VALUE_FORBIDDEN_RE = re.compile(r"[\n\r\x00]")
 # finds every definition in a file, whatever the name.
 _NAME_PREFIX_RE = re.compile(r"^\s*(?:export\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)=")
 
-# One lock for the whole process: the web server handles requests on a thread
-# each, and two saves for the same project must not interleave their
-# read-modify-write.  ``os.replace`` alone would keep each file intact, but
-# the second save would start from the text read before the first one landed
-# and silently drop its line.
-_LOCK = threading.Lock()
+# One re-entrant lock for the whole process: the web server handles requests on
+# a thread each, and two saves for the same project must not interleave their
+# read-modify-write.  A URL edit holds it across the project lookup, the
+# secrets-file move and the database write, while a secret set or remove holds
+# it across resolving the project's path and editing it, so neither can
+# interleave with the other.  It is re-entrant because a holder calls the
+# locked helpers below.
+_LOCK = threading.RLock()
+
+
+@contextmanager
+def secrets_lock() -> Iterator[None]:
+    """Hold the process-wide secrets-file lock for a compound operation."""
+    with _LOCK:
+        yield
 
 
 class UnusableSecretsFileError(Exception):
@@ -50,6 +61,14 @@ class UnusableSecretsFileError(Exception):
     nothing is read or written.  The caller treats the project as having no
     usable secrets file.
     """
+
+
+class SecretsMoveError(Exception):
+    """A secrets file could not be moved to the project's new path."""
+
+
+class SecretsTargetExistsError(SecretsMoveError):
+    """A file already exists at the secrets path the project is moving to."""
 
 
 class InvalidSecretError(ValueError):
@@ -154,6 +173,75 @@ def remove_secret(path: str, name: str) -> None:
             os.remove(path)
             return
         _write(path, kept)
+
+
+def _require_regular_file(path: str) -> bool:
+    """Return whether *path* exists as a regular file, refusing the rest.
+
+    ``False`` is only a missing file.  The open flags are the same as
+    :func:`_read_lines`: ``O_NOFOLLOW`` refuses a symbolic link and
+    ``O_NONBLOCK`` keeps a FIFO from blocking before the descriptor's type is
+    checked.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+            raise
+        raise UnusableSecretsFileError(path) from exc
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise UnusableSecretsFileError(path)
+    finally:
+        os.close(descriptor)
+    return True
+
+
+def move_secrets_file(old_path: str | None, new_path: str | None) -> bool:
+    """Move one project's secrets file from *old_path* to *new_path*.
+
+    Returns ``False`` when there is no file to move.  A target that already
+    exists, even as a dangling symbolic link, raises
+    ``SecretsTargetExistsError`` whether or not there is a source file.  A
+    missing old file is otherwise a no-op; an old path that is a symlink or
+    not a regular file raises ``UnusableSecretsFileError``.  An existing
+    destination is refused before looking for the source, as required for a
+    URL change to a path another file already occupies.  The move runs under
+    the module lock and uses ``os.link`` then ``os.unlink`` so it can never
+    overwrite the target.  The secrets directory is masked from the sandbox
+    and only the host user edits it, so no directory pinning is needed here.
+    """
+    with _LOCK:
+        if new_path is not None and new_path != old_path and os.path.lexists(new_path):
+            raise SecretsTargetExistsError(
+                "A secrets file already exists at the new repo URL."
+            )
+        if old_path is None or old_path == new_path:
+            return False
+        if not _require_regular_file(old_path):
+            return False
+        if new_path is None:
+            raise SecretsMoveError(
+                "The new repo URL has no remote host to hold the secrets file."
+            )
+        _make_private_directories(os.path.abspath(os.path.dirname(new_path)))
+        try:
+            os.link(old_path, new_path)
+        except FileExistsError as exc:
+            raise SecretsTargetExistsError(
+                "A secrets file already exists at the new repo URL."
+            ) from exc
+        try:
+            os.unlink(old_path)
+        except OSError:
+            try:
+                os.unlink(new_path)
+            except OSError:
+                pass
+            raise
+        return True
 
 
 def _validate(name: str, value: str) -> None:

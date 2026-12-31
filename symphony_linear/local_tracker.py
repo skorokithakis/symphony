@@ -48,6 +48,7 @@ from symphony_linear.db import (
 )
 from symphony_linear.linear import Comment, Issue
 from symphony_linear.presence import TicketPresence
+from symphony_linear.secrets_file import secrets_lock
 from symphony_linear.state import StateManager
 from symphony_linear.tracker import (
     AttachmentDownloadError,
@@ -169,6 +170,9 @@ WEB_UI_ROUTE_SEGMENTS: frozenset[str] = frozenset(
 _HUMAN_USER_ID = "user"
 
 _TICKET_ID_RE = re.compile(r"^SYM-(\d+)$")
+#: A project id posted by a form or JSON field: ASCII decimal digits only,
+#: with a length bound so an absurd string cannot become a giant integer.
+PROJECT_ID_RE = re.compile(r"^[0-9]{1,18}$")
 #: ``owner/name`` is accepted as GitHub-over-SSH shorthand.  Anything else
 #: (https://, git@, ssh://, local paths) is passed through as a clone URL.
 _REPO_SHORTHAND_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -1004,6 +1008,69 @@ def repo_short_name(url: str) -> str:
     return f"{parts[-2]}/{parts[-1]}"
 
 
+_SCP_REMOTE_RE = re.compile(r"^[^@/]+@(?P<host>[^:/]+):(?P<path>.+)$")
+_REMOTE_SCHEMES = frozenset({"ssh", "https", "http", "git"})
+
+
+def project_canonical_key(url: str) -> str:
+    """Return the key under which two forms of one repository match.
+
+    ``owner/name`` shorthand is a GitHub repository, so it shares a key with
+    every GitHub remote form of the same path: scp-style SSH, and an
+    ``http``/``https``/``ssh``/``git`` URL, with or without a trailing
+    ``.git`` or slash.  Credentials and the URL scheme are dropped, the host
+    is always lowercased, and an explicit port stays part of the key so
+    ``ssh://host:22/x`` and ``ssh://host:2222/x`` are different remotes.
+    Only GitHub's path is lowercased: other hosts may be case-sensitive.  A
+    value that is not a remote (a local path) only matches itself with
+    trailing slashes normalised.
+    """
+    value = url.strip()
+    if not value:
+        return ""
+    port: int | None = None
+    if _REPO_SHORTHAND_RE.match(value):
+        host = "github.com"
+        path = value
+    else:
+        scp_match = _SCP_REMOTE_RE.match(value)
+        if scp_match is not None:
+            host = scp_match.group("host").lower()
+            path = scp_match.group("path")
+        else:
+            try:
+                parsed = urlsplit(value)
+                port_value = parsed.port
+            except ValueError:
+                return f"local:{value.rstrip('/')}"
+            if parsed.scheme not in _REMOTE_SCHEMES or not parsed.hostname:
+                return f"local:{value.rstrip('/')}"
+            host = parsed.hostname.lower()
+            path = parsed.path
+            port = port_value
+    path = path.strip("/")
+    if path.lower().endswith(".git"):
+        path = path[: -len(".git")]
+    if not path:
+        return f"local:{value.rstrip('/')}"
+    if host == "github.com":
+        path = path.casefold()
+    host_key = f"{host}:{port}" if port is not None else host
+    return f"{host_key}/{path}"
+
+
+def selection_token(project_id: int | None, new_project_url: str = "") -> str:
+    """Return a non-empty token when a project selection is present."""
+    if project_id is not None:
+        return str(project_id)
+    return new_project_url.strip()
+
+
+def _repo_selection(repo: str, repo_name: str = "") -> tuple[str, str]:
+    """Return the stripped ``(url, name)`` a repository-input selection carries."""
+    return repo.strip(), repo_name.strip()
+
+
 # ---------------------------------------------------------------------------
 # Stored models
 # ---------------------------------------------------------------------------
@@ -1030,15 +1097,18 @@ class LocalFile(BaseModel):
 
 
 class RepoEntry(BaseModel):
-    """One entry in the managed repository list.
+    """One managed project.
 
-    ``url`` is the clone URL stored verbatim on the ticket; ``name`` is the
-    label the editor shows.  URLs are unique and compared after stripping
-    whitespace.
+    Tickets reference ``id``; ``url`` is the clone URL the ticket's checkout
+    and secrets file use, ``name`` is the label the editor shows, and
+    ``archived`` hides it from the active lists while its tickets keep
+    working.  URLs are unique and compared after stripping whitespace.
     """
 
+    id: int
     url: str
     name: str = ""
+    archived: bool = False
 
 
 class LocalComment(BaseModel):
@@ -1216,7 +1286,14 @@ class LocalTicket(BaseModel):
     id: str
     title: str = ""
     description: str = ""
-    repo: str = ""
+    #: The managed project this ticket belongs to, or ``None`` for a ticket
+    #: with no project yet (a Draft) or the explicit No project choice.
+    project_id: int | None = None
+    #: A Draft's inline new repository, not in the managed list until Start
+    #: resolves it.  Start is the only path that creates a project, so typing
+    #: a half-finished URL during autosave leaves the list alone.
+    new_project_url: str = ""
+    new_project_name: str = ""
     #: True only when the user explicitly chose No project.  It defaults to
     #: false so older payloads and incomplete project selections are never
     #: read as that choice.
@@ -1284,7 +1361,9 @@ class LocalTicket(BaseModel):
 
     @model_validator(mode="after")
     def _validate_project_selection(self) -> LocalTicket:
-        if self.no_project and self.repo.strip():
+        if self.no_project and (
+            self.project_id is not None or self.new_project_url.strip()
+        ):
             raise ValueError("A ticket cannot have both a repository and No project")
         return self
 
@@ -1376,11 +1455,12 @@ class ProjectConflictError(ValueError):
     """A mutation would combine a repository with No project."""
 
 
-def _require_valid_project_selection(
-    repo: str, no_project: bool, new_repo: tuple[str, str] | None = None
-) -> None:
-    if no_project and (repo.strip() or new_repo is not None):
-        raise ProjectConflictError("Choose a project or No project, not both.")
+class ProjectURLConflictError(ValueError):
+    """A project URL change would collide with another project.
+
+    The comparison is by canonical repository key, so an alias of another
+    project's URL is refused too.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -1419,6 +1499,15 @@ class DraftValidationError(ValueError):
     def __init__(self, errors: Mapping[str, str]) -> None:
         super().__init__(" ".join(errors.values()))
         self.errors = dict(errors)
+
+
+@dataclass(frozen=True)
+class _ProjectDelta:
+    """One project created or updated inside a transaction that has committed."""
+
+    entry: RepoEntry
+    insert: bool = False
+    update_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1517,8 +1606,8 @@ def _import_legacy(connection: sqlite3.Connection, directory: Path) -> None:
     if repos is None:
         repos = _seeded_repos(ticket for _text, ticket in tickets.values())
     connection.executemany(
-        "INSERT INTO local_projects (url, name) VALUES (?, ?)",
-        [(entry.url, entry.name) for entry in repos],
+        "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+        repos,
     )
 
 
@@ -1564,6 +1653,106 @@ def _convert_reply_fields(connection: sqlite3.Connection) -> None:
             if requested_model is not None and "requested_model" not in comment:
                 comment["requested_model"] = requested_model
                 changed = True
+        if changed:
+            connection.execute(
+                "UPDATE local_tickets SET payload = ? WHERE ticket_id = ?",
+                (json.dumps(payload, ensure_ascii=False), row["ticket_id"]),
+            )
+
+
+#: The permanent marker for the one-time conversion of tickets from a stored
+#: ``repo`` URL to a reference to a managed project row.  Changing what the
+#: conversion means needs a new name.
+PROJECT_IDS_CONVERSION_NAME = "ticket_project_ids"
+
+
+def project_ids_conversion() -> LegacyImport:
+    """Return the one-time conversion of ticket repo URLs to project ids.
+
+    It runs after the legacy ticket import in the same transaction, exactly
+    like :func:`reply_fields_conversion`.  Every old list entry is already an
+    active project (the legacy import inserted it, or the schema migration
+    copied it), each ticket URL that is not in the list becomes an archived
+    project with that exact URL, and every ticket's ``repo`` field becomes
+    ``project_id``.  The marker is permanent; a failure rolls everything back
+    and stops startup.
+    """
+    return LegacyImport(PROJECT_IDS_CONVERSION_NAME, _convert_ticket_project_ids)
+
+
+def _convert_ticket_project_ids(connection: sqlite3.Connection) -> None:
+    """Rewrite each stored ticket's ``repo`` field as a ``project_id``.
+
+    Matching is by exact URL string, so every converted ticket points at a
+    project with the URL it was created with; the canonical-key rule belongs
+    to :meth:`LocalTicketStore.resolve_project`, not to this one-time copy.
+    The payload is edited as JSON instead of re-serialised from the model, so
+    fields and nested extras written by a newer daemon survive.  An orphan URL
+    becomes one archived project shared by every ticket that carried it.
+    Every converted payload is validated with :class:`LocalTicket` inside the
+    transaction, so a malformed legacy ticket rolls the whole conversion back.
+    """
+    projects = {
+        row["url"]: (int(row["id"]), int(row["archived"]))
+        for row in connection.execute(
+            "SELECT id, url, archived FROM local_projects ORDER BY id"
+        )
+    }
+    project_ids = {project_id for project_id, _archived in projects.values()}
+    project_urls = {
+        project_id: url for url, (project_id, _archived) in projects.items()
+    }
+    rows = list(connection.execute("SELECT ticket_id, payload FROM local_tickets"))
+    for row in rows:
+        payload = json.loads(row["payload"])
+        changed = False
+        repo_value = ""
+        if "repo" in payload:
+            repo = payload.pop("repo")
+            if not isinstance(repo, str):
+                raise ValueError(
+                    f"Ticket {row['ticket_id']} has a non-string repository"
+                )
+            repo_value = repo
+            changed = True
+        had_project_id = payload.get("project_id") is not None
+        if not had_project_id:
+            if repo_value.strip():
+                found = projects.get(repo_value)
+                if found is None:
+                    name = repo_short_name(repo_value) or repo_value.strip()
+                    cursor = connection.execute(
+                        "INSERT INTO local_projects (url, name, archived) "
+                        "VALUES (?, ?, 1)",
+                        (repo_value, name),
+                    )
+                    assert cursor.lastrowid is not None
+                    project_id = int(cursor.lastrowid)
+                    projects[repo_value] = (project_id, 1)
+                    project_ids.add(project_id)
+                    project_urls[project_id] = repo_value
+                else:
+                    project_id = found[0]
+                payload["project_id"] = project_id
+            else:
+                payload["project_id"] = None
+            changed = True
+        project_id = payload.get("project_id")
+        if project_id is not None and (
+            isinstance(project_id, bool)
+            or not isinstance(project_id, int)
+            or project_id not in project_ids
+        ):
+            raise ValueError(
+                f"Ticket {row['ticket_id']} references unknown project {project_id!r}"
+            )
+        if had_project_id and repo_value.strip():
+            if project_urls.get(project_id) != repo_value:
+                raise ValueError(
+                    f"Ticket {row['ticket_id']} has repo {repo_value!r} and a "
+                    "project_id with a different URL"
+                )
+        LocalTicket.model_validate(payload)
         if changed:
             connection.execute(
                 "UPDATE local_tickets SET payload = ? WHERE ticket_id = ?",
@@ -1650,8 +1839,8 @@ def _read_legacy_counter(directory: Path) -> int:
     return next_id
 
 
-def _read_legacy_repos(directory: Path) -> list[RepoEntry] | None:
-    """Return the legacy ``repos.json`` list, or ``None`` when it is missing.
+def _read_legacy_repos(directory: Path) -> list[tuple[str, str]] | None:
+    """Return the legacy ``repos.json`` ``(url, name)`` pairs, or ``None``.
 
     ``None`` means the list was never seeded, which on disk is what triggered
     seeding from the tickets.  A present but empty list is a deliberate empty
@@ -1666,10 +1855,19 @@ def _read_legacy_repos(directory: Path) -> list[RepoEntry] | None:
     entries = raw.get("repos", [])
     if not isinstance(entries, list):
         raise ValueError(f"Invalid repository list in {path}")
-    return [RepoEntry.model_validate(entry) for entry in entries]
+    pairs: list[tuple[str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"Invalid repository list in {path}")
+        url = entry.get("url")
+        name = entry.get("name", "")
+        if not isinstance(url, str) or not isinstance(name, str):
+            raise ValueError(f"Invalid repository list in {path}")
+        pairs.append((url, name))
+    return pairs
 
 
-def _seeded_repos(tickets: Iterable[LocalTicket]) -> list[RepoEntry]:
+def _seeded_repos(tickets: Iterable[LocalTicket]) -> list[tuple[str, str]]:
     """Build the initial managed list from the tickets, newest activity first.
 
     This is the seeding the store used to do on its first JSON startup, kept
@@ -1682,14 +1880,21 @@ def _seeded_repos(tickets: Iterable[LocalTicket]) -> list[RepoEntry]:
         reverse=True,
     )
     seen: set[str] = set()
-    entries: list[RepoEntry] = []
+    entries: list[tuple[str, str]] = []
     for ticket in ordered:
-        value = ticket.repo.strip()
+        value = _legacy_ticket_repo(ticket).strip()
         if not value or value in seen:
             continue
         seen.add(value)
-        entries.append(RepoEntry(url=value, name=repo_short_name(value) or value))
+        entries.append((value, repo_short_name(value) or value))
     return entries
+
+
+def _legacy_ticket_repo(ticket: LocalTicket) -> str:
+    """Return a legacy ticket's ``repo`` field from its parsed extras."""
+    extra = ticket.model_extra or {}
+    value = extra.get("repo", "")
+    return value if isinstance(value, str) else ""
 
 
 def _dict_items(value: object) -> list[dict[str, Any]]:
@@ -1835,7 +2040,11 @@ class LocalTicketStore:
             else WorkspaceDatabase(database_path(directory.parent))
         )
         self._database.import_legacy(
-            [legacy_import(directory), reply_fields_conversion()]
+            [
+                legacy_import(directory),
+                reply_fields_conversion(),
+                project_ids_conversion(),
+            ]
         )
         self._load()
 
@@ -1900,83 +2109,255 @@ class LocalTicketStore:
         return hits
 
     # ------------------------------------------------------------------
-    # Managed repository list
+    # Managed projects
     # ------------------------------------------------------------------
 
-    def list_repos(self) -> list[RepoEntry]:
-        """Return copies of the managed repositories, A to Z by name.
+    def list_projects(self, *, include_archived: bool = False) -> list[RepoEntry]:
+        """Return copies of the managed projects, A to Z by name.
 
-        Sorting on read, not on write, keeps the stored list in insertion
-        order and gives every caller (the projects page, ``/api/v1/projects``) the
-        same order as the editor's dropdown without each one re-sorting.
+        Archived projects are left out unless *include_archived* is true; a
+        ticket that references one still resolves it.  Sorting on read, not
+        on write, gives every caller (the projects page, ``/api/v1/projects``)
+        the same order as the editor's dropdown without each one re-sorting.
         """
         with self._lock:
             return [
                 entry.model_copy(deep=True)
                 for entry in sorted(
-                    self._repos, key=lambda entry: entry.name.casefold()
+                    (
+                        entry
+                        for entry in self._repos
+                        if include_archived or not entry.archived
+                    ),
+                    key=lambda entry: entry.name.casefold(),
                 )
             ]
 
-    def add_repo(self, url: str, name: str = "") -> RepoEntry:
-        """Add *url* to the list unless it is already there.
+    def list_repos(self) -> list[RepoEntry]:
+        """Return the active managed projects; the older name for the list."""
+        return self.list_projects()
 
-        A duplicate URL is a no-op, keeping the name it was first added with.
-        An empty *name* is derived from the URL as ``owner/name``.
-        """
+    def get_project(self, project_id: int) -> RepoEntry | None:
+        """Return a copy of project *project_id*, archived or not, or ``None``."""
         with self._lock:
-            return self._add_repo_locked(url, name)
+            entry = self._project_by_id_locked(project_id)
+            return entry.model_copy(deep=True) if entry is not None else None
 
-    def _add_repo_locked(self, url: str, name: str = "") -> RepoEntry:
-        """Add one repository; the caller holds the store lock."""
+    def _project_by_id_locked(self, project_id: int) -> RepoEntry | None:
+        for entry in self._repos:
+            if entry.id == project_id:
+                return entry
+        return None
+
+    def _project_by_url_locked(self, url: str) -> RepoEntry | None:
+        """Return the project matching *url* by canonical key, or ``None``.
+
+        An exact stored URL wins; otherwise an active canonical match, then an
+        archived one, then the oldest row.  The order keeps a canonical
+        duplicate in the list from hiding the project it duplicates.
+        """
+        stripped = url.strip()
+        if not stripped:
+            return None
+        for entry in self._repos:
+            if entry.url.strip() == stripped:
+                return entry
+        key = project_canonical_key(stripped)
+        if not key:
+            return None
+        matches = [
+            entry for entry in self._repos if project_canonical_key(entry.url) == key
+        ]
+        if not matches:
+            return None
+        matches.sort(key=lambda entry: (entry.archived, entry.id))
+        return matches[0]
+
+    def find_project(self, url: str) -> RepoEntry | None:
+        """Return the project matching *url* by canonical key, or ``None``."""
+        with self._lock:
+            entry = self._project_by_url_locked(url)
+            return entry.model_copy(deep=True) if entry is not None else None
+
+    def _project_by_exact_url_locked(self, url: str) -> RepoEntry | None:
+        """Find one project by its stored URL, archived included.
+
+        The exact stored string wins; the stripped comparison keeps the old
+        API behaviour of accepting surrounding whitespace around a URL.
+        """
+        for entry in self._repos:
+            if entry.url == url:
+                return entry
+        stripped = url.strip()
+        if not stripped:
+            return None
+        for entry in self._repos:
+            if entry.url.strip() == stripped:
+                return entry
+        return None
+
+    def get_project_by_url(self, url: str) -> RepoEntry | None:
+        """Return the project stored under *url*, archived included."""
+        with self._lock:
+            entry = self._project_by_exact_url_locked(url)
+            return entry.model_copy(deep=True) if entry is not None else None
+
+    def _check_project_url_locked(
+        self, url: str, *, exclude_project_id: int | None = None
+    ) -> str:
+        clean = url.strip()
+        if not clean:
+            raise ValueError("A repository URL is required")
+        key = project_canonical_key(clean)
+        for entry in self._repos:
+            if exclude_project_id is not None and entry.id == exclude_project_id:
+                continue
+            if project_canonical_key(entry.url) == key:
+                raise ProjectURLConflictError(
+                    f"Another project already uses the repo URL {entry.url}."
+                )
+        return clean
+
+    def check_project_url(
+        self, url: str, *, exclude_project_id: int | None = None
+    ) -> str:
+        """Return the cleaned *url* if no other project matches its canonical key."""
+        with self._lock:
+            return self._check_project_url_locked(
+                url, exclude_project_id=exclude_project_id
+            )
+
+    def resolve_project(self, url: str, name: str = "") -> RepoEntry:
+        """Resolve a repository URL to one project, creating or restoring it.
+
+        Every input path that takes a repository URL calls this: a canonical
+        match against all projects (archived included) is returned, restoring
+        it to the active list if it was archived; no match creates an active
+        project whose name comes from *name*, else ``owner/name``.  An archived
+        match keeps its stored name, and a project that already exists is never
+        renamed or duplicated.
+        """
         url = url.strip()
         if not url:
             raise ValueError("A repository URL is required")
-        for entry in self._repos:
-            if entry.url == url:
+        with secrets_lock(), self._lock:
+            with self._database.transaction() as connection:
+                delta = self._resolve_project_in(connection, url, name)
+            self._apply_project_delta(delta)
+            entry = self._project_by_id_locked(delta.entry.id)
+            assert entry is not None
+            return entry.model_copy(deep=True)
+
+    def _resolve_project_in(
+        self, connection: sqlite3.Connection, url: str, name: str
+    ) -> "_ProjectDelta":
+        """Resolve or create a project inside *connection*'s transaction.
+
+        The in-memory list is read but not changed here; the caller applies
+        the returned delta only after the transaction commits.
+        """
+        entry = self._project_by_url_locked(url)
+        if entry is not None:
+            if not entry.archived:
+                return _ProjectDelta(entry)
+            connection.execute(
+                "UPDATE local_projects SET archived = 0 WHERE id = ?", (entry.id,)
+            )
+            return _ProjectDelta(
+                entry.model_copy(update={"archived": False}), update_id=entry.id
+            )
+        clean = name.strip() or repo_short_name(url) or url
+        cursor = connection.execute(
+            "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+            (url, clean),
+        )
+        assert cursor.lastrowid is not None
+        return _ProjectDelta(
+            RepoEntry(id=int(cursor.lastrowid), url=url, name=clean, archived=False),
+            insert=True,
+        )
+
+    def _apply_project_delta(self, delta: "_ProjectDelta") -> None:
+        """Fold a committed project change into the in-memory list."""
+        if delta.insert:
+            self._repos.append(delta.entry)
+            return
+        if delta.update_id is None:
+            return
+        self._repos = [
+            delta.entry if entry.id == delta.update_id else entry
+            for entry in self._repos
+        ]
+
+    def add_repo(self, url: str, name: str = "") -> RepoEntry:
+        """Add a project unless the URL already resolves to one.
+
+        A duplicate resolves to the existing project without renaming it; an
+        archived match is restored.  An empty *name* is derived from the URL
+        as ``owner/name``.
+        """
+        return self.resolve_project(url, name)
+
+    def _set_archived(self, project_id: int, archived: bool) -> RepoEntry:
+        with self._lock:
+            entry = self._project_by_id_locked(project_id)
+            if entry is None:
+                raise TrackerNotFoundError(f"Project not found: {project_id}")
+            if entry.archived == archived:
                 return entry.model_copy(deep=True)
-        entry = RepoEntry(url=url, name=name.strip() or repo_short_name(url) or url)
-        entries = [*self._repos, entry]
-        self._persist_repos(entries)
-        self._repos = entries
-        return entry.model_copy(deep=True)
+            with self._database.transaction() as connection:
+                connection.execute(
+                    "UPDATE local_projects SET archived = ? WHERE id = ?",
+                    (int(archived), entry.id),
+                )
+            updated = entry.model_copy(update={"archived": archived})
+            self._apply_project_delta(_ProjectDelta(updated, update_id=entry.id))
+            return updated.model_copy(deep=True)
 
-    def remove_repo(self, url: str) -> None:
-        """Remove *url* from the list; an unknown URL is a no-op.
+    def archive_project(self, project_id: int) -> RepoEntry:
+        """Archive one project by id; its tickets keep working."""
+        return self._set_archived(project_id, True)
 
-        Tickets are never touched: a ticket keeps the repository string it was
-        created with even after the list entry is gone.
+    def restore_project(self, project_id: int) -> RepoEntry:
+        """Return an archived project to the active list by id."""
+        return self._set_archived(project_id, False)
+
+    def rename_project(
+        self, project_id: int, *, name: str | None = None, new_url: str | None = None
+    ) -> RepoEntry:
+        """Change one project's display name and optionally its repo URL.
+
+        The project id addresses the entry, archived projects included.
+        *name* of ``None`` keeps the stored label.  A non-empty *new_url* is
+        refused with :class:`ProjectURLConflictError` when its canonical key
+        matches another project.  Tickets reference the id, so they follow the
+        URL change automatically.
         """
-        url = url.strip()
         with self._lock:
-            remaining = [entry for entry in self._repos if entry.url != url]
-            if len(remaining) == len(self._repos):
-                return
-            self._persist_repos(remaining)
-            self._repos = remaining
-
-    def rename_repo(self, url: str, name: str) -> RepoEntry:
-        """Change one managed repository's display name, keeping its URL.
-
-        The URL identifies the entry, so it is never changed and renaming
-        cannot orphan a ticket or create a second entry for the same
-        repository.  Tickets are untouched: each keeps the repository string
-        it was created with.  Raises ``TrackerNotFoundError`` for a URL that
-        is not in the list, so the web layer can answer 404 instead of
-        silently creating an entry.
-        """
-        url = url.strip()
-        with self._lock:
-            for index, entry in enumerate(self._repos):
-                if entry.url != url:
-                    continue
-                renamed = entry.model_copy(update={"name": name.strip()})
-                entries = list(self._repos)
-                entries[index] = renamed
-                self._persist_repos(entries)
-                self._repos = entries
-                return renamed.model_copy(deep=True)
-        raise TrackerNotFoundError(f"Repository not found: {url}")
+            entry = self._project_by_id_locked(project_id)
+            if entry is None:
+                raise TrackerNotFoundError(f"Project not found: {project_id}")
+            clean_url = entry.url
+            if new_url is not None:
+                clean_url = self._check_project_url_locked(
+                    new_url, exclude_project_id=entry.id
+                )
+            clean_name = entry.name if name is None else name.strip()
+            if clean_url == entry.url and clean_name == entry.name:
+                return entry.model_copy(deep=True)
+            try:
+                with self._database.transaction() as connection:
+                    connection.execute(
+                        "UPDATE local_projects SET url = ?, name = ? WHERE id = ?",
+                        (clean_url, clean_name, entry.id),
+                    )
+            except sqlite3.IntegrityError as exc:
+                raise ProjectURLConflictError(
+                    f"Another project already uses the repo URL {clean_url}."
+                ) from exc
+            renamed = entry.model_copy(update={"url": clean_url, "name": clean_name})
+            self._apply_project_delta(_ProjectDelta(renamed, update_id=entry.id))
+            return renamed.model_copy(deep=True)
 
     # ------------------------------------------------------------------
     # Uploaded files
@@ -2200,117 +2581,214 @@ class LocalTicketStore:
     # Web-facing writes
     # ------------------------------------------------------------------
 
+    def _selection_in(
+        self,
+        connection: sqlite3.Connection | None,
+        *,
+        project_id: int | None,
+        repo: str,
+        repo_name: str,
+        no_project: bool,
+        resolve: bool,
+    ) -> tuple[dict[str, Any], _ProjectDelta | None]:
+        """Build stored project fields for a Draft save or a Start.
+
+        ``resolve=False`` is a Draft save: an active match links by id and an
+        unknown or archived URL stays pending, so saving never creates a
+        project.  ``resolve=True`` is Start: *connection* is its transaction
+        and the URL is resolved there, creating or restoring the project
+        atomically with the ticket write.
+        """
+        url, name = _repo_selection(repo, repo_name)
+        if url:
+            if no_project:
+                raise ProjectConflictError("Choose a project or No project, not both.")
+            if resolve:
+                assert connection is not None
+                delta = self._resolve_project_in(connection, url, name)
+                return (
+                    {
+                        "project_id": delta.entry.id,
+                        "new_project_url": "",
+                        "new_project_name": "",
+                        "no_project": False,
+                    },
+                    delta,
+                )
+            entry = self._project_by_url_locked(url)
+            if entry is not None and not entry.archived:
+                return (
+                    {
+                        "project_id": entry.id,
+                        "new_project_url": "",
+                        "new_project_name": "",
+                        "no_project": False,
+                    },
+                    None,
+                )
+            return (
+                {
+                    "project_id": None,
+                    "new_project_url": url,
+                    "new_project_name": name,
+                    "no_project": False,
+                },
+                None,
+            )
+        if project_id is not None:
+            if no_project:
+                raise ProjectConflictError("Choose a project or No project, not both.")
+            entry = self._project_by_id_locked(project_id)
+            if entry is None:
+                raise TrackerNotFoundError(f"Project not found: {project_id}")
+            return (
+                {
+                    "project_id": entry.id,
+                    "new_project_url": "",
+                    "new_project_name": "",
+                    "no_project": False,
+                },
+                None,
+            )
+        return (
+            {
+                "project_id": None,
+                "new_project_url": "",
+                "new_project_name": "",
+                "no_project": no_project,
+            },
+            None,
+        )
+
+    def _insert_new_ticket_in(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        title: str,
+        description: str,
+        selection: Mapping[str, Any],
+        model: str | None,
+        state: str,
+        now: str,
+    ) -> tuple[LocalTicket, int]:
+        """Insert a ticket and advance the counter inside *connection*."""
+        number = max(self._next_id, self._next_number_in(connection))
+        ticket = LocalTicket(
+            id=f"SYM-{number}",
+            title=title,
+            description=description,
+            model=model,
+            state=state,
+            created_at=now,
+            updated_at=now,
+            state_changed_at=now,
+            **selection,
+        )
+        # A plain INSERT, not the update path: if the counter was stale after
+        # all, the unique key fails and the transaction rolls back instead of
+        # silently overwriting another ticket.
+        self._insert_ticket(connection, ticket)
+        self._advance_counter_in(connection, number + 1)
+        return ticket, number
+
+    def _remember_new_ticket(
+        self, ticket: LocalTicket, number: int, delta: _ProjectDelta | None
+    ) -> LocalTicket:
+        if delta is not None:
+            self._apply_project_delta(delta)
+        self._next_id = max(self._next_id, number + 1)
+        self._tickets[ticket.id] = ticket
+        return ticket.model_copy(deep=True)
+
     def create_draft(
         self,
         *,
         title: str = "",
         description: str = "",
+        project_id: int | None = None,
         repo: str = "",
+        repo_name: str = "",
         model: str | None = None,
         no_project: bool = False,
     ) -> LocalTicket:
         """Create and persist a new Draft ticket, returning a copy."""
-        _require_valid_project_selection(repo, no_project)
         with self._lock:
-            return self._create_ticket_locked(
-                title=title,
-                description=description,
+            selection, _delta = self._selection_in(
+                None,
+                project_id=project_id,
                 repo=repo,
-                model=model,
+                repo_name=repo_name,
                 no_project=no_project,
-                state=STATE_DRAFT,
+                resolve=False,
             )
+            now = _iso_now()
+            with self._database.transaction() as connection:
+                ticket, number = self._insert_new_ticket_in(
+                    connection,
+                    title=title,
+                    description=description,
+                    selection=selection,
+                    model=model,
+                    state=STATE_DRAFT,
+                    now=now,
+                )
+            return self._remember_new_ticket(ticket, number, None)
 
     def create_started_draft(
         self,
         *,
         title: str = "",
         description: str = "",
+        project_id: int | None = None,
         repo: str = "",
+        repo_name: str = "",
         model: str | None = None,
         no_project: bool = False,
-        new_repo: tuple[str, str] | None = None,
     ) -> LocalTicket:
         """Create a ticket already in In Progress, in one locked write.
 
-        Start must commit the validated fields and the Draft -> In Progress
-        transition as one operation.  A new ticket has no earlier state to
-        interleave with, but going through the same store path as
-        :meth:`start_draft` keeps one definition of "started".
-
-        *new_repo* is an optional ``(url, name)`` inline repository to add to
-        the managed list under the same lock.  Only Start passes one, so a
-        Save can never fill the list with URLs typed along the way.  The
-        ticket is persisted first: a failed ticket write leaves the list
-        untouched, while a failed list write after a started ticket is
-        harmless.
+        A repository URL is resolved to a project inside the ticket's own
+        transaction, so a failed ticket write leaves the project list
+        untouched.
         """
-        _require_valid_project_selection(repo, no_project, new_repo)
-        with self._lock:
-            ticket = self._create_ticket_locked(
-                title=title,
-                description=description,
-                repo=repo,
-                model=model,
-                no_project=no_project,
-                state=STATE_IN_PROGRESS,
-            )
-            if new_repo is not None:
-                self._add_repo_locked(*new_repo)
-            return ticket
+        with secrets_lock(), self._lock:
+            now = _iso_now()
+            with self._database.transaction() as connection:
+                selection, delta = self._selection_in(
+                    connection,
+                    project_id=project_id,
+                    repo=repo,
+                    repo_name=repo_name,
+                    no_project=no_project,
+                    resolve=True,
+                )
+                ticket, number = self._insert_new_ticket_in(
+                    connection,
+                    title=title,
+                    description=description,
+                    selection=selection,
+                    model=model,
+                    state=STATE_IN_PROGRESS,
+                    now=now,
+                )
+            return self._remember_new_ticket(ticket, number, delta)
 
-    def _create_ticket_locked(
-        self,
-        *,
-        title: str,
-        description: str,
-        repo: str,
-        model: str | None,
-        no_project: bool,
-        state: str,
-    ) -> LocalTicket:
-        """Create and persist one ticket (lock held).
+    @staticmethod
+    def _next_number_in(connection: sqlite3.Connection) -> int:
+        counter = connection.execute(
+            "SELECT next_id FROM local_counter WHERE singleton = 1"
+        ).fetchone()
+        counter_next = int(counter["next_id"]) if counter is not None else 1
+        return counter_next
 
-        The id is read from the durable counter and the new row and the
-        advanced counter are written in the same transaction, so a crash can
-        neither reuse a number nor leave a counter that skips a live ticket.
-        """
-        now = _iso_now()
-        with self._database.transaction() as connection:
-            counter = connection.execute(
-                "SELECT next_id FROM local_counter WHERE singleton = 1"
-            ).fetchone()
-            counter_next = int(counter["next_id"]) if counter is not None else 1
-            # The durable counter can lag behind the tickets already in the
-            # database (a hand-edited store, or a lost counter row).  The floor
-            # computed at load time wins, or a stale row would hand out an id
-            # that already exists.
-            number = max(self._next_id, counter_next)
-            ticket = LocalTicket(
-                id=f"SYM-{number}",
-                title=title,
-                description=description,
-                repo=repo,
-                no_project=no_project,
-                model=model,
-                state=state,
-                created_at=now,
-                updated_at=now,
-                state_changed_at=now,
-            )
-            # A plain INSERT, not the update path: if the counter was stale
-            # after all, the unique key fails and the transaction rolls back
-            # instead of silently overwriting another ticket.
-            self._insert_ticket(connection, ticket)
-            connection.execute(
-                "INSERT INTO local_counter (singleton, next_id) VALUES (1, ?) "
-                "ON CONFLICT (singleton) DO UPDATE SET "
-                "next_id = MAX(next_id, excluded.next_id)",
-                (number + 1,),
-            )
-        self._next_id = max(self._next_id, number + 1)
-        self._tickets[ticket.id] = ticket
-        return ticket.model_copy(deep=True)
+    @staticmethod
+    def _advance_counter_in(connection: sqlite3.Connection, next_id: int) -> None:
+        connection.execute(
+            "INSERT INTO local_counter (singleton, next_id) VALUES (1, ?) "
+            "ON CONFLICT (singleton) DO UPDATE SET "
+            "next_id = MAX(next_id, excluded.next_id)",
+            (next_id,),
+        )
 
     def update_draft(
         self,
@@ -2318,7 +2796,9 @@ class LocalTicketStore:
         *,
         title: str,
         description: str,
-        repo: str,
+        project_id: int | None = None,
+        repo: str = "",
+        repo_name: str = "",
         model: str | None,
         no_project: bool = False,
     ) -> LocalTicket:
@@ -2334,13 +2814,19 @@ class LocalTicketStore:
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot be edited"
                 )
-            _require_valid_project_selection(repo, no_project)
+            selection, _delta = self._selection_in(
+                None,
+                project_id=project_id,
+                repo=repo,
+                repo_name=repo_name,
+                no_project=no_project,
+                resolve=False,
+            )
             updated = ticket.model_copy(
                 update={
                     "title": title,
                     "description": description,
-                    "repo": repo,
-                    "no_project": no_project,
+                    **selection,
                     "model": model,
                     "updated_at": _iso_now(),
                 }
@@ -2359,10 +2845,19 @@ class LocalTicketStore:
         what makes two concurrent single-field edits keep each other's work;
         a merge against a copy read before the lock loses whichever write
         lands second.  ``fields`` may hold only ``title``, ``description``,
-        ``repo``, ``no_project`` and ``model``, already validated by the
-        caller.
+        ``project_id``, ``repo``, ``no_project`` and ``model``, already
+        validated by the caller.  ``repo`` is the repository URL spelling the
+        API uses: it binds a known project or becomes the Draft's inline new
+        repository, while ``project_id`` names a project directly.
         """
-        allowed = {"title", "description", "repo", "no_project", "model"}
+        allowed = {
+            "title",
+            "description",
+            "project_id",
+            "repo",
+            "no_project",
+            "model",
+        }
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"Unknown draft fields: {', '.join(sorted(unknown))}")
@@ -2373,13 +2868,55 @@ class LocalTicketStore:
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot be edited"
                 )
-            candidate_repo = fields.get("repo", ticket.repo)
-            candidate_no_project = fields.get("no_project", ticket.no_project)
-            _require_valid_project_selection(
-                candidate_repo if isinstance(candidate_repo, str) else "",
-                bool(candidate_no_project),
-            )
-            updated = ticket.model_copy(update={**fields, "updated_at": _iso_now()})
+            project_id = ticket.project_id
+            pending_url = ticket.new_project_url
+            pending_name = ticket.new_project_name
+            no_project = ticket.no_project
+            if "no_project" in fields:
+                no_project = bool(fields["no_project"])
+            if "project_id" in fields or "repo" in fields:
+                if "project_id" in fields:
+                    value = fields["project_id"]
+                    project_id = value if isinstance(value, int) else None
+                    pending_url = ""
+                    pending_name = ""
+                repo = ""
+                repo_name = ""
+                if "repo" in fields:
+                    repo_value = fields["repo"]
+                    repo = repo_value if isinstance(repo_value, str) else ""
+                    if repo.strip() == pending_url.strip() and repo.strip():
+                        repo_name = pending_name
+                    project_id = None
+                    pending_url = ""
+                    pending_name = ""
+                selection, _delta = self._selection_in(
+                    None,
+                    project_id=project_id,
+                    repo=repo,
+                    repo_name=repo_name,
+                    no_project=no_project,
+                    resolve=False,
+                )
+            else:
+                if no_project and (project_id is not None or pending_url.strip()):
+                    raise ProjectConflictError(
+                        "Choose a project or No project, not both."
+                    )
+                selection = {
+                    "project_id": project_id,
+                    "new_project_url": pending_url,
+                    "new_project_name": pending_name,
+                    "no_project": no_project,
+                }
+            update: dict[str, Any] = {
+                key: value
+                for key, value in fields.items()
+                if key in {"title", "description", "model"}
+            }
+            update.update(selection)
+            update["updated_at"] = _iso_now()
+            updated = ticket.model_copy(update=update)
             self._persist(updated)
             self._tickets[ticket_id] = updated
             return updated.model_copy(deep=True)
@@ -2388,7 +2925,6 @@ class LocalTicketStore:
         self,
         ticket_id: str,
         *,
-        add_repo: bool = False,
         validate: Callable[[LocalTicket], Mapping[str, str]] | None = None,
         model_aliases: frozenset[str] | None = None,
     ) -> LocalTicket:
@@ -2397,8 +2933,8 @@ class LocalTicketStore:
         The agent API's Start has no fields of its own: it starts whatever the
         Draft holds when the lock is taken.  Passing a snapshot read earlier
         would overwrite an edit that landed in between, so the read,
-        validation, transition and repository-list write all happen here,
-        under the lock.
+        validation, transition and project resolution all happen here, under
+        the lock.
 
         *validate* runs on the stored ticket and returns a field-to-message
         mapping; a non-empty result raises :class:`DraftValidationError` and
@@ -2408,39 +2944,47 @@ class LocalTicketStore:
         *model_aliases*, when given, clears a stored alias that no longer
         appears in it, matching the editor's Start, which drops an alias the
         configuration no longer defines.
-
-        *add_repo* adds the ticket's repository to the managed list, the same
-        side effect Start has in the editor.
         """
-        with self._lock:
+        with secrets_lock(), self._lock:
             ticket = self._require(ticket_id)
             if ticket.state != STATE_DRAFT:
                 raise ValueError(
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot be started"
                 )
-            _require_valid_project_selection(ticket.repo, ticket.no_project)
             if validate is not None:
                 errors = validate(ticket)
                 if errors:
                     raise DraftValidationError(errors)
             now = _iso_now()
-            update: dict[str, Any] = {
-                "state": STATE_IN_PROGRESS,
-                "state_changed_at": now,
-                "updated_at": now,
-            }
-            if (
-                model_aliases is not None
-                and ticket.model is not None
-                and ticket.model not in model_aliases
-            ):
-                update["model"] = None
-            started = ticket.model_copy(update=update)
-            self._persist(started)
+            with self._database.transaction() as connection:
+                selection, delta = self._selection_in(
+                    connection,
+                    project_id=ticket.project_id,
+                    repo=ticket.new_project_url if ticket.project_id is None else "",
+                    repo_name=(
+                        ticket.new_project_name if ticket.project_id is None else ""
+                    ),
+                    no_project=ticket.no_project,
+                    resolve=True,
+                )
+                update: dict[str, Any] = {
+                    **selection,
+                    "state": STATE_IN_PROGRESS,
+                    "state_changed_at": now,
+                    "updated_at": now,
+                }
+                if (
+                    model_aliases is not None
+                    and ticket.model is not None
+                    and ticket.model not in model_aliases
+                ):
+                    update["model"] = None
+                started = ticket.model_copy(update=update)
+                self._persist(started, connection=connection)
+            if delta is not None:
+                self._apply_project_delta(delta)
             self._tickets[ticket_id] = started
-            if add_repo and ticket.repo.strip():
-                self._add_repo_locked(ticket.repo, "")
             return started.model_copy(deep=True)
 
     def start_draft(
@@ -2449,50 +2993,60 @@ class LocalTicketStore:
         *,
         title: str,
         description: str,
-        repo: str,
+        project_id: int | None = None,
+        repo: str = "",
+        repo_name: str = "",
         model: str | None,
         no_project: bool = False,
-        new_repo: tuple[str, str] | None = None,
     ) -> LocalTicket:
         """Commit a Draft's fields and move it to In Progress, atomically.
 
-        The field write and the transition happen under one lock and one
-        persist, so a concurrent autosave from another tab can either run
-        before (and be overwritten by these validated fields) or after (and be
-        refused, because the ticket is no longer a Draft).  It can never land
-        between the two and start a ticket with an emptied repository or text.
-
-        *new_repo* is an optional ``(url, name)`` inline repository, added to
-        the managed list under the same lock and only after the Draft-state
-        check, so a Start that loses its race must not change the list.  The
-        ticket write happens first too: if it fails, the list is untouched;
-        if the list write fails afterwards, the started ticket is harmless.
+        The field write, the transition and any new project's row happen in
+        one transaction, so a concurrent autosave can either run before (and
+        be overwritten by these validated fields) or after (and be refused,
+        because the ticket is no longer a Draft).  A failed ticket write
+        leaves the project list untouched too, because both roll back.
         """
-        with self._lock:
+        with secrets_lock(), self._lock:
             ticket = self._require(ticket_id)
             if ticket.state != STATE_DRAFT:
                 raise ValueError(
                     f"Ticket {ticket_id} is in state {ticket.state!r} and "
                     f"cannot be started"
                 )
-            _require_valid_project_selection(repo, no_project, new_repo)
+            if (
+                project_id is None
+                and not repo.strip()
+                and not no_project
+                and ticket.new_project_url.strip()
+            ):
+                repo = ticket.new_project_url
+                repo_name = ticket.new_project_name
             now = _iso_now()
-            started = ticket.model_copy(
-                update={
-                    "title": title,
-                    "description": description,
-                    "repo": repo,
-                    "no_project": no_project,
-                    "model": model,
-                    "state": STATE_IN_PROGRESS,
-                    "state_changed_at": now,
-                    "updated_at": now,
-                }
-            )
-            self._persist(started)
+            with self._database.transaction() as connection:
+                selection, delta = self._selection_in(
+                    connection,
+                    project_id=project_id,
+                    repo=repo,
+                    repo_name=repo_name,
+                    no_project=no_project,
+                    resolve=True,
+                )
+                started = ticket.model_copy(
+                    update={
+                        "title": title,
+                        "description": description,
+                        **selection,
+                        "model": model,
+                        "state": STATE_IN_PROGRESS,
+                        "state_changed_at": now,
+                        "updated_at": now,
+                    }
+                )
+                self._persist(started, connection=connection)
+            if delta is not None:
+                self._apply_project_delta(delta)
             self._tickets[ticket_id] = started
-            if new_repo is not None:
-                self._add_repo_locked(*new_repo)
             return started.model_copy(deep=True)
 
     def delete_draft(self, ticket_id: str) -> None:
@@ -2528,7 +3082,8 @@ class LocalTicketStore:
             if (
                 ticket.title.strip()
                 or ticket.description.strip()
-                or ticket.repo.strip()
+                or ticket.project_id is not None
+                or ticket.new_project_url.strip()
                 or ticket.no_project
                 or ticket.model
                 or ticket.files
@@ -3416,9 +3971,14 @@ class LocalTicketStore:
             ).fetchone()
             counter_next = int(counter["next_id"]) if counter is not None else 1
             repos = [
-                RepoEntry(url=row["url"], name=row["name"])
+                RepoEntry(
+                    id=int(row["id"]),
+                    url=row["url"],
+                    name=row["name"],
+                    archived=bool(row["archived"]),
+                )
                 for row in connection.execute(
-                    "SELECT url, name FROM local_projects ORDER BY rowid"
+                    "SELECT id, url, name, archived FROM local_projects ORDER BY id"
                 )
             ]
 
@@ -3428,20 +3988,6 @@ class LocalTicketStore:
         self._tickets = tickets
         self._next_id = max(counter_next, highest_existing + 1)
         self._repos = repos
-
-    def _persist_repos(self, entries: list[RepoEntry]) -> None:
-        """Replace the stored repository list in one transaction.
-
-        A replacement rather than per-row changes keeps the in-memory list and
-        the durable rows in the same order, which is the list the old JSON
-        file held.
-        """
-        with self._database.transaction() as connection:
-            connection.execute("DELETE FROM local_projects")
-            connection.executemany(
-                "INSERT INTO local_projects (url, name) VALUES (?, ?)",
-                [(entry.url, entry.name) for entry in entries],
-            )
 
     def _require(self, ticket_id: str) -> LocalTicket:
         ticket = self._tickets.get(ticket_id)
@@ -3474,7 +4020,12 @@ class LocalTicketStore:
             (ticket.id, json.dumps(payload, ensure_ascii=False)),
         )
 
-    def _persist(self, ticket: LocalTicket) -> None:
+    def _persist(
+        self, ticket: LocalTicket, connection: sqlite3.Connection | None = None
+    ) -> None:
+        if connection is not None:
+            self._write_ticket(connection, ticket)
+            return
         with self._database.transaction() as connection:
             self._write_ticket(connection, ticket)
 
@@ -3758,11 +4309,34 @@ class LocalTracker:
     def is_still_triggered(self, issue: Issue) -> bool:
         return issue.state in TRIGGERED_STATES
 
+    def _repo_url_for_ticket(self, ticket: LocalTicket) -> str:
+        project = (
+            self.store.get_project(ticket.project_id)
+            if ticket.project_id is not None
+            else None
+        )
+        if project is not None:
+            return _clone_url(project.url)
+        if ticket.new_project_url.strip():
+            return _clone_url(ticket.new_project_url)
+        raise TrackerError(
+            "No project is set on this ticket. Add one in the web UI and try again."
+        )
+
     def repo_url_for(self, issue: Issue) -> str:
         ticket = self.store.get(issue.id)
         if ticket is None:
             raise TrackerNotFoundError(f"Ticket not found: {issue.id}")
-        return _clone_url(ticket.repo)
+        return self._repo_url_for_ticket(ticket)
+
+    def secrets_repo_url_for(self, identifier: str, cached_url: str) -> str:
+        ticket = self.store.get(identifier)
+        if ticket is None or ticket.no_project:
+            return cached_url
+        try:
+            return self._repo_url_for_ticket(ticket)
+        except TrackerError:
+            return cached_url
 
     def download_attachment(self, url: str) -> tuple[bytes, str | None]:
         """Read one of this tracker's registered uploaded files from disk.

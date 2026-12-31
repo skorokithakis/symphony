@@ -54,8 +54,9 @@ from symphony_linear.webui.templates import render, render_macro
 from symphony_linear.webui.views import (
     display_title,
     needs_input_count,
+    projects_by_id,
     repo_names,
-    short_repo,
+    ticket_repo,
     turn_failed,
 )
 
@@ -884,22 +885,22 @@ def page_for(
         if output_age is not None:
             last_output_ago = _format_duration(max(0, int(output_age)))
     title = display_title(ticket)
-    repos = request.app.store.list_repos()
-    names = repo_names(repos)
-    repo_url = ticket.repo.strip()
+    all_projects = request.app.store.list_projects(include_archived=True)
+    projects = projects_by_id(all_projects)
+    names = repo_names(all_projects)
+    repo_label, repo_url = ticket_repo(ticket, projects, names)
+    project = projects.get(ticket.project_id) if ticket.project_id is not None else None
     secrets_url = ""
     secret_count: int | None = None
-    for entry in repos:
-        if entry.url == repo_url:
-            secrets_url = f"/projects/secrets?{urlencode({'url': entry.url})}"
-            # Only the full page shows the count.  The three-second poll also
-            # builds this page (without entries) and never uses it, so it must
-            # not reread the secrets file on every tick.
-            if include_entries:
-                secret_names = read_names(secrets_path(request, entry.url))
-                if secret_names is not None:
-                    secret_count = len(secret_names)
-            break
+    if project is not None:
+        secrets_url = f"/projects/secrets?{urlencode({'url': project.url})}"
+        # Only the full page shows the count.  The three-second poll also
+        # builds this page (without entries) and never uses it, so it must
+        # not reread the secrets file on every tick.
+        if include_entries:
+            secret_names = read_names(secrets_path(request, project.url))
+            if secret_names is not None:
+                secret_count = len(secret_names)
     last_comment_id = ticket.comments[-1].id if ticket.comments else ""
     # An empty alias is not a selectable choice: "" is the Default option.
     models = request.app.config.models
@@ -939,7 +940,7 @@ def page_for(
     page = TicketPage(
         ticket=ticket,
         title=title,
-        repo=short_repo(ticket.repo, names),
+        repo=repo_label,
         repo_url=repo_url,
         secrets_url=secrets_url,
         secret_count=secret_count,

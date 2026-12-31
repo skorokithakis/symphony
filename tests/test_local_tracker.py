@@ -84,6 +84,15 @@ def _new_triggered(tracker: LocalTracker, description: str = "work") -> str:
     return ticket.id
 
 
+def _ticket_repo_url(store: LocalTicketStore, ticket: LocalTicket) -> str:
+    """The repository URL a ticket stands for now, through its project."""
+    if ticket.project_id is not None:
+        project = store.get_project(ticket.project_id)
+        assert project is not None
+        return project.url
+    return ticket.new_project_url
+
+
 # ---------------------------------------------------------------------------
 # Protocol conformance and issue conversion
 # ---------------------------------------------------------------------------
@@ -166,7 +175,7 @@ class TestPersistence:
         assert restored is not None
         assert restored.title == "Persisted"
         assert restored.description == "Body"
-        assert restored.repo == "owner/name"
+        assert _ticket_repo_url(reloaded.store, restored) == "owner/name"
         assert restored.model == "Strong"
         assert restored.state == STATE_NEEDS_INPUT
         assert [c.body for c in restored.comments] == ["a human reply"]
@@ -942,26 +951,26 @@ class TestRepos:
         with pytest.raises(ValueError):
             store.add_repo("   ")
 
-    def test_remove_leaves_tickets_unchanged(self, tmp_path: Path) -> None:
+    def test_archive_leaves_tickets_unchanged(self, tmp_path: Path) -> None:
         tracker = LocalTracker(tmp_path)
-        tracker.store.add_repo("owner/name")
+        project = tracker.store.add_repo("owner/name")
         ticket = tracker.store.create_draft(description="x", repo="owner/name")
 
-        tracker.store.remove_repo("owner/name")
+        tracker.store.archive_project(project.id)
 
         assert tracker.store.list_repos() == []
         stored = tracker.store.get(ticket.id)
         assert stored is not None
-        assert stored.repo == "owner/name"
+        assert _ticket_repo_url(tracker.store, stored) == "owner/name"
 
     def test_rename_keeps_the_url_and_leaves_tickets_unchanged(
         self, tmp_path: Path
     ) -> None:
         tracker = LocalTracker(tmp_path)
-        tracker.store.add_repo("owner/name", "Old")
+        project = tracker.store.add_repo("owner/name", "Old")
         ticket = tracker.store.create_draft(description="x", repo="owner/name")
 
-        entry = tracker.store.rename_repo(" owner/name ", "New")
+        entry = tracker.store.rename_project(project.id, name="New")
 
         assert entry.url == "owner/name"
         assert entry.name == "New"
@@ -971,11 +980,11 @@ class TestRepos:
         ] == [("owner/name", "New")]
         stored = tracker.store.get(ticket.id)
         assert stored is not None
-        assert stored.repo == "owner/name"
+        assert _ticket_repo_url(tracker.store, stored) == "owner/name"
 
-    def test_rename_of_an_unknown_url_raises(self, store: LocalTicketStore) -> None:
+    def test_rename_of_an_unknown_project_raises(self, store: LocalTicketStore) -> None:
         with pytest.raises(TrackerNotFoundError):
-            store.rename_repo("owner/name", "New")
+            store.rename_project(999, name="New")
 
     def test_a_refused_start_does_not_add_the_new_repository(
         self, tmp_path: Path
@@ -990,8 +999,8 @@ class TestRepos:
                 title="",
                 description="x",
                 repo="owner/name",
+                repo_name="Widgets",
                 model=None,
-                new_repo=("owner/name", "Widgets"),
             )
 
         assert tracker.store.list_repos() == []
@@ -1009,8 +1018,8 @@ class TestRepos:
                     title="",
                     description="x",
                     repo="owner/new",
+                    repo_name="Widgets",
                     model=None,
-                    new_repo=("owner/new", "Widgets"),
                 )
 
         stored = tracker.store.get(ticket.id)
@@ -1030,11 +1039,491 @@ class TestRepos:
                 tracker.store.create_started_draft(
                     description="x",
                     repo="owner/new",
-                    new_repo=("owner/new", "Widgets"),
+                    repo_name="Widgets",
                 )
 
         assert tracker.store.list_tickets() == []
         assert tracker.store.list_repos() == []
+
+
+# ---------------------------------------------------------------------------
+# Ticket repo -> project id conversion and project resolution
+# ---------------------------------------------------------------------------
+
+
+class TestProjectIds:
+    def test_conversion_keeps_list_entries_active_and_archives_orphans(
+        self, tmp_path: Path
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("owner/name", "Widgets"),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-1",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-1", repo="owner/name", state="In Progress"
+                        )
+                    ),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-2",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-2", repo="orphan/repo", state="In Progress"
+                        )
+                    ),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-3",
+                    json.dumps(
+                        _legacy_ticket_payload(id="SYM-3", repo="", no_project=True)
+                    ),
+                ),
+            )
+
+        store = LocalTicketStore(tmp_path / "tickets", database=database)
+
+        active = store.list_projects()
+        all_projects = store.list_projects(include_archived=True)
+        assert [(entry.url, entry.archived) for entry in active] == [
+            ("owner/name", False)
+        ]
+        assert sorted((entry.url, entry.archived) for entry in all_projects) == [
+            ("orphan/repo", True),
+            ("owner/name", False),
+        ]
+        first = store.get("SYM-1")
+        second = store.get("SYM-2")
+        third = store.get("SYM-3")
+        assert first is not None and second is not None and third is not None
+        assert first.project_id == active[0].id
+        orphan = next(entry for entry in all_projects if entry.url == "orphan/repo")
+        assert second.project_id == orphan.id
+        assert third.project_id is None and third.no_project is True
+        # Every converted ticket's project resolves to its exact former URL.
+        with database.transaction() as connection:
+            for ticket_id, expected in (
+                ("SYM-1", "owner/name"),
+                ("SYM-2", "orphan/repo"),
+            ):
+                payload = json.loads(
+                    connection.execute(
+                        "SELECT payload FROM local_tickets WHERE ticket_id = ?",
+                        (ticket_id,),
+                    ).fetchone()[0]
+                )
+                assert "repo" not in payload
+                row = connection.execute(
+                    "SELECT url FROM local_projects WHERE id = ?",
+                    (payload["project_id"],),
+                ).fetchone()
+                assert row[0] == expected
+
+    def test_conversion_validates_every_ticket_and_rolls_everything_back(
+        self, tmp_path: Path
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("owner/name", "Widgets"),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-1",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-1", repo="owner/name", state="In Progress"
+                        )
+                    ),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-2",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-2",
+                            repo="orphan/repo",
+                            no_project=True,
+                            state="In Progress",
+                        )
+                    ),
+                ),
+            )
+
+        with pytest.raises(LegacyImportError):
+            LocalTicketStore(tmp_path / "tickets", database=database)
+
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+            assert [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT url, archived FROM local_projects ORDER BY id"
+                )
+            ] == [("owner/name", 0)]
+            for ticket_id in ("SYM-1", "SYM-2"):
+                payload = json.loads(
+                    connection.execute(
+                        "SELECT payload FROM local_tickets WHERE ticket_id = ?",
+                        (ticket_id,),
+                    ).fetchone()[0]
+                )
+                assert "repo" in payload
+                assert "project_id" not in payload
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param(
+                _legacy_ticket_payload(id="SYM-3", repo=123),
+                id="non-string-repo",
+            ),
+            pytest.param(
+                _legacy_ticket_payload(id="SYM-3", repo="", project_id=999),
+                id="unknown-project-id",
+            ),
+            pytest.param(
+                _legacy_ticket_payload(id="SYM-3", repo="other/url", project_id=1),
+                id="repo-differs-from-project-id-url",
+            ),
+        ],
+    )
+    def test_conversion_rejects_an_invalid_repo_or_project_id(
+        self, tmp_path: Path, payload: dict[str, object]
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        raw = json.dumps(payload)
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("owner/name", "Widgets"),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                ("SYM-3", raw),
+            )
+
+        with pytest.raises(LegacyImportError):
+            LocalTicketStore(tmp_path / "tickets", database=database)
+
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+            assert [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT url, archived FROM local_projects ORDER BY id"
+                )
+            ] == [("owner/name", 0)]
+            stored = connection.execute(
+                "SELECT payload FROM local_tickets WHERE ticket_id = 'SYM-3'"
+            ).fetchone()[0]
+        assert stored == raw
+
+    def test_conversion_accepts_repo_and_project_id_that_agree(
+        self, tmp_path: Path
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("owner/name", "Widgets"),
+            )
+            project_id = connection.execute(
+                "SELECT id FROM local_projects WHERE url = 'owner/name'"
+            ).fetchone()[0]
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-3",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-3",
+                            repo="owner/name",
+                            project_id=project_id,
+                            state="In Progress",
+                        )
+                    ),
+                ),
+            )
+
+        store = LocalTicketStore(tmp_path / "tickets", database=database)
+
+        ticket = store.get("SYM-3")
+        assert ticket is not None and ticket.project_id == project_id
+        with database.transaction() as connection:
+            payload = json.loads(
+                connection.execute(
+                    "SELECT payload FROM local_tickets WHERE ticket_id = 'SYM-3'"
+                ).fetchone()[0]
+            )
+        assert "repo" not in payload
+        assert payload["project_id"] == project_id
+
+    def test_conversion_matches_and_stores_the_original_repo_string(
+        self, tmp_path: Path
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                (" owner/name ", "Widgets"),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-1",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-1", repo=" owner/name ", state="In Progress"
+                        )
+                    ),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-2",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-2", repo="orphan/repo ", state="In Progress"
+                        )
+                    ),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-3",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-3", repo="   ", state="In Progress"
+                        )
+                    ),
+                ),
+            )
+
+        store = LocalTicketStore(tmp_path / "tickets", database=database)
+
+        projects = store.list_projects(include_archived=True)
+        assert sorted((entry.url, entry.archived) for entry in projects) == [
+            (" owner/name ", False),
+            ("orphan/repo ", True),
+        ]
+        matched = next(entry for entry in projects if entry.url == " owner/name ")
+        orphan = next(entry for entry in projects if entry.url == "orphan/repo ")
+        first = store.get("SYM-1")
+        second = store.get("SYM-2")
+        third = store.get("SYM-3")
+        assert first is not None and first.project_id == matched.id
+        assert second is not None and second.project_id == orphan.id
+        assert third is not None and third.project_id is None
+
+    def test_a_restart_does_not_convert_again(self, tmp_path: Path) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-1.json").write_text(
+            json.dumps(_legacy_ticket_payload(id="SYM-1", repo="owner/name"))
+        )
+        (tickets / "repos.json").write_text(
+            json.dumps({"repos": [{"url": "owner/name", "name": "Widgets"}]})
+        )
+        store = LocalTicketStore(tickets)
+        project = store.list_projects()[0]
+
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_tickets (ticket_id, payload) VALUES (?, ?)",
+                (
+                    "SYM-2",
+                    json.dumps(
+                        _legacy_ticket_payload(
+                            id="SYM-2", repo="later/orphan", state="In Progress"
+                        )
+                    ),
+                ),
+            )
+
+        reloaded = LocalTicketStore(tickets)
+
+        later = reloaded.get("SYM-2")
+        assert later is not None and later.project_id is None
+        assert [
+            (entry.url, entry.archived)
+            for entry in reloaded.list_projects(include_archived=True)
+        ] == [("owner/name", False)]
+        assert reloaded.get_project(project.id) == project
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            payload = json.loads(
+                connection.execute(
+                    "SELECT payload FROM local_tickets WHERE ticket_id = 'SYM-2'"
+                ).fetchone()[0]
+            )
+        assert payload["repo"] == "later/orphan"
+
+    def test_a_fresh_workspace_imports_a_legacy_repo_as_a_project(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-3.json").write_text(
+            json.dumps(_legacy_ticket_payload(repo="owner/name"))
+        )
+        (tickets / "repos.json").write_text(
+            json.dumps({"repos": [{"url": "owner/name", "name": "Widgets"}]})
+        )
+
+        store = LocalTicketStore(tickets)
+
+        project = store.list_projects()[0]
+        ticket = store.get("SYM-3")
+        assert ticket is not None
+        assert ticket.project_id == project.id
+        assert (project.url, project.name, project.archived) == (
+            "owner/name",
+            "Widgets",
+            False,
+        )
+
+    def test_a_fresh_workspace_archives_a_ticket_url_missing_from_repos(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-3.json").write_text(
+            json.dumps(_legacy_ticket_payload(repo="orphan/repo"))
+        )
+        (tickets / "repos.json").write_text(json.dumps({"repos": []}))
+
+        store = LocalTicketStore(tickets)
+
+        archived = store.list_projects(include_archived=True)
+        assert [(entry.url, entry.archived) for entry in archived] == [
+            ("orphan/repo", True)
+        ]
+        ticket = store.get("SYM-3")
+        assert ticket is not None and ticket.project_id == archived[0].id
+
+    def test_resolve_matches_canonical_forms_to_one_project(
+        self, tmp_path: Path
+    ) -> None:
+        store = LocalTracker(tmp_path).store
+
+        first = store.resolve_project("owner/name", "Widgets")
+        for url in (
+            "git@github.com:owner/name.git",
+            "https://github.com/owner/name",
+            "https://github.com/owner/name.git",
+            "ssh://git@github.com/owner/name.git",
+        ):
+            assert store.resolve_project(url).id == first.id
+        assert [
+            (entry.id, entry.url, entry.name) for entry in store.list_projects()
+        ] == [(first.id, "owner/name", "Widgets")]
+
+    def test_canonical_key_keeps_ports_and_non_github_path_case(
+        self, tmp_path: Path
+    ) -> None:
+        store = LocalTracker(tmp_path).store
+
+        port_22 = store.resolve_project("ssh://git@example.com:22/Team/Repo")
+        port_2222 = store.resolve_project("ssh://git@example.com:2222/Team/Repo")
+        assert port_22.id != port_2222.id
+
+        lowercase = store.resolve_project("https://example.com/team/repo")
+        uppercase = store.resolve_project("https://EXAMPLE.com/Team/Repo")
+        assert uppercase.id != lowercase.id
+        # The host is lowercased, so the same URL in another case finds it.
+        assert store.resolve_project("https://example.com/team/repo").id == lowercase.id
+
+        github = store.resolve_project("https://github.com/Owner/Name")
+        assert store.resolve_project("owner/name").id == github.id
+
+    def test_saving_a_draft_url_for_an_archived_project_keeps_it_pending(
+        self, tmp_path: Path
+    ) -> None:
+        store = LocalTracker(tmp_path).store
+        project = store.resolve_project("owner/name", "Widgets")
+        store.archive_project(project.id)
+
+        created = store.create_draft(description="x", repo="owner/name")
+        assert created.project_id is None
+        assert created.new_project_url == "owner/name"
+
+        draft = store.create_draft(description="y")
+        updated = store.update_draft(
+            draft.id, title="", description="y", repo="owner/name", model=None
+        )
+        assert updated.project_id is None
+        assert updated.new_project_url == "owner/name"
+        assert store.list_projects() == []
+
+        started = store.start_draft_stored(created.id)
+        assert started.project_id == project.id
+        restored = store.get_project(project.id)
+        assert restored is not None and restored.archived is False
+        assert [entry.id for entry in store.list_projects()] == [project.id]
+
+    def test_resolve_creates_with_a_short_name_and_restores_an_archived_project(
+        self, tmp_path: Path
+    ) -> None:
+        store = LocalTracker(tmp_path).store
+        created = store.resolve_project("https://example.com/team/project.git")
+        assert (created.name, created.archived) == ("team/project", False)
+
+        archived = store.archive_project(created.id)
+        assert archived.archived is True
+        assert store.get_project(created.id) == archived
+        assert store.list_projects() == []
+        assert store.list_projects(include_archived=True) == [archived]
+
+        restored = store.resolve_project("https://example.com/team/project")
+        assert restored.id == created.id
+        assert restored.archived is False
+        assert store.list_projects() == [restored]
+
+    def test_archive_and_restore_by_id(self, tmp_path: Path) -> None:
+        store = LocalTracker(tmp_path).store
+        project = store.resolve_project("owner/name")
+
+        archived = store.archive_project(project.id)
+        assert archived.id == project.id and archived.archived is True
+        restored = store.restore_project(project.id)
+        assert restored.archived is False
+        with pytest.raises(TrackerNotFoundError):
+            store.archive_project(999)
+
+    def test_a_renamed_or_edited_project_url_is_what_repo_url_for_reads(
+        self, tracker: LocalTracker
+    ) -> None:
+        project = tracker.store.resolve_project("owner/old")
+        ticket = tracker.store.create_draft(description="x", project_id=project.id)
+        tracker.store.set_state(ticket.id, STATE_IN_PROGRESS)
+        assert (
+            tracker.repo_url_for(tracker.get_issue(ticket.id))
+            == "git@github.com:owner/old.git"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1058,7 +1547,7 @@ class TestDraftEditing:
 
         assert updated.title == "New"
         assert updated.description == "New body"
-        assert updated.repo == "acme/widgets"
+        assert _ticket_repo_url(store, updated) == "acme/widgets"
         assert updated.model == "Cheap"
         assert updated.created_at == ticket.created_at
 
@@ -1076,7 +1565,7 @@ class TestDraftEditing:
 
         assert updated.title == "Old"
         assert updated.description == "New body"
-        assert updated.repo == "acme/widgets"
+        assert _ticket_repo_url(store, updated) == "acme/widgets"
         assert updated.model == "Cheap"
 
     def test_update_draft_fields_rejects_unknown_keys(
@@ -1093,7 +1582,7 @@ class TestDraftEditing:
         ticket = store.create_draft(title="Old", description="Body", repo="owner/name")
         store.update_draft_fields(ticket.id, {"title": "New"})
 
-        started = store.start_draft_stored(ticket.id, add_repo=True)
+        started = store.start_draft_stored(ticket.id)
 
         assert started.title == "New"
         assert started.state == STATE_IN_PROGRESS
@@ -1138,7 +1627,7 @@ class TestNoProject:
         assert old.no_project is False
         assert broken.no_project is False
         assert project.no_project is False
-        assert project.repo == "owner/name"
+        assert project.model_extra == {"repo": "owner/name"}
 
         tracker = LocalTracker(tmp_path)
         created = tracker.store.create_draft(description="x")
@@ -1146,7 +1635,8 @@ class TestNoProject:
         restored = reloaded.store.get(created.id)
         assert restored is not None
         assert restored.no_project is False
-        assert restored.repo == ""
+        assert restored.project_id is None
+        assert restored.new_project_url == ""
         assert reloaded.get_issue(created.id).no_project is False
 
     def test_no_project_survives_restart_and_reaches_the_tracker_issue(
@@ -1172,7 +1662,8 @@ class TestNoProject:
         assert started.state == STATE_IN_PROGRESS
         assert restored is not None
         assert restored.no_project is True
-        assert restored.repo == ""
+        assert restored.project_id is None
+        assert restored.new_project_url == ""
         assert issue.no_project is True
         with pytest.raises(TrackerError, match="No project"):
             reloaded.repo_url_for(issue)
@@ -1201,10 +1692,10 @@ class TestNoProject:
         )
 
         assert updated.no_project is True
-        assert updated.repo == ""
+        assert updated.project_id is None and updated.new_project_url == ""
         assert saved.no_project is True
         assert started.no_project is True
-        assert started.repo == ""
+        assert started.project_id is None and started.new_project_url == ""
         assert store.list_repos() == []
 
     def test_create_started_draft_and_stored_start_carry_no_project(
@@ -1214,10 +1705,10 @@ class TestNoProject:
             title="Direct", description="Body", no_project=True
         )
         draft = store.create_draft(title="Stored", description="Body", no_project=True)
-        started = store.start_draft_stored(draft.id, add_repo=True)
+        started = store.start_draft_stored(draft.id)
 
         assert created.no_project is True
-        assert created.repo == ""
+        assert created.project_id is None and created.new_project_url == ""
         assert started.no_project is True
         assert started.state == STATE_IN_PROGRESS
         assert store.list_repos() == []
@@ -1233,9 +1724,10 @@ class TestNoProject:
         )
 
         assert updated.no_project is False
-        assert updated.repo == "owner/name"
+        assert updated.new_project_url == "owner/name"
         assert switched_back.no_project is True
-        assert switched_back.repo == ""
+        assert switched_back.project_id is None
+        assert switched_back.new_project_url == ""
 
     def test_a_repository_combined_with_no_project_is_rejected(
         self, store: LocalTicketStore
@@ -1249,11 +1741,11 @@ class TestNoProject:
         with pytest.raises(ValueError):
             store.create_started_draft(
                 description="x",
+                repo="owner/name",
                 no_project=True,
-                new_repo=("owner/name", "Owner"),
             )
         with pytest.raises(ValueError):
-            LocalTicket(id="SYM-1", repo="owner/name", no_project=True)
+            LocalTicket(id="SYM-1", new_project_url="owner/name", no_project=True)
 
         project = store.create_draft(description="x", repo="owner/name")
         with pytest.raises(ValueError):
@@ -1294,16 +1786,16 @@ class TestNoProject:
                 projectless.id,
                 title="",
                 description="x",
-                repo="",
+                repo="owner/name",
                 model=None,
                 no_project=True,
-                new_repo=("owner/name", "Owner"),
             )
         unchanged = store.get(projectless.id)
         assert unchanged is not None
         assert unchanged.state == STATE_DRAFT
         assert unchanged.no_project is True
-        assert unchanged.repo == ""
+        assert unchanged.project_id is None
+        assert unchanged.new_project_url == ""
 
     def test_started_tickets_cannot_switch_modes(self, store: LocalTicketStore) -> None:
         projectless = store.create_started_draft(description="x", no_project=True)
@@ -1323,7 +1815,8 @@ class TestNoProject:
         stored = store.get(projectless.id)
         assert stored is not None
         assert stored.no_project is True
-        assert stored.repo == ""
+        assert stored.project_id is None
+        assert stored.new_project_url == ""
 
         project = store.create_started_draft(description="x", repo="owner/name")
         with pytest.raises(ValueError):
@@ -1340,7 +1833,7 @@ class TestNoProject:
         stored_project = store.get(project.id)
         assert stored_project is not None
         assert stored_project.no_project is False
-        assert stored_project.repo == "owner/name"
+        assert _ticket_repo_url(store, stored_project) == "owner/name"
 
     def test_project_selection_errors_distinguish_incomplete_from_explicit(
         self,
@@ -1384,7 +1877,7 @@ class TestNoProject:
 
         stored = store.get(ticket.id)
         assert stored is not None
-        assert stored.repo == "owner/name"
+        assert _ticket_repo_url(store, stored) == "owner/name"
         assert stored.no_project is False
 
 
@@ -3423,7 +3916,7 @@ class TestStartTransaction:
         assert (
             stored.title,
             stored.description,
-            stored.repo,
+            _ticket_repo_url(store, stored),
             stored.model,
         ) == ("A title", "The validated text", "owner/name", "Strong")
         assert stored.state == STATE_IN_PROGRESS
@@ -3447,7 +3940,7 @@ class TestStartTransaction:
         stored = store.get(ticket.id)
         assert stored is not None
         assert stored.state == STATE_IN_PROGRESS
-        assert stored.repo == "owner/name"
+        assert _ticket_repo_url(store, stored) == "owner/name"
         assert stored.description == "The text the user pressed Start with"
 
     def test_an_autosave_after_start_is_refused(self, store: LocalTicketStore) -> None:
@@ -3465,7 +3958,7 @@ class TestStartTransaction:
 
         stored = store.get(ticket.id)
         assert stored is not None
-        assert stored.repo == "owner/name"
+        assert _ticket_repo_url(store, stored) == "owner/name"
         assert stored.state == STATE_IN_PROGRESS
 
     def test_start_refuses_a_ticket_that_is_not_a_draft(

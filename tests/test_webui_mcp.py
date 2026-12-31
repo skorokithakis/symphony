@@ -240,6 +240,54 @@ def test_post_arguments_are_sent_as_the_json_body(tmp_path: Path) -> None:
     assert listed["structuredContent"]["projects"][0]["repo_url"] == "acme/widgets"
 
 
+def test_the_delete_project_tool_archives_and_add_restores(tmp_path: Path) -> None:
+    with _running_server(tmp_path, api_token=_AGENT_TOKEN) as (port, _t, _s):
+        _call(port, "add_project", {"repo_url": "acme/widgets", "name": "Widgets"})
+        deleted = _call(port, "delete_project", {"repo_url": "acme/widgets"})
+        listed = _call(port, "list_projects", {})
+        restored = _call(port, "add_project", {"repo_url": "acme/widgets"})
+        listed_after = _call(port, "list_projects", {})
+
+    assert deleted["structuredContent"] == {
+        "deleted": "acme/widgets",
+        "archived": "acme/widgets",
+    }
+    assert listed["structuredContent"] == {"projects": []}
+    assert restored["structuredContent"] == {
+        "repo_url": "acme/widgets",
+        "url": "acme/widgets",
+        "name": "Widgets",
+    }
+    assert listed_after["structuredContent"] == {
+        "projects": [
+            {
+                "repo_url": "acme/widgets",
+                "url": "acme/widgets",
+                "name": "Widgets",
+            }
+        ]
+    }
+
+
+def test_the_rename_project_tool_accepts_a_new_repo_url(tmp_path: Path) -> None:
+    with _running_server(tmp_path, api_token=_AGENT_TOKEN) as (port, _t, _s):
+        _call(port, "add_project", {"repo_url": "acme/widgets", "name": "Widgets"})
+        renamed = _call(
+            port,
+            "rename_project",
+            {
+                "repo_url": "acme/widgets",
+                "new_repo_url": "acme/gadgets",
+            },
+        )
+
+    assert renamed["structuredContent"] == {
+        "repo_url": "acme/gadgets",
+        "url": "acme/gadgets",
+        "name": "Widgets",
+    }
+
+
 def test_the_secret_tools_use_the_put_body_and_delete_query(tmp_path: Path) -> None:
     with _running_server(tmp_path, api_token=_AGENT_TOKEN) as (port, tracker, _s):
         tracker.store.add_repo("acme/api", "API")

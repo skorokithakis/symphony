@@ -1990,13 +1990,20 @@ textarea.input--big { flex: 1 0 auto; min-height: 13rem; padding: var(--s3) var(
 .repo-list { display: flex; flex-direction: column; }
 .repo-row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas: "name secrets remove" "url secrets remove";
+  grid-template-areas: "name secrets remove" "url secrets remove" "edit edit edit";
   column-gap: var(--s3); align-items: center;
   padding: var(--s3) 0; border-bottom: 1px solid var(--rule);
 }
 .repo-name { grid-area: name; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .repo-url { grid-area: url; font-size: var(--t-xs); color: var(--ink-2); overflow-wrap: anywhere; }
 .repo-row form { grid-area: remove; }
+.repo-row form.repo-url-edit {
+  grid-area: edit; display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--s2); padding-top: var(--s1);
+}
+.repo-row form.repo-url-edit .input { flex: 1; min-width: 0; }
+.repo-row form.repo-url-edit input[name="new_url"] { flex: 2 1 0; }
+.repo-row form.repo-url-edit .field-err { flex-basis: 100%; }
 .repo-secrets { grid-area: secrets; }
 /* The Projects page's filter, between the heading and the saved list.  The
    [hidden] rules are needed because .repo-row sets a grid display and .input

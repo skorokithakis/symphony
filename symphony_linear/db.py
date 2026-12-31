@@ -132,6 +132,22 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        """
+        CREATE TABLE local_projects_v2 (
+            id INTEGER PRIMARY KEY,
+            url TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0
+        )
+        """,
+        """
+        INSERT INTO local_projects_v2 (url, name, archived)
+        SELECT url, name, 0 FROM local_projects ORDER BY rowid
+        """,
+        "DROP TABLE local_projects",
+        "ALTER TABLE local_projects_v2 RENAME TO local_projects",
+    ),
 )
 
 #: The schema version this daemon writes and accepts.

@@ -383,6 +383,18 @@ class Tracker(Protocol):
         """
         ...
 
+    def secrets_repo_url_for(self, identifier: str, cached_url: str) -> str:
+        """Return the repo URL used to locate per-repo secrets at launch.
+
+        *cached_url* is the URL stored on the ticket's execution state.
+        Backends whose repository URL cannot change after the checkout
+        exists return it unchanged; the built-in backend resolves the
+        ticket's current project URL so a project URL edit moves the
+        secrets file even for an existing checkout.  This never changes the
+        existing checkout's git remote.
+        """
+        ...
+
     def download_attachment(self, url: str) -> tuple[bytes, str | None]:
         """Download an attachment from *url* using tracker credentials.
 

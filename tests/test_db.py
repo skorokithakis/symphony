@@ -211,6 +211,41 @@ class TestSchema:
         finally:
             raw.close()
 
+    def test_version_one_projects_migrate_to_ids_in_insertion_order(
+        self, tmp_path: Path
+    ) -> None:
+        path = database_path(tmp_path)
+        raw = sqlite3.connect(path)
+        try:
+            for statement in db_module._MIGRATIONS[0]:
+                raw.execute(statement)
+            raw.execute("PRAGMA user_version = 1")
+            raw.execute(
+                "INSERT INTO local_projects (url, name) VALUES (?, ?)",
+                ("owner/name", "Widgets"),
+            )
+            raw.execute(
+                "INSERT INTO local_projects (url, name) VALUES (?, ?)",
+                ("https://example.com/team/project.git", "team/project"),
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        with WorkspaceDatabase(path).transaction() as connection:
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == (
+                SCHEMA_VERSION
+            )
+            assert [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT id, url, name, archived FROM local_projects ORDER BY id"
+                )
+            ] == [
+                (1, "owner/name", "Widgets", 0),
+                (2, "https://example.com/team/project.git", "team/project", 0),
+            ]
+
     def test_a_failed_schema_migration_rolls_back(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

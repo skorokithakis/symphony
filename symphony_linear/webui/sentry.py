@@ -305,7 +305,6 @@ def sentry_hook(request: Request) -> Response:
             title=title,
             description=description,
             repo=repo,
-            new_repo=(repo, ""),
         )
     else:
         ticket = request.app.store.create_draft(

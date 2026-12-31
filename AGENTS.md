@@ -72,8 +72,8 @@ symphony_linear/
   linear_tracker.py Linear backend adapter implementing the Tracker protocol
   github.py         GitHub GraphQL client (httpx, sync); typed exceptions
   github_tracker.py GitHub Projects v2 backend adapter implementing the Tracker protocol
-  local_tracker.py  Built-in tracker: SQLite-backed ticket store; uploaded files under
-                    <workspace>/tickets/files/, fixed workflow states
+  local_tracker.py  Built-in tracker: SQLite-backed ticket store and managed projects;
+                    uploaded files under <workspace>/tickets/files/, fixed workflow states
   webpush.py        Web Push for the built-in tracker: VAPID pair + subscriptions in the
                     workspace database, and the Needs Input sender
   presence.py       In-memory viewer presence shared by the web UI and the local tracker (Needs Input push gate)
@@ -102,8 +102,8 @@ symphony_linear/
   pi.py             pi adapter: run_initial / run_resume; shared pi-family parser
   claude.py         Claude Code adapter: run_initial / run_resume; own stream-JSON parser
   workspace.py      prepare() / remove(): clone, branch switch, .symphony/setup; path-containment check
-  secrets_file.py   Line-by-line set, remove and name listing for a per-repo secrets file (the web UI's
-                    secrets page is the caller)
+  secrets_file.py   Line-by-line set, remove, name listing and moving for a per-repo secrets
+                    file (the secrets page and project URL edits are the callers)
   orchestrator.py   The brain: poll loop, per-ticket pipelines, ThreadPoolExecutor, cancellation
   webhook.py        Optional webhook receiver; wakes poll loop on Linear updates. Absent config means polling only.
   logging.py        stderr logging setup
@@ -146,7 +146,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
 - **Durable data lives in one SQLite database, and the legacy JSON is a
   one-time import.** `<workspace>/symphony.db` (`db.py`) holds every store:
   `state_*` for `TicketState` and `SessionRecord`, `local_*` for the built-in
-  tracker's tickets, project list and counter, and `push_*` for the VAPID pair
+  tracker's tickets, projects and counter, and `push_*` for the VAPID pair
   and subscriptions. A ticket stays one JSON document per row, with its
   comments, drafts, notes, answers, file metadata and unknown fields inside it.
   Each store keeps its in-memory cache and serialises its own writes under its
@@ -496,7 +496,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   byte for byte, a set replaces the first defining line and drops later ones,
   and a remove that leaves only comments and blanks deletes the file. Writes
   go through one process-wide lock and `os.replace` (mode 0600). Only a
-  project in the store's project list has a page (otherwise 404). A project
+  project in the store's projects (active or archived) has a page (otherwise
+  404). A project
   whose mapping raises, or whose mapped path exists but is not a regular file
   (a directory, a FIFO or a symlink), is "not available" for that project
   alone: a plain Secrets link and the page's note, never a failed Projects
@@ -1030,13 +1031,35 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   third. Web UI tickets are invisible to Linear and GitHub, and theirs are
   invisible to the web UI, so using both means two daemons with separate
   workspace directories. `LocalTracker` implements the `Tracker` protocol over
-  `LocalTicketStore`, which keeps the tickets, managed project list and
+  `LocalTicketStore`, which keeps the tickets, managed projects and
   counter in `<workspace>/symphony.db`, loads every ticket into memory at
   startup and writes each change through SQLite. Uploaded bytes stay under
   `<workspace>/tickets/files/`. Both paths deliberately live under the
   workspace root: the computed workspace-root masking (one `tmpfs` over the
   whole root in `run_in_sandbox`) then covers the database and its sidecars.
   Move the database out of the root and agents can read every ticket.
+- **Tickets reference projects by integer id; projects are archived, never
+  deleted.** `local_projects` rows have `id`, unique `url`, `name` and
+  `archived`; `LocalTicket.project_id` points at one, or is null for No project
+  or a Draft's pending new URL. Every repo-URL input goes through
+  `LocalTicketStore.resolve_project` and its `project_canonical_key`: host plus
+  explicit port plus path, lowercasing the host and only the `github.com` path,
+  `owner/name` as github.com, scp/scheme forms alike, scheme and credentials
+  dropped, trailing slash and `.git` stripped; an archived match is restored
+  and no match creates an active project. A Draft never creates a project on
+  Save: an active match links by id, while an unknown or archived URL stays in
+  `new_project_url` until Start resolves it inside the ticket's transaction.
+  Removing a project archives it; archived projects still run their tickets
+  and keep their secrets, and adding the URL again restores them. Startup runs
+  `project_ids_conversion`, a permanent `LegacyImport` after the ticket import
+  that validates every ticket, rewrites `repo` to `project_id` by exact URL
+  string, and makes each unmatched ticket URL an archived project. Changing a
+  project's URL runs the whole edit under the `secrets_file.py` lock: refuses
+  a canonical collision or a source/destination secrets path another project
+  maps to, moves the file first with a no-overwrite `os.link`/`os.unlink`
+  (refusing an existing target), and rolls the move back if the DB write
+  fails; secret set/remove resolve the path under the same lock, and project
+  creation takes that lock so no new mapping appears during the edit.
 - **The web layer reads the orchestrator's state but never writes it.**
   Handlers receive the shared `StateManager` and copy `state.tickets` for
   lookups; they never call `save`/`upsert`/`remove` and never write the state
@@ -1482,9 +1505,10 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   stored or submitted value, and no log line can contain one either — the
   request-line and view-failure sites in `server.py` log only the method,
   path and traceback, never the body, and the PUT value travels in the body.
-  A missing `repo_url` or `name` is 400, a project outside the managed list is
-  404, a project with no usable file is 409, and a bad name or value is 400
-  from `InvalidSecretError`. PUT is in the preflight's allowed methods.
+  A missing `repo_url` or `name` is 400, a project outside the managed
+  projects (archived included) is 404, a project with no usable file is 409,
+  and a bad name or value is 400 from `InvalidSecretError`. PUT is in the
+  preflight's allowed methods.
 - **The MCP endpoint is a tool table over the route table, not a second API.**
   `webui/mcp.py` serves `POST /api/v1/mcp` as MCP's Streamable HTTP transport in
   its stateless JSON-only form: one JSON-RPC message per POST, one

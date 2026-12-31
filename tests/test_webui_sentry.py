@@ -165,7 +165,7 @@ class TestSentryHook:
         assert len(tickets) == 1
         assert stored is not None
         assert stored.title == "TypeError: Cannot read properties of undefined"
-        assert stored.repo == _REPO
+        assert stored.new_project_url == _REPO
         assert stored.state == STATE_DRAFT
         description = stored.description
         assert "https://sentry.example.com/organizations/acme/issues/42/" in description

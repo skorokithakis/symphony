@@ -1009,6 +1009,7 @@ class TestWorkspaceStorage:
             "state.json",
             "tickets",
             "reply_comment_fields",
+            "ticket_project_ids",
             "webpush.json",
         }
         assert (tmp_path / "tickets").is_dir()
@@ -1134,6 +1135,7 @@ class TestWorkspaceStorage:
             "state.json",
             "tickets",
             "reply_comment_fields",
+            "ticket_project_ids",
             "webpush.json",
         }
         assert json.loads(ticket_payload)["title"] == "Legacy"
@@ -1235,6 +1237,7 @@ class TestWorkspaceStorage:
                 "state.json",
                 "tickets",
                 "reply_comment_fields",
+                "ticket_project_ids",
                 "webpush.json",
             }
 

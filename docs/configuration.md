@@ -333,7 +333,9 @@ URL find the same file, and GitLab subgroups become extra directories. Set
 
 The path comes from the repo URL, not the project name. Only the host is
 lowercased; the owner and name keep their case, so `Acme/API.git` needs
-`Acme/API.env`.
+`Acme/API.env`. Changing a project's URL on the Projects page moves its file
+to the new URL's path, and refuses if a file already exists there; archived
+projects keep their secrets file and can still edit it.
 
 Before each sandbox launch (setup, every agent turn, and QA serve), Symphony
 copies the file to `secrets.env` in the ticket's directory, outside the git
@@ -345,8 +347,8 @@ not set. Changes take effect on the next launch, so you do not need to
 restart the daemon.
 
 You can keep the file from the built-in web UI instead of a text editor: each
-project on the Projects page has a **Secrets** link that opens a page for
-adding, replacing and removing entries (see the web UI's
+project on the Projects page, archived ones included, has a **Secrets** link
+that opens a page for adding, replacing and removing entries (see the web UI's
 [project secrets](web-ui.md#project-secrets)). The page never shows a value.
 
 When the file exists, every message Symphony sends to the agent (the first

@@ -28,6 +28,7 @@ from symphony_linear.project_config import (
     load_project_config,
 )
 from symphony_linear.sandbox import is_sandboxed, is_strict_ancestor
+from symphony_linear.secrets_file import secrets_lock
 from symphony_linear.state import (
     REPLAY_FROM_START,
     SessionRecord,
@@ -1890,11 +1891,8 @@ class Orchestrator:
                     winner.identifier,
                     str(self._workspace),
                 )
-                secrets_file = ensure_secrets_file(
-                    ts.repo_url,
-                    winner.identifier,
-                    str(self._workspace),
-                    self._config.sandbox.secrets_dir,
+                secrets_file = self._install_secrets_file(
+                    winner.identifier, ts.repo_url
                 )
                 proc = start_serve(
                     workspace_path=workspace_path,
@@ -2546,6 +2544,24 @@ class Orchestrator:
                 self._subprocesses.pop(ticket_id, None)
         return False
 
+    def _install_secrets_file(
+        self, identifier: str, cached_repo_url: str
+    ) -> str | None:
+        """Install the ticket's current project secrets file for a launch.
+
+        The URL comes from the tracker, so a built-in project URL edit moves
+        the file for existing checkouts too; the copy is taken under the
+        secrets lock so it cannot race a URL edit's move.  The checkout's git
+        remote is never touched.
+        """
+        with secrets_lock():
+            return ensure_secrets_file(
+                self._tracker.secrets_repo_url_for(identifier, cached_repo_url),
+                identifier,
+                str(self._workspace),
+                self._config.sandbox.secrets_dir,
+            )
+
     def _sandbox_hide_paths_for(
         self, identifier: str, workspace_path: str | None = None
     ) -> list[str]:
@@ -2869,12 +2885,7 @@ class Orchestrator:
             dir_map = ensure_dir_map(
                 self._config.sandbox.dir_map, issue.identifier, str(self._workspace)
             )
-            secrets_file = ensure_secrets_file(
-                repo_url,
-                issue.identifier,
-                str(self._workspace),
-                self._config.sandbox.secrets_dir,
-            )
+            secrets_file = self._install_secrets_file(issue.identifier, repo_url)
             finalize_workspace(
                 workspace_path=workspace_path,
                 ticket_identifier=issue.identifier,
@@ -3182,11 +3193,8 @@ class Orchestrator:
             secrets_file = None
         else:
             try:
-                secrets_file = ensure_secrets_file(
-                    repo_url,
-                    ticket_state.ticket_identifier,
-                    str(self._workspace),
-                    self._config.sandbox.secrets_dir,
+                secrets_file = self._install_secrets_file(
+                    ticket_state.ticket_identifier, repo_url
                 )
             except (WorkspaceError, FileNotFoundError) as exc:
                 logger.error("Secrets preparation failed for %s: %s", tid, exc)
@@ -3696,11 +3704,8 @@ class Orchestrator:
                 )
                 secrets_file = None
             else:
-                secrets_file = ensure_secrets_file(
-                    ticket_state.repo_url,
-                    ticket_state.ticket_identifier,
-                    str(self._workspace),
-                    self._config.sandbox.secrets_dir,
+                secrets_file = self._install_secrets_file(
+                    ticket_state.ticket_identifier, ticket_state.repo_url
                 )
         except (WorkspaceError, OSError) as exc:
             logger.error("Workspace preparation failed for %s: %s", tid, exc)

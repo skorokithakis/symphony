@@ -13,7 +13,7 @@ import json
 import re
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 from unittest import mock
 from unittest.mock import Mock
 from urllib.parse import urlencode
@@ -143,6 +143,15 @@ def _created(tmp_path: Path) -> LocalTracker:
     return LocalTracker(tmp_path)
 
 
+def _ticket_repo_url(store: Any, ticket: Any) -> str:
+    """The repository URL a ticket stands for now, through its project."""
+    if ticket.project_id is not None:
+        project = store.get_project(ticket.project_id)
+        assert project is not None
+        return project.url
+    return ticket.new_project_url
+
+
 # ---------------------------------------------------------------------------
 # GET /new
 # ---------------------------------------------------------------------------
@@ -253,15 +262,24 @@ class TestNewPage:
         with _server(tmp_path) as (port, _tracker, _wake):
             _status, text = _get(port, "/new")
 
-        # Seeded from the tickets, newest first, de-duplicated by URL.
-        assert text.index('<option value="new/repo" selected>new/repo</option>') < (
-            text.index('<option value="old/repo">old/repo</option>')
+        # Seeded from the tickets, newest first, de-duplicated by URL.  The
+        # select's value is the project id; data-url keeps the URL the picker
+        # and tests read.
+        new_position = text.index('data-url="new/repo"')
+        old_position = text.index('data-url="old/repo"')
+        assert new_position < old_position
+        assert (
+            re.search(
+                r'<option value="\d+" data-url="new/repo" selected>new/repo</option>',
+                text,
+            )
+            is not None
         )
-        assert text.count('value="old/repo"') == 1
+        assert text.count('data-url="old/repo"') == 1
         # "No project" is first, "Add a project…" is last, and the fields work
         # without JS.
-        assert text.index(">No project</option>") < text.index('value="new/repo"')
-        assert text.index(">Add a project…</option>") > text.index('value="old/repo"')
+        assert text.index(">No project</option>") < new_position
+        assert text.index(">Add a project…</option>") > old_position
         assert '<option value=""' in text
         assert 'name="repo_new_url"' in text
         assert 'name="repo_new_name"' in text
@@ -305,13 +323,17 @@ class TestNewPage:
 
         with _server(tmp_path) as (port, tracker, _wake):
             # The store seeded the list from the tickets: delta, echo, beta.
-            tracker.store.rename_repo(beta, "Beta")
+            beta_project = tracker.store.get_project_by_url(beta)
+            assert beta_project is not None
+            tracker.store.rename_project(beta_project.id, name="Beta")
             tracker.store.add_repo("https://example.com/zeta.git", "zeta")
             tracker.store.add_repo("https://example.com/alpha.git", "alpha")
             tracker.store.add_repo("https://example.com/foxtrot.git", "foxtrot")
             _status, text = _get(port, "/new")
 
-        select = text.split('id="repo" name="repo"', 1)[1].split("</select>", 1)[0]
+        select = text.split('id="repo" name="project_id"', 1)[1].split("</select>", 1)[
+            0
+        ]
         recent = select.split('<optgroup label="Recent">', 1)[1].split("</optgroup>", 1)
         everything = select.split('<optgroup label="All projects">', 1)[1]
         everything = everything.split("</optgroup>", 1)[0]
@@ -365,11 +387,19 @@ class TestNewPage:
         )
 
         with _server(tmp_path) as (port, tracker, _wake):
-            tracker.store.remove_repo("new/repo")
+            removed = tracker.store.get_project_by_url("new/repo")
+            assert removed is not None
+            tracker.store.archive_project(removed.id)
             _status, text = _get(port, "/new")
 
-        assert '<option value="old/repo" selected>old/repo</option>' in text
-        assert 'value="new/repo"' not in text
+        assert (
+            re.search(
+                r'<option value="\d+" data-url="old/repo" selected>old/repo</option>',
+                text,
+            )
+            is not None
+        )
+        assert 'data-url="new/repo"' not in text
 
     def test_the_heading_carries_no_repository_name(self, tmp_path: Path) -> None:
         _write_ticket(
@@ -384,7 +414,9 @@ class TestNewPage:
             # The Project control is the one place the display name appears, so
             # the managed repository's custom name must reach its label and not
             # the heading.
-            tracker.store.rename_repo("old/repo", "Old stuff")
+            renamed = tracker.store.get_project_by_url("old/repo")
+            assert renamed is not None
+            tracker.store.rename_project(renamed.id, name="Old stuff")
             _status, text = _get(port, "/new")
 
         assert '<h1 class="ttitle">New ticket</h1>' in text
@@ -427,9 +459,10 @@ class TestEditPage:
         assert status == 200
         assert 'value="A title"' in text
         assert "Body **text**" in text
-        assert '<option value="owner/name" selected>owner/name</option>' in text
+        assert 'name="project_id"' in text
+        assert 'placeholder="owner/name or a clone URL" value="owner/name"' in text
         assert '<option value="sonnet-4.5" selected>sonnet-4.5</option>' in text
-        assert '<option value="" selected>' not in text
+        assert '<option value="" selected>Add a project…</option>' in text
         assert f'action="/tickets/{ticket.id}/edit"' in text
         assert f'formaction="/tickets/{ticket.id}/start"' in text
         assert 'id="editor-tid">' + ticket.id + "</span>" in text
@@ -466,10 +499,15 @@ class TestEditPage:
         self, tmp_path: Path
     ) -> None:
         with _server(tmp_path) as (port, tracker, _wake):
-            ticket = tracker.store.create_draft(description="x", repo="gone/repo")
+            project = tracker.store.resolve_project("gone/repo")
+            ticket = tracker.store.create_draft(description="x", project_id=project.id)
+            tracker.store.archive_project(project.id)
             _status, text = _get(port, f"/tickets/{ticket.id}/edit")
 
-        assert '<option value="gone/repo" selected>gone/repo</option>' in text
+        assert (
+            f'<option value="{project.id}" data-url="gone/repo" selected>gone/repo</option>'
+            in text
+        )
         assert 'id="repo-button-label">gone/repo</span>' in text
 
     def test_a_started_ticket_redirects_to_its_page(self, tmp_path: Path) -> None:
@@ -519,12 +557,92 @@ class TestSave:
             status, headers, _body = _post(
                 port,
                 "/new",
-                {"title": "   ", "description": " \n ", "repo": "  "},
+                {"title": "   ", "description": " \n ", "repo_new_url": "  "},
             )
 
         assert status == 303
         assert headers["Location"] == "/new"
         assert _tickets(tmp_path) == []
+
+    @pytest.mark.parametrize("project_id", ["not-a-number", "999", "²", "1" * 19])
+    def test_a_malformed_or_unknown_project_id_is_a_field_error(
+        self, tmp_path: Path, project_id: str
+    ) -> None:
+        with _server(tmp_path) as (port, _tracker, wake):
+            status, _headers, body = _post(
+                port,
+                "/new",
+                {
+                    "title": "A title",
+                    "description": "Some text",
+                    "project_id": project_id,
+                },
+            )
+
+        text = body.decode()
+        assert status == 400
+        assert "That project is not available." in text
+        assert 'aria-invalid="true"' in text
+        assert _tickets(tmp_path) == []
+        wake.assert_not_called()
+
+    @pytest.mark.parametrize("project_id", ["not-a-number", "999", "²", "1" * 19])
+    def test_a_malformed_or_unknown_project_id_on_save_leaves_the_draft_unchanged(
+        self, tmp_path: Path, project_id: str
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _wake):
+            ticket = tracker.store.create_draft(
+                title="T", description="Body", repo="owner/name"
+            )
+            status, _headers, body = _post(
+                port,
+                f"/tickets/{ticket.id}/edit",
+                {
+                    "title": "T",
+                    "description": "Body",
+                    "project_id": project_id,
+                },
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert status == 400
+        assert "That project is not available." in body.decode()
+        assert stored is not None
+        assert stored.project_id is None
+        assert stored.new_project_url == "owner/name"
+
+    def test_an_old_style_form_repo_field_keeps_the_selection(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _wake):
+            project = tracker.store.resolve_project("owner/name")
+            status, headers, _body = _post(
+                port,
+                "/new",
+                {
+                    "title": "Old tab",
+                    "description": "Some text",
+                    "repo": "owner/name",
+                },
+            )
+            linked = tracker.store.get(headers["Location"].split("/")[2])
+            status_pending, headers_pending, _body = _post(
+                port,
+                "/new",
+                {
+                    "title": "Old tab pending",
+                    "description": "Some text",
+                    "repo": "new/repo",
+                },
+            )
+            pending = tracker.store.get(headers_pending["Location"].split("/")[2])
+
+        assert status == 303
+        assert linked is not None and linked.project_id == project.id
+        assert status_pending == 303
+        assert pending is not None
+        assert pending.project_id is None
+        assert pending.new_project_url == "new/repo"
 
     def test_the_first_content_creates_a_draft_and_redirects_to_it(
         self, tmp_path: Path
@@ -536,18 +654,19 @@ class TestSave:
                 {
                     "title": "  A title  ",
                     "description": "Some text",
-                    "repo": "  owner/name  ",
+                    "repo_new_url": "  owner/name  ",
                 },
             )
 
-        stored = _created(tmp_path).store.list_tickets()
+        tracker = _created(tmp_path)
+        stored = tracker.store.list_tickets()
         assert status == 303
         assert len(stored) == 1
         assert headers["Location"] == f"/tickets/{stored[0].id}/edit"
         assert stored[0].state == STATE_DRAFT
         assert stored[0].title == "A title"
         assert stored[0].description == "Some text"
-        assert stored[0].repo == "owner/name"
+        assert _ticket_repo_url(tracker.store, stored[0]) == "owner/name"
 
     def test_first_save_of_a_no_project_draft_stores_no_project(
         self, tmp_path: Path
@@ -559,17 +678,19 @@ class TestSave:
                 {
                     "title": "No project ticket",
                     "description": "Some text",
-                    "repo": "",
+                    "repo_new_url": "",
                     "no_project": "1",
                 },
             )
 
-        stored = _created(tmp_path).store.list_tickets()
+        tracker = _created(tmp_path)
+        stored = tracker.store.list_tickets()
         assert status == 303
         assert headers["Location"] == f"/tickets/{stored[0].id}/edit"
         assert stored[0].no_project is True
-        assert stored[0].repo == ""
-        assert _created(tmp_path).store.list_repos() == []
+        assert stored[0].project_id is None
+        assert stored[0].new_project_url == ""
+        assert tracker.store.list_repos() == []
 
     def test_a_repo_named_like_a_marker_is_still_a_project(
         self, tmp_path: Path
@@ -581,14 +702,15 @@ class TestSave:
                 {
                     "title": "Marker repo",
                     "description": "Some text",
-                    "repo": "__no_project__",
+                    "repo_new_url": "__no_project__",
                 },
             )
 
-        stored = _created(tmp_path).store.list_tickets()
+        tracker = _created(tmp_path)
+        stored = tracker.store.list_tickets()
         assert status == 303
         assert headers["Location"] == f"/tickets/{stored[0].id}/edit"
-        assert stored[0].repo == "__no_project__"
+        assert _ticket_repo_url(tracker.store, stored[0]) == "__no_project__"
         assert stored[0].no_project is False
 
     def test_the_select_no_project_marker_stores_no_project(
@@ -601,15 +723,17 @@ class TestSave:
                 {
                     "title": "No project ticket",
                     "description": "Some text",
-                    "repo": ":none",
+                    "project_id": ":none",
                 },
             )
 
-        stored = _created(tmp_path).store.list_tickets()
+        tracker = _created(tmp_path)
+        stored = tracker.store.list_tickets()
         assert status == 303
         assert headers["Location"] == f"/tickets/{stored[0].id}/edit"
         assert stored[0].no_project is True
-        assert stored[0].repo == ""
+        assert stored[0].project_id is None
+        assert stored[0].new_project_url == ""
 
     def test_a_new_repo_url_wins_over_the_no_project_marker(
         self, tmp_path: Path
@@ -621,14 +745,15 @@ class TestSave:
                 {
                     "title": "Typed repo",
                     "description": "Some text",
-                    "repo": ":none",
+                    "project_id": ":none",
                     "repo_new_url": "owner/typed",
                 },
             )
 
-        stored = _created(tmp_path).store.list_tickets()
+        tracker = _created(tmp_path)
+        stored = tracker.store.list_tickets()
         assert status == 303
-        assert stored[0].repo == "owner/typed"
+        assert _ticket_repo_url(tracker.store, stored[0]) == "owner/typed"
         assert stored[0].no_project is False
 
     def test_a_typed_marker_in_repo_new_url_is_an_ordinary_repository(
@@ -641,14 +766,14 @@ class TestSave:
                 {
                     "title": "Marker URL",
                     "description": "Some text",
-                    "repo": "",
                     "repo_new_url": ":none",
                 },
             )
 
-        stored = _created(tmp_path).store.list_tickets()
+        tracker = _created(tmp_path)
+        stored = tracker.store.list_tickets()
         assert status == 303
-        assert stored[0].repo == ":none"
+        assert _ticket_repo_url(tracker.store, stored[0]) == ":none"
         assert stored[0].no_project is False
 
     def test_a_saved_marker_repo_reopens_as_a_new_repo_and_survives_saving(
@@ -661,7 +786,6 @@ class TestSave:
                 {
                     "title": "Marker URL",
                     "description": "Some text",
-                    "repo": "",
                     "repo_new_url": ":none",
                 },
             )
@@ -670,7 +794,6 @@ class TestSave:
 
             assert '<option value="" selected>Add a project…</option>' in text
             assert 'id="repo-button-label">Add a project…</span>' in text
-            assert text.count('<option value=":none"') == 1
             assert 'placeholder="owner/name or a clone URL" value=":none"' in text
 
             _post(
@@ -679,14 +802,13 @@ class TestSave:
                 {
                     "title": "Marker URL",
                     "description": "Some text",
-                    "repo": "",
                     "repo_new_url": ":none",
                 },
             )
             stored = tracker.store.get(ticket.id)
 
         assert stored is not None
-        assert stored.repo == ":none"
+        assert _ticket_repo_url(tracker.store, stored) == ":none"
         assert stored.no_project is False
 
     def test_saving_a_draft_switches_to_no_project_and_back(
@@ -702,7 +824,7 @@ class TestSave:
                 {
                     "title": "T",
                     "description": "Body",
-                    "repo": "",
+                    "repo_new_url": "",
                     "no_project": "1",
                 },
             )
@@ -713,7 +835,7 @@ class TestSave:
                 {
                     "title": "T",
                     "description": "Body",
-                    "repo": "new/repo",
+                    "repo_new_url": "new/repo",
                     "no_project": "",
                 },
             )
@@ -721,10 +843,11 @@ class TestSave:
 
         assert projectless is not None
         assert projectless.no_project is True
-        assert projectless.repo == ""
+        assert projectless.project_id is None
+        assert projectless.new_project_url == ""
         assert project is not None
         assert project.no_project is False
-        assert project.repo == "new/repo"
+        assert _ticket_repo_url(tracker.store, project) == "new/repo"
 
     def test_saving_a_repository_and_no_project_together_is_refused(
         self, tmp_path: Path
@@ -737,7 +860,7 @@ class TestSave:
                 {
                     "title": "T",
                     "description": "Body",
-                    "repo": "owner/name",
+                    "repo_new_url": "owner/name",
                     "no_project": "1",
                 },
             )
@@ -747,7 +870,7 @@ class TestSave:
         assert "Choose a project or No project, not both." in body.decode()
         assert stored is not None
         assert stored.no_project is False
-        assert stored.repo == ""
+        assert stored.project_id is None and stored.new_project_url == ""
 
     def test_saving_an_existing_draft_replaces_the_fields(self, tmp_path: Path) -> None:
         with _server(tmp_path, models=_ALIASES) as (port, tracker, _wake):
@@ -760,7 +883,7 @@ class TestSave:
                 {
                     "title": "New",
                     "description": "New body",
-                    "repo": "new/repo",
+                    "repo_new_url": "new/repo",
                     "model": "sonnet-4.5",
                 },
             )
@@ -771,7 +894,7 @@ class TestSave:
         assert stored is not None
         assert stored.title == "New"
         assert stored.description == "New body"
-        assert stored.repo == "new/repo"
+        assert _ticket_repo_url(tracker.store, stored) == "new/repo"
         assert stored.model == "sonnet-4.5"
 
     @pytest.mark.parametrize(
@@ -806,7 +929,6 @@ class TestSave:
                 f"/tickets/{ticket.id}/edit",
                 {
                     "description": "x",
-                    "repo": "old/repo",
                     "repo_new_url": "  new/repo  ",
                     "repo_new_name": "  A name  ",
                 },
@@ -815,7 +937,8 @@ class TestSave:
             repos = tracker.store.list_repos()
 
         assert stored is not None
-        assert stored.repo == "new/repo"
+        assert _ticket_repo_url(tracker.store, stored) == "new/repo"
+        assert stored.new_project_name == "A name"
         # Save and autosave must not fill the list with typed URLs; Start does.
         assert repos == []
 
@@ -830,7 +953,6 @@ class TestSave:
                 f"/tickets/{ticket.id}/edit",
                 {
                     "description": "x",
-                    "repo": "",
                     "repo_new_url": url,
                     "repo_new_name": " ",
                 },
@@ -839,7 +961,7 @@ class TestSave:
             repos = tracker.store.list_repos()
 
         assert stored is not None
-        assert stored.repo == url
+        assert _ticket_repo_url(tracker.store, stored) == url
         assert repos == []
 
     def test_starting_the_same_new_url_twice_does_not_duplicate_it(
@@ -853,7 +975,6 @@ class TestSave:
                     {
                         "title": "A title",
                         "description": description,
-                        "repo": "",
                         "repo_new_url": "owner/name",
                     },
                 )
@@ -870,7 +991,7 @@ class TestSave:
             _post(
                 port,
                 f"/tickets/{ticket.id}/edit",
-                {"description": "new body", "repo": "owner/name"},
+                {"description": "new body", "repo_new_url": "owner/name"},
             )
             stored = tracker.store.get(ticket.id)
 
@@ -928,7 +1049,11 @@ class TestStart:
     def test_a_start_racing_a_delete_is_404(
         self, tmp_path: Path, store_method: str
     ) -> None:
-        body = {"title": "A title", "description": "Some text", "repo": "owner/name"}
+        body = {
+            "title": "A title",
+            "description": "Some text",
+            "repo_new_url": "owner/name",
+        }
         with _server(tmp_path) as (port, tracker, _wake):
             if store_method == "create_started_draft":
                 path = "/new/start"
@@ -959,7 +1084,7 @@ class TestStart:
                 {
                     "title": "A title",
                     "description": "Some text",
-                    "repo": "owner/name",
+                    "repo_new_url": "owner/name",
                 },
             )
 
@@ -977,7 +1102,6 @@ class TestStart:
         fields = {
             "title": "A title",
             "description": "",
-            "repo": "",
             "repo_new_url": "owner/new",
             "repo_new_name": "Widgets",
         }
@@ -1015,7 +1139,6 @@ class TestStart:
                     {
                         "title": "A title",
                         "description": "Body",
-                        "repo": "",
                         "repo_new_url": "owner/new",
                         "repo_new_name": "Widgets",
                     },
@@ -1033,7 +1156,6 @@ class TestStart:
                 {
                     "title": "A title",
                     "description": "Some text",
-                    "repo": "",
                     "repo_new_url": "https://example.com/team/project.git",
                 },
             )
@@ -1045,7 +1167,7 @@ class TestStart:
         assert [(entry.url, entry.name) for entry in repos] == [
             ("https://example.com/team/project.git", "team/project")
         ]
-        assert [ticket.repo for ticket in stored] == [
+        assert [_ticket_repo_url(tracker.store, ticket) for ticket in stored] == [
             "https://example.com/team/project.git"
         ]
         wake.assert_called_once()
@@ -1057,7 +1179,7 @@ class TestStart:
             status, _headers, body = _post(
                 port,
                 "/new/start",
-                {"title": "  ", "description": " ", "repo": ""},
+                {"title": "  ", "description": " ", "repo_new_url": ""},
             )
 
         text = body.decode()
@@ -1077,7 +1199,10 @@ class TestStart:
             status, headers, _body = _post(
                 port,
                 "/new/start",
-                {"description": "First line\nrest of the text", "repo": "owner/name"},
+                {
+                    "description": "First line\nrest of the text",
+                    "repo_new_url": "owner/name",
+                },
             )
 
         stored = _created(tmp_path).store.list_tickets()
@@ -1093,7 +1218,10 @@ class TestStart:
             _post(
                 port,
                 "/new/start",
-                {"description": "\n  First line  \nsecond", "repo": "owner/name"},
+                {
+                    "description": "\n  First line  \nsecond",
+                    "repo_new_url": "owner/name",
+                },
             )
             stored = _created(tmp_path).store.list_tickets()
             _status, text = _get(port, f"/tickets/{stored[0].id}")
@@ -1111,7 +1239,7 @@ class TestStart:
                 {
                     "title": "No project",
                     "description": "Some text",
-                    "repo": "",
+                    "repo_new_url": "",
                     "no_project": "1",
                 },
             )
@@ -1122,7 +1250,7 @@ class TestStart:
         assert headers["Location"] == f"/tickets/{stored[0].id}"
         assert stored[0].state == STATE_IN_PROGRESS
         assert stored[0].no_project is True
-        assert stored[0].repo == ""
+        assert stored[0].project_id is None and stored[0].new_project_url == ""
         assert _created(tmp_path).store.list_repos() == []
         wake.assert_called_once()
 
@@ -1136,7 +1264,7 @@ class TestStart:
                 {
                     "title": "No project",
                     "description": "Some text",
-                    "repo": ":none",
+                    "project_id": ":none",
                 },
             )
 
@@ -1146,7 +1274,7 @@ class TestStart:
         assert headers["Location"] == f"/tickets/{stored[0].id}"
         assert stored[0].state == STATE_IN_PROGRESS
         assert stored[0].no_project is True
-        assert stored[0].repo == ""
+        assert stored[0].project_id is None and stored[0].new_project_url == ""
         assert _created(tmp_path).store.list_repos() == []
         wake.assert_called_once()
 
@@ -1163,7 +1291,7 @@ class TestStart:
                 {
                     "title": "No project",
                     "description": "Body",
-                    "repo": "",
+                    "repo_new_url": "",
                     "no_project": "1",
                 },
             )
@@ -1173,7 +1301,7 @@ class TestStart:
         assert stored is not None
         assert stored.state == STATE_IN_PROGRESS
         assert stored.no_project is True
-        assert stored.repo == ""
+        assert stored.project_id is None and stored.new_project_url == ""
         assert tracker.store.list_repos() == []
         wake.assert_called_once()
 
@@ -1187,7 +1315,7 @@ class TestStart:
                 {
                     "title": "No choice",
                     "description": "Body",
-                    "repo": "",
+                    "repo_new_url": "",
                 },
             )
 
@@ -1207,7 +1335,7 @@ class TestStart:
                 {
                     "title": "Both",
                     "description": "Body",
-                    "repo": "owner/name",
+                    "repo_new_url": "owner/name",
                     "no_project": "1",
                 },
             )
@@ -1230,7 +1358,7 @@ class TestStart:
                 {
                     "title": "New title",
                     "description": "New body",
-                    "repo": "new/repo",
+                    "repo_new_url": "new/repo",
                 },
             )
             stored = tracker.store.get(ticket.id)
@@ -1241,7 +1369,7 @@ class TestStart:
         assert stored.state == STATE_IN_PROGRESS
         assert stored.title == "New title"
         assert stored.description == "New body"
-        assert stored.repo == "new/repo"
+        assert _ticket_repo_url(tracker.store, stored) == "new/repo"
         wake.assert_called_once()
 
     def test_a_failed_start_leaves_the_saved_draft_untouched(
@@ -1254,7 +1382,7 @@ class TestStart:
             status, _headers, _body = _post(
                 port,
                 f"/tickets/{ticket.id}/start",
-                {"title": "", "description": "Edited body", "repo": "new/repo"},
+                {"title": "", "description": "Edited body", "repo_new_url": "new/repo"},
             )
             stored = tracker.store.get(ticket.id)
 
@@ -1263,7 +1391,7 @@ class TestStart:
         assert stored.state == STATE_DRAFT
         assert stored.title == "Old"
         assert stored.description == "Old body"
-        assert stored.repo == "old/repo"
+        assert _ticket_repo_url(tracker.store, stored) == "old/repo"
         wake.assert_not_called()
 
     def test_cross_origin_start_is_forbidden(self, tmp_path: Path) -> None:
@@ -1271,7 +1399,7 @@ class TestStart:
             status, _headers, _body = _post(
                 port,
                 "/new/start",
-                {"title": "T", "description": "d", "repo": "o/n"},
+                {"title": "T", "description": "d", "repo_new_url": "o/n"},
                 origin=False,
             )
 

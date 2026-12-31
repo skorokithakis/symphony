@@ -56,7 +56,7 @@
   var submitting = false;
 
   function fields() {
-    var repoSelect = form.querySelector('select[name="repo"]');
+    var repoSelect = form.querySelector('select[name="project_id"]');
     var newRepoUrl = form.querySelector('input[name="repo_new_url"]');
     var newRepoName = form.querySelector('input[name="repo_new_name"]');
     var modelSelect = form.querySelector('select[name="model"]');
@@ -66,8 +66,9 @@
     return {
       title: title ? title.value : "",
       description: description ? description.value : "",
-      // "Add a project…" has an empty value: the typed value is the repo.
-      repo: noProject ? "" : selectedRepo === "" ? newUrl : selectedRepo,
+      // "Add a project…" has an empty value: the typed URL becomes the
+      // Draft's inline new repository.
+      project_id: noProject ? "" : selectedRepo,
       repo_new_url: noProject ? "" : newUrl,
       repo_new_name:
         !noProject && newRepoName ? newRepoName.value.trim() : "",
@@ -405,7 +406,7 @@
       field.addEventListener("input", schedule);
     }
   });
-  form.querySelectorAll('select[name="repo"], select[name="model"]').forEach(
+  form.querySelectorAll('select[name="project_id"], select[name="model"]').forEach(
     function (select) {
       select.addEventListener("change", schedule);
     }
@@ -708,7 +709,7 @@
           return {
             option: option,
             name: option.textContent.trim(),
-            url: option.value,
+            url: option.getAttribute("data-url") || option.value,
             isAdd: option.value === "",
             isNoProject: option.value === NO_PROJECT_VALUE,
           };

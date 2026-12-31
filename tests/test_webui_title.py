@@ -325,7 +325,10 @@ class TestStartTriggers:
             status, _headers, _body = _post(
                 port,
                 "/new/start",
-                {"description": "First line\nrest of the text", "repo": "owner/name"},
+                {
+                    "description": "First line\nrest of the text",
+                    "repo_new_url": "owner/name",
+                },
             )
             assert status == 303
             (ticket,) = tracker.store.list_tickets()
@@ -339,7 +342,7 @@ class TestStartTriggers:
         json_root.mkdir()
         with _server(json_root, api_key="sk-test") as (port, tracker, _wake):
             body = json.dumps(
-                {"description": "First line\nrest", "repo": "owner/name"}
+                {"description": "First line\nrest", "repo_new_url": "owner/name"}
             ).encode()
             status, _headers, _raw = _request(
                 port,

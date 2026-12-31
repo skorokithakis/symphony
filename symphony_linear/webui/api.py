@@ -601,15 +601,34 @@ def _form(payload: dict[str, Any]) -> dict[str, list[str]]:
         no_project_value = "true" if no_project else ""
     else:
         no_project_value = _text(payload, "no_project")
-    return {
+    form = {
         "title": [_text(payload, "title")],
         "description": [_text(payload, "description")],
-        "repo": [_text(payload, "repo")],
         "repo_new_url": [_text(payload, "repo_new_url")],
         "repo_new_name": [_text(payload, "repo_new_name")],
         "no_project": [no_project_value],
         "model": [_text(payload, "model")],
     }
+    if "project_id" in payload:
+        # The browser JSON API mirrors the editor form: an integer from a
+        # client is a project id, a string is parsed by the editor, and any
+        # other shape becomes a non-numeric marker so it is refused as a field
+        # error rather than silently clearing the selection.
+        project_value = payload["project_id"]
+        if project_value is None:
+            project_text = ""
+        elif isinstance(project_value, bool):
+            project_text = "!"
+        elif isinstance(project_value, int):
+            project_text = str(project_value)
+        elif isinstance(project_value, str):
+            project_text = project_value
+        else:
+            project_text = "!"
+        form["project_id"] = [project_text]
+    if "repo" in payload and "project_id" not in payload:
+        form["repo"] = [_text(payload, "repo")]
+    return form
 
 
 def _saved(ticket: LocalTicket) -> dict[str, Any]:
@@ -646,9 +665,18 @@ def api_create_draft(request: Request) -> Response:
     if payload is None:
         return _error("Bad request.", status=400)
     form = _form(payload)
-    title, description, repo, no_project, model = editor.editor_values(
-        request, form, None, accept_select_marker=False
-    )
+    (
+        title,
+        description,
+        project_id,
+        no_project,
+        model,
+        repo,
+        repo_name,
+        project_error,
+    ) = editor.editor_values(request, form, None, accept_select_marker=False)
+    if project_error:
+        return _error(project_error, status=400)
     if not (title or description.strip()):
         # An editor with no text stays just an editor; nothing is stored.  The
         # repository and model do not count, because /new preselects a
@@ -658,9 +686,11 @@ def api_create_draft(request: Request) -> Response:
         ticket = request.app.store.create_draft(
             title=title,
             description=description,
-            repo=repo,
+            project_id=project_id,
             model=model,
             no_project=no_project,
+            repo=repo,
+            repo_name=repo_name,
         )
     except ProjectConflictError as exc:
         return _error(str(exc), status=400)
@@ -678,17 +708,28 @@ def api_save_draft(request: Request) -> Response:
     if payload is None:
         return _error("Bad request.", status=400)
     form = _form(payload)
-    title, description, repo, no_project, model = editor.editor_values(
-        request, form, ticket, accept_select_marker=False
-    )
+    (
+        title,
+        description,
+        project_id,
+        no_project,
+        model,
+        repo,
+        repo_name,
+        project_error,
+    ) = editor.editor_values(request, form, ticket, accept_select_marker=False)
+    if project_error:
+        return _error(project_error, status=400)
     try:
         updated = request.app.store.update_draft(
             ticket.id,
             title=title,
             description=description,
-            repo=repo,
+            project_id=project_id,
             model=model,
             no_project=no_project,
+            repo=repo,
+            repo_name=repo_name,
         )
     except ProjectConflictError as exc:
         return _error(str(exc), status=400)
@@ -708,18 +749,32 @@ def api_start_new(request: Request) -> Response:
         return _error("Bad request.", status=400)
     form = _form(payload)
     values = editor.editor_values(request, form, None, accept_select_marker=False)
-    title, description, repo, no_project, model = values
-    errors = editor.validation_errors(request, title, description, repo, no_project)
+    (
+        title,
+        description,
+        project_id,
+        no_project,
+        model,
+        repo,
+        repo_name,
+        project_error,
+    ) = values
+    if project_error:
+        return _error(project_error, status=400)
+    errors = editor.validation_errors(
+        request, title, description, project_id, no_project, repo
+    )
     if errors:
         return _start_error(errors)
     try:
         ticket = request.app.store.create_started_draft(
             title=title,
             description=description,
-            repo=repo,
+            project_id=project_id,
             model=model,
             no_project=no_project,
-            new_repo=editor.new_repo_from_form(form),
+            repo=repo,
+            repo_name=repo_name,
         )
     except TrackerNotFoundError:
         # A Start that races the Draft's deletion is a 404, not a 500.
@@ -741,8 +796,21 @@ def api_start_draft(request: Request) -> Response:
         return _error("Bad request.", status=400)
     form = _form(payload)
     values = editor.editor_values(request, form, ticket, accept_select_marker=False)
-    title, description, repo, no_project, model = values
-    errors = editor.validation_errors(request, title, description, repo, no_project)
+    (
+        title,
+        description,
+        project_id,
+        no_project,
+        model,
+        repo,
+        repo_name,
+        project_error,
+    ) = values
+    if project_error:
+        return _error(project_error, status=400)
+    errors = editor.validation_errors(
+        request, title, description, project_id, no_project, repo
+    )
     if errors:
         return _start_error(errors)
     try:
@@ -750,10 +818,11 @@ def api_start_draft(request: Request) -> Response:
             ticket.id,
             title=title,
             description=description,
-            repo=repo,
+            project_id=project_id,
             model=model,
             no_project=no_project,
-            new_repo=editor.new_repo_from_form(form),
+            repo=repo,
+            repo_name=repo_name,
         )
     except TrackerNotFoundError:
         # A Start that races the Draft's deletion is a 404, not a 500.

@@ -44,12 +44,14 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs
 
 from symphony_linear.local_tracker import (
+    PROJECT_ID_RE,
     STATE_DRAFT,
     LocalTicket,
     ProjectConflictError,
     RepoEntry,
     project_selection_error,
     repo_short_name,
+    selection_token,
 )
 from symphony_linear.webui.files import FileChip, chips_for
 from symphony_linear.tracker import TrackerNotFoundError
@@ -75,6 +77,10 @@ _RECENT_REPOS = 5
 #: literally ``:none`` reads as No project.
 NO_PROJECT_VALUE = ":none"
 
+#: The Project field's error when the posted project id is malformed or names
+#: no project at all.  Nothing is written in that case.
+PROJECT_UNAVAILABLE_ERROR = "That project is not available."
+
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
 
@@ -85,8 +91,9 @@ _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
 @dataclass(frozen=True)
 class RepoOption:
-    """One repository select option: the stored URL and its display name."""
+    """One project select option: its id, URL and display name."""
 
+    id: int
     url: str
     name: str
 
@@ -99,7 +106,8 @@ class EditorPage:
     heading: str
     title: str
     description: str
-    repo: str
+    #: The selected project's id, or ``None`` when no active project is chosen.
+    project_id: int | None
     #: True when the No project option is selected.
     no_project: bool
     #: The selected repository's display name, for the Project button's label,
@@ -156,27 +164,27 @@ def _sort_key(value: str) -> datetime:
     return _parse_datetime(value) or _EPOCH
 
 
-def default_repo(tickets: list[LocalTicket], repos: list[RepoEntry]) -> str:
-    """Pick the repository a new ticket should start with.
+def default_repo(tickets: list[LocalTicket], repos: list[RepoEntry]) -> int | None:
+    """Pick the project a new ticket should start with.
 
-    The most recent ticket's repository is preferred, but only while it is
-    still in the managed list; otherwise the first entry in display order is
-    used, and an empty list leaves the select on "Add a project…".
+    The most recent ticket's project is preferred, but only while it is still
+    in the active list; otherwise the first entry in display order is used,
+    and an empty list leaves the select on "Add a project…".
     """
-    by_url = {entry.url for entry in repos}
+    active_ids = {entry.id for entry in repos}
     ordered = sorted(tickets, key=lambda ticket: _sort_key(ticket.updated_at))
     for ticket in reversed(ordered):
-        value = ticket.repo.strip()
-        if value and value in by_url:
+        value = ticket.project_id
+        if value is not None and value in active_ids:
             return value
     options = _repo_options(repos)
-    return options[0].url if options else ""
+    return options[0].id if options else None
 
 
 def _repo_options(repos: list[RepoEntry]) -> tuple[RepoOption, ...]:
-    """The managed repositories in A-to-Z display-name order, ignoring case."""
+    """The managed projects in A-to-Z display-name order, ignoring case."""
     return tuple(
-        RepoOption(url=entry.url, name=entry.name)
+        RepoOption(id=entry.id, url=entry.url, name=entry.name)
         for entry in sorted(repos, key=lambda entry: entry.name.casefold())
     )
 
@@ -184,27 +192,30 @@ def _repo_options(repos: list[RepoEntry]) -> tuple[RepoOption, ...]:
 def _recent_repo_options(
     tickets: list[LocalTicket], repos: list[RepoEntry]
 ) -> tuple[RepoOption, ...]:
-    """The recently used managed repositories, newest first.
+    """The recently used managed projects, newest first.
 
-    Recency is per repository URL: the newest ``updated_at`` among the tickets
-    that name it, so a Draft counts.  A short list needs no shortcut, and a
-    repository no longer in the managed list is dropped because the group is a
-    way into that list, not a history of every URL ever typed.
+    Recency is per project id: the newest ``updated_at`` among the tickets
+    that reference it, so a Draft counts.  A short list needs no shortcut, and
+    a project no longer in the active list is dropped because the group is a
+    way into that list.
     """
     if len(repos) <= _RECENT_REPOS:
         return ()
-    by_url = {entry.url: entry for entry in repos}
-    newest: dict[str, datetime] = {}
+    by_id = {entry.id: entry for entry in repos}
+    newest: dict[int, datetime] = {}
     for ticket in tickets:
-        url = ticket.repo.strip()
-        if url not in by_url:
+        project_id = ticket.project_id
+        if project_id is None or project_id not in by_id:
             continue
         stamp = _sort_key(ticket.updated_at)
-        if url not in newest or stamp > newest[url]:
-            newest[url] = stamp
-    ordered = sorted(newest, key=lambda url: newest[url], reverse=True)
+        if project_id not in newest or stamp > newest[project_id]:
+            newest[project_id] = stamp
+    ordered = sorted(newest, key=lambda project_id: newest[project_id], reverse=True)
     return tuple(
-        RepoOption(url=url, name=by_url[url].name) for url in ordered[:_RECENT_REPOS]
+        RepoOption(
+            id=project_id, url=by_id[project_id].url, name=by_id[project_id].name
+        )
+        for project_id in ordered[:_RECENT_REPOS]
     )
 
 
@@ -234,7 +245,7 @@ def _page(
     *,
     title: str,
     description: str,
-    repo: str,
+    project_id: int | None,
     model: str | None,
     no_project: bool = False,
     errors: dict[str, str] | None = None,
@@ -247,29 +258,31 @@ def _page(
     save_action, start_action, discard_action, keep_action = action_paths(ticket_id)
     # An empty alias is not a selectable choice: "" is the Default option.
     aliases = tuple(alias for alias in request.app.config.models if alias)
-    # A draft can hold the reserved marker as a typed new URL.  Rendering it
-    # as an extra option would collide with the No project option, so show it
-    # as an inline new URL again instead.
-    if repo == NO_PROJECT_VALUE and not no_project and not repo_new_url:
-        repo = ""
-        repo_new_url = NO_PROJECT_VALUE
     entries = request.app.store.list_repos()
     repos = _repo_options(entries)
-    repo_extra = (
-        RepoOption(url=repo, name=repo_short_name(repo) or repo)
-        if repo and not repo_new_url and all(option.url != repo for option in repos)
-        else None
-    )
+    repo_extra = None
+    if (
+        project_id is not None
+        and not repo_new_url
+        and all(option.id != project_id for option in repos)
+    ):
+        project = request.app.store.get_project(project_id)
+        if project is not None:
+            repo_extra = RepoOption(
+                id=project.id,
+                url=project.url,
+                name=project.name or repo_short_name(project.url) or project.url,
+            )
     # The same text the select shows for its selected option: the managed
-    # entry's name, or the extra option's name for a repository the list no
-    # longer holds.  A typed new URL leaves the select on "Add a project…",
-    # which is the empty value, and the button reads the same.
+    # entry's name, or the extra option's name for an archived project.  A
+    # typed new URL leaves the select on "Add a project…", whose value is the
+    # empty one, and the button reads the same.
     repo_name = ""
     if no_project:
         repo_name = "No project"
-    elif repo and not repo_new_url:
+    elif project_id is not None and not repo_new_url:
         repo_name = next(
-            (option.name for option in repos if option.url == repo),
+            (option.name for option in repos if option.id == project_id),
             repo_extra.name if repo_extra is not None else "",
         )
     return EditorPage(
@@ -277,7 +290,7 @@ def _page(
         heading="New ticket",
         title=title,
         description=description,
-        repo=repo,
+        project_id=project_id,
         no_project=no_project,
         repo_name=repo_name,
         repos=repos,
@@ -309,19 +322,26 @@ def _page_for_ticket(
     *,
     errors: dict[str, str] | None = None,
     discard_open: bool = False,
-    values: tuple[str, str, str, bool, str | None] | None = None,
+    values: tuple[str, str, int | None, bool, str | None, str, str] | None = None,
     repo_new_url: str = "",
     repo_new_name: str = "",
 ) -> EditorPage:
-    title, description, repo, no_project, model = (
-        values if values is not None else _ticket_values(ticket)
-    )
+    if values is None:
+        values = (
+            *_ticket_values(ticket),
+            ticket.new_project_url,
+            ticket.new_project_name,
+        )
+    title, description, project_id, no_project, model, repo, repo_name = values
+    if repo:
+        repo_new_url = repo
+        repo_new_name = repo_name
     return _page(
         request,
         ticket.id,
         title=title,
         description=description,
-        repo=repo,
+        project_id=project_id,
         no_project=no_project,
         model=model,
         errors=errors,
@@ -334,11 +354,13 @@ def _page_for_ticket(
     )
 
 
-def _ticket_values(ticket: LocalTicket) -> tuple[str, str, str, bool, str | None]:
+def _ticket_values(
+    ticket: LocalTicket,
+) -> tuple[str, str, int | None, bool, str | None]:
     return (
         ticket.title,
         ticket.description,
-        ticket.repo,
+        ticket.project_id,
         ticket.no_project,
         ticket.model,
     )
@@ -366,57 +388,45 @@ def _field(form: dict[str, list[str]], name: str) -> str:
     return values[0] if values else ""
 
 
-def new_repo_from_form(form: dict[str, list[str]]) -> tuple[str, str] | None:
-    """Return the inline new repository's ``(url, name)``, if a URL was typed."""
-    url = _field(form, "repo_new_url").strip()
-    if not url:
-        return None
-    return url, _field(form, "repo_new_name").strip()
-
-
-def no_project_from_form(
+def project_selection_from_form(
     form: dict[str, list[str]], *, accept_select_marker: bool = True
-) -> bool:
-    """Return whether the form chose No project.
+) -> tuple[int | None, str, str, bool, str]:
+    """Read the Project select and inline add fields.
 
-    The Project select posts ``NO_PROJECT_VALUE`` for No project, and the
-    dedicated ``no_project`` field is still accepted for the JSON adapter.  A
-    non-empty ``repo_new_url`` wins over the select marker only; an explicit
-    ``no_project`` flag with a typed URL is still a conflict that validation
-    refuses.  A typed value of ``NO_PROJECT_VALUE`` is an ordinary repository.
-    The JSON adapter
-    passes ``accept_select_marker=False`` because its ``repo`` is not a select
-    value.
+    The select posts a project id, ``NO_PROJECT_VALUE`` for No project (HTML
+    form only), or an empty value for "Add a project…".  A non-empty
+    ``repo_new_url`` wins over the select and returns the inline URL and name;
+    the ``no_project`` marker is only read while no new URL is typed.  A
+    project id must be ASCII decimal digits with the store's length bound;
+    anything else is a field error rather than a silent empty selection.
     """
-    explicit = _field(form, "no_project").strip().lower()
-    if explicit in {"1", "true", "on", "yes"}:
-        return True
-    if not accept_select_marker:
-        return False
-    if new_repo_from_form(form) is not None:
-        return False
-    return _field(form, "repo").strip() == NO_PROJECT_VALUE
-
-
-def _selected_repo(
-    form: dict[str, list[str]], *, accept_select_marker: bool = True
-) -> str:
-    """Resolve the repository from the select and the inline add fields.
-
-    A non-empty ``repo_new_url`` wins over the select.  The select's
-    "Add a project…" option has an empty value, so it resolves to an empty
-    string until a new URL is typed; its No project option resolves to an
-    empty string because that choice stores no repository.  This stores the
-    value on the ticket only; the list write happens inside the store's Start
-    methods.
-    """
-    new_repo = new_repo_from_form(form)
-    if new_repo is not None:
-        return new_repo[0]
-    repo = _field(form, "repo").strip()
-    if accept_select_marker and repo == NO_PROJECT_VALUE:
-        return ""
-    return repo
+    inline_url = _field(form, "repo_new_url").strip()
+    inline_name = _field(form, "repo_new_name").strip() if inline_url else ""
+    explicit = _field(form, "no_project").strip().lower() in {"1", "true", "on", "yes"}
+    project_field_present = "project_id" in form
+    raw_project = _field(form, "project_id").strip() if project_field_present else ""
+    raw_repo = "" if project_field_present else _field(form, "repo").strip()
+    marker = (
+        accept_select_marker
+        and not inline_url
+        and (raw_project == NO_PROJECT_VALUE or raw_repo == NO_PROJECT_VALUE)
+    )
+    no_project = explicit or marker
+    project_id: int | None = None
+    repo = ""
+    repo_name = ""
+    project_error = ""
+    if inline_url:
+        repo = inline_url
+        repo_name = inline_name
+    elif raw_project and not marker:
+        if PROJECT_ID_RE.fullmatch(raw_project) is not None:
+            project_id = int(raw_project)
+        else:
+            project_error = PROJECT_UNAVAILABLE_ERROR
+    elif raw_repo and not marker:
+        repo = raw_repo
+    return project_id, repo, repo_name, no_project, project_error
 
 
 def editor_values(
@@ -425,12 +435,14 @@ def editor_values(
     ticket: LocalTicket | None,
     *,
     accept_select_marker: bool = True,
-) -> tuple[str, str, str, bool, str | None]:
+) -> tuple[str, str, int | None, bool, str | None, str, str, str]:
     """Read the editable values from *form*, applying the variant rules.
 
     Variant A renders no title input, so a posted form cannot carry one.  The
     stored title is preserved rather than wiped: a later automatic title or a
-    configuration change must not be undone by pressing Save.
+    configuration change must not be undone by pressing Save.  The last item
+    is a Project field error for a malformed or unknown id; callers must
+    refuse the write when it is non-empty.
     """
     if title_editable(request):
         title = _field(form, "title").strip()
@@ -438,9 +450,28 @@ def editor_values(
         title = ticket.title if ticket is not None else ""
 
     description = _field(form, "description")
-    repo = _selected_repo(form, accept_select_marker=accept_select_marker)
-    no_project = no_project_from_form(form, accept_select_marker=accept_select_marker)
-    return title, description, repo, no_project, model_from_form(request, form)
+    project_id, repo, repo_name, no_project, project_error = (
+        project_selection_from_form(form, accept_select_marker=accept_select_marker)
+    )
+    if (
+        not project_error
+        and not repo
+        and project_id is not None
+        and request.app.store.get_project(project_id) is None
+    ):
+        project_error = PROJECT_UNAVAILABLE_ERROR
+    if project_error:
+        project_id = None
+    return (
+        title,
+        description,
+        project_id,
+        no_project,
+        model_from_form(request, form),
+        repo,
+        repo_name,
+        project_error,
+    )
 
 
 def model_from_form(request: Request, form: dict[str, list[str]]) -> str | None:
@@ -466,15 +497,17 @@ def validation_errors(
     request: Request,
     title: str,
     description: str,
-    repo: str,
+    project_id: int | None,
     no_project: bool = False,
+    repo: str = "",
 ) -> dict[str, str]:
     errors: dict[str, str] = {}
     if title_editable(request) and not title.strip():
         errors["title"] = "Write a title."
     if not description.strip():
         errors["description"] = "Describe the task."
-    project_error = project_selection_error(repo, no_project)
+    token = selection_token(project_id, repo)
+    project_error = project_selection_error(token, no_project)
     if project_error is not None:
         errors["repo"] = project_error
     return errors
@@ -485,24 +518,26 @@ def create_started_ticket(
     *,
     title: str,
     description: str,
-    repo: str,
+    project_id: int | None = None,
+    repo: str = "",
+    repo_name: str = "",
     model: str | None = None,
     no_project: bool = False,
-    new_repo: tuple[str, str] | None = None,
 ) -> LocalTicket:
     """Create a started ticket and run the post-Start side effects.
 
     Shared by the agent API's ``start: true`` path and the Sentry webhook so
-    both add the repository, schedule the automatic title and wake the
+    both resolve the project, schedule the automatic title and wake the
     orchestrator in the same way.  Callers validate the fields first.
     """
     ticket = request.app.store.create_started_draft(
         title=title,
         description=description,
+        project_id=project_id,
         repo=repo,
+        repo_name=repo_name,
         model=model,
         no_project=no_project,
-        new_repo=new_repo,
     )
     schedule_generation(request.app.store, ticket.id, request.app.config)
     request.app.on_wake()
@@ -567,7 +602,7 @@ def new_page(request: Request) -> Response:
             None,
             title="",
             description="",
-            repo=default_repo(
+            project_id=default_repo(
                 request.app.store.list_tickets(), request.app.store.list_repos()
             ),
             model=None,
@@ -595,7 +630,34 @@ def post_create_draft(request: Request) -> Response:
     form = _form(request)
     if form is None:
         return _bad_request()
-    title, description, repo, no_project, model = editor_values(request, form, None)
+    values = editor_values(request, form, None)
+    (
+        title,
+        description,
+        project_id,
+        no_project,
+        model,
+        repo,
+        repo_name,
+        project_error,
+    ) = values
+    if project_error:
+        return _render(
+            request,
+            _page(
+                request,
+                None,
+                title=title,
+                description=description,
+                project_id=project_id,
+                no_project=no_project,
+                model=model,
+                errors={"repo": project_error},
+                repo_new_url=_field(form, "repo_new_url").strip(),
+                repo_new_name=_field(form, "repo_new_name").strip(),
+            ),
+            status=400,
+        )
     if not (title or description.strip()):
         # A form with no text is not a ticket: go back to the same empty
         # editor.  The repository and model do not count, because /new
@@ -606,9 +668,11 @@ def post_create_draft(request: Request) -> Response:
         ticket = request.app.store.create_draft(
             title=title,
             description=description,
-            repo=repo,
+            project_id=project_id,
             model=model,
             no_project=no_project,
+            repo=repo,
+            repo_name=repo_name,
         )
     except ProjectConflictError as exc:
         return _render(
@@ -618,7 +682,7 @@ def post_create_draft(request: Request) -> Response:
                 None,
                 title=title,
                 description=description,
-                repo=repo,
+                project_id=project_id,
                 no_project=no_project,
                 model=model,
                 errors={"repo": str(exc)},
@@ -642,15 +706,39 @@ def post_save_draft(request: Request) -> Response:
     if form is None:
         return _bad_request()
     values = editor_values(request, form, ticket)
-    title, description, repo, no_project, model = values
+    (
+        title,
+        description,
+        project_id,
+        no_project,
+        model,
+        repo,
+        repo_name,
+        project_error,
+    ) = values
+    if project_error:
+        return _render(
+            request,
+            _page_for_ticket(
+                request,
+                ticket,
+                errors={"repo": project_error},
+                values=values[:7],
+                repo_new_url=_field(form, "repo_new_url").strip(),
+                repo_new_name=_field(form, "repo_new_name").strip(),
+            ),
+            status=400,
+        )
     try:
         request.app.store.update_draft(
             ticket.id,
             title=title,
             description=description,
-            repo=repo,
+            project_id=project_id,
             model=model,
             no_project=no_project,
+            repo=repo,
+            repo_name=repo_name,
         )
     except ProjectConflictError as exc:
         return _render(
@@ -659,7 +747,7 @@ def post_save_draft(request: Request) -> Response:
                 request,
                 ticket,
                 errors={"repo": str(exc)},
-                values=values,
+                values=values[:7],
                 repo_new_url=_field(form, "repo_new_url").strip(),
                 repo_new_name=_field(form, "repo_new_name").strip(),
             ),
@@ -682,9 +770,22 @@ def post_start_new(request: Request) -> Response:
     if form is None:
         return _bad_request()
     values = editor_values(request, form, None)
-    title, description, repo, no_project, _model = values
+    (
+        title,
+        description,
+        project_id,
+        no_project,
+        _model,
+        repo,
+        repo_name,
+        project_error,
+    ) = values
 
-    errors = validation_errors(request, title, description, repo, no_project)
+    errors = validation_errors(
+        request, title, description, project_id, no_project, repo
+    )
+    if project_error:
+        errors["repo"] = project_error
     if errors:
         return _render(
             request,
@@ -693,7 +794,7 @@ def post_start_new(request: Request) -> Response:
                 None,
                 title=title,
                 description=description,
-                repo=repo,
+                project_id=project_id,
                 no_project=no_project,
                 model=_model,
                 errors=errors,
@@ -707,10 +808,11 @@ def post_start_new(request: Request) -> Response:
         ticket = request.app.store.create_started_draft(
             title=title,
             description=description,
-            repo=repo,
+            project_id=project_id,
             model=_model,
             no_project=no_project,
-            new_repo=new_repo_from_form(form),
+            repo=repo,
+            repo_name=repo_name,
         )
     except TrackerNotFoundError:
         # A Start that races the Draft's deletion is a 404, not a 500.
@@ -723,7 +825,7 @@ def post_start_new(request: Request) -> Response:
                 None,
                 title=title,
                 description=description,
-                repo=repo,
+                project_id=project_id,
                 no_project=no_project,
                 model=_model,
                 errors={"repo": str(exc)},
@@ -749,9 +851,22 @@ def post_start_draft(request: Request) -> Response:
     if form is None:
         return _bad_request()
     values = editor_values(request, form, ticket)
-    title, description, repo, no_project, model = values
+    (
+        title,
+        description,
+        project_id,
+        no_project,
+        model,
+        repo,
+        repo_name,
+        project_error,
+    ) = values
 
-    errors = validation_errors(request, title, description, repo, no_project)
+    errors = validation_errors(
+        request, title, description, project_id, no_project, repo
+    )
+    if project_error:
+        errors["repo"] = project_error
     if errors:
         return _render(
             request,
@@ -759,7 +874,7 @@ def post_start_draft(request: Request) -> Response:
                 request,
                 ticket,
                 errors=errors,
-                values=values,
+                values=values[:7],
                 repo_new_url=_field(form, "repo_new_url").strip(),
                 repo_new_name=_field(form, "repo_new_name").strip(),
             ),
@@ -771,10 +886,11 @@ def post_start_draft(request: Request) -> Response:
             ticket.id,
             title=title,
             description=description,
-            repo=repo,
+            project_id=project_id,
             model=model,
             no_project=no_project,
-            new_repo=new_repo_from_form(form),
+            repo=repo,
+            repo_name=repo_name,
         )
     except TrackerNotFoundError:
         # A Start that races the Draft's deletion is a 404, not a 500.
@@ -786,7 +902,7 @@ def post_start_draft(request: Request) -> Response:
                 request,
                 ticket,
                 errors={"repo": str(exc)},
-                values=values,
+                values=values[:7],
                 repo_new_url=_field(form, "repo_new_url").strip(),
                 repo_new_name=_field(form, "repo_new_name").strip(),
             ),
@@ -823,7 +939,7 @@ def post_discard_new(request: Request) -> Response:
             None,
             title="",
             description="",
-            repo="",
+            project_id=None,
             model=None,
             discard_open=True,
         ),

@@ -115,6 +115,7 @@ A summary, returned by the list endpoint:
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "Needs Input",
+  "project_id": 3,
   "repo_url": "acme/widgets",
   "repo": "acme/widgets",
   "no_project": false,
@@ -128,9 +129,11 @@ A summary, returned by the list endpoint:
 ```
 
 `repo_url` is the ticket's project: a clone URL or an `owner/name` shorthand.
-`repo` is a deprecated alias: input may use either name, and every ticket
-object returns both with the same value. Sending both with different values
-answers `400`; the same rule applies to `repo_url` and `url` on project
+`project_id` is the id of the managed project it resolves to, or `null` for
+No project and for a Draft whose new repository URL is still pending until
+Start. `repo` is a deprecated alias: input may use either name, and every
+ticket object returns both with the same value. Sending both with different
+values answers `400`; the same rule applies to `repo_url` and `url` on project
 writes. On a Draft edit, `null` or an empty string clears the repo URL.
 `repo` goes away at the end of January 2027, after which only `repo_url`
 remains.
@@ -158,6 +161,7 @@ every comment:
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "Needs Input",
+  "project_id": 3,
   "repo_url": "acme/widgets",
   "repo": "acme/widgets",
   "model": "sonnet-4.5",
@@ -407,6 +411,7 @@ curl -sG "$BASE/api/v1/tickets" \
       "id": "SYM-7",
       "title": "Add --dry-run to the importer",
       "state": "Needs Input",
+      "project_id": 3,
       "repo_url": "acme/widgets",
       "repo": "acme/widgets",
       "model": "sonnet-4.5",
@@ -440,11 +445,14 @@ ticket starts. Otherwise Start requires it. You do not need to know which case
 applies.
 `model` is a configured alias; omit it for the agent's default. `repo_url` is
 the ticket's project, a clone URL or an `owner/name` shorthand. Send
-`"no_project": true` instead for a ticket with no repository. `start` follows
-the editor's Start rules: description, a project or No project and (when
-automatic titles are off) title are required, a project is added to the
-managed list, and the ticket enters In Progress. A projectless ticket adds
-nothing to the project list.
+`"no_project": true` instead for a ticket with no repository. On a Draft,
+`repo_url` is linked to an existing active project by its canonical repository
+form; an unknown or archived URL stays pending on the Draft until Start.
+`start` follows the editor's Start rules: description, a project or No project
+and (when automatic titles are off) title are required, and the ticket enters
+In Progress. Start resolves `repo_url` to a managed project: an active match
+is linked, an archived match is restored, and an unknown URL creates an active
+project. A projectless ticket touches nothing in the project list.
 
 `start: true` cannot carry files. To attach them, create the ticket as a Draft
 (omit `start`), upload each file with
@@ -471,6 +479,7 @@ curl -s -X POST "$BASE/api/v1/tickets" \
   "id": "SYM-7",
   "title": "Add --dry-run to the importer",
   "state": "In Progress",
+  "project_id": 3,
   "repo_url": "acme/widgets",
   "repo": "acme/widgets",
   "no_project": false,
@@ -518,10 +527,11 @@ detail object shown under "The ticket object".
 Edit a Draft. Any of `title`, `description`, `repo_url`, `no_project` and
 `model` may be sent; omitted fields keep their value. `null` clears a field,
 and `"model": null` returns to the agent's default. When automatic titles are
-configured, `title` is ignored and the stored title is kept. Sending a
-repository together with `no_project: true` answers `400`; switch modes by
-clearing one and setting the other in the same request. Editing a started
-ticket answers `409`.
+configured, `title` is ignored and the stored title is kept. `repo_url` is
+linked to an existing active project; an unknown or archived URL stays pending
+until Start. Sending a repository together with `no_project: true` answers
+`400`; switch modes by clearing one and setting the other in the same request.
+Editing a started ticket answers `409`.
 
 ```bash
 curl -s -X PATCH "$BASE/api/v1/tickets/SYM-7" \
@@ -814,13 +824,14 @@ An unknown name answers `404`, and a ticket that is no longer a Draft answers
 
 ### `GET /api/v1/projects`
 
-List the managed projects. Tickets store their own project, so this list is a
-convenience, not a constraint. `GET /api/v1/repos` is an older alias that still
-works and answers with the same entries under the key `repos`. The
-`POST /api/v1/repos`, `PATCH /api/v1/repos` and `DELETE /api/v1/repos` forms
-are older aliases too, and they answer exactly as their `/api/v1/projects`
-counterparts do. All of the `/api/v1/repos` forms go away at the end of January
-2027, together with the `repo` ticket field alias; use `/api/v1/projects`.
+List the active managed projects. Archived projects are omitted; their tickets
+keep working, and adding an archived project's `repo_url` again restores it.
+`GET /api/v1/repos` is an older alias that still works and answers with the
+same entries under the key `repos`. The `POST /api/v1/repos`,
+`PATCH /api/v1/repos` and `DELETE /api/v1/repos` forms are older aliases too,
+and they answer exactly as their `/api/v1/projects` counterparts do. All of the
+`/api/v1/repos` forms go away at the end of January 2027, together with the
+`repo` ticket field alias; use `/api/v1/projects`.
 
 Every entry carries the project's `repo_url` and its `name`. It also carries
 `url` with the same value as `repo_url`; `url` is a deprecated alias and goes
@@ -845,8 +856,11 @@ curl -s "$BASE/api/v1/projects" -H "Authorization: Bearer $SYMPHONY_TOKEN"
 
 ### `POST /api/v1/projects`
 
-Add a project. An empty name is derived from the repo URL. Adding an existing
-repo URL is a no-op that keeps the original name. Send `repo_url`; `url` is
+Add an active project, or restore an archived one with the same repo URL. An
+empty name is derived from the repo URL. Adding an existing active repo URL is
+a no-op that keeps the original name. URLs are matched in canonical repository
+form, so `owner/name`, `git@github.com:owner/name.git` and
+`https://github.com/owner/name` name one project. Send `repo_url`; `url` is
 accepted as its deprecated alias until the end of January 2027, and sending
 both with different values answers `400`.
 
@@ -865,9 +879,11 @@ curl -s -X POST "$BASE/api/v1/projects" \
 
 ### `PATCH /api/v1/projects`
 
-Rename a managed project's label. The repo URL identifies the entry and never
-changes, and tickets that already use it are not touched. The body takes
-`repo_url` (or the deprecated `url`) and `name`.
+Rename a managed project's label and/or change its repo URL. The stored
+`repo_url` (or the deprecated `url`) identifies the entry, archived projects
+included, and does not change unless `new_repo_url` is sent. The body takes
+`repo_url`, `name` and an optional `new_repo_url`; `name` may be omitted when
+`new_repo_url` is given, which keeps the stored label.
 
 ```bash
 curl -s -X PATCH "$BASE/api/v1/projects" \
@@ -876,19 +892,25 @@ curl -s -X PATCH "$BASE/api/v1/projects" \
   -d '{"repo_url": "acme/widgets", "name": "Widgets monorepo"}'
 ```
 
-Returns the renamed entry:
+Changing `new_repo_url` moves the project's secrets file to the new URL's
+path. An existing checkout keeps its old remote; only new clones use the new
+URL. A new URL whose canonical form matches another project answers `409`, and
+an existing secrets file already at the target path also answers `409`.
+
+Returns the updated entry:
 
 ```json
 {"repo_url": "acme/widgets", "url": "acme/widgets", "name": "Widgets monorepo"}
 ```
 
-An unknown repo URL answers `404`.
+An unknown stored repo URL answers `404`.
 
 ### `DELETE /api/v1/projects`
 
-Remove a project from the managed list. Tickets are never changed, and an
-unknown repo URL is a no-op. `repo_url` is the query parameter; `url` is its
-deprecated alias.
+Archive a project. Its tickets keep working, it disappears from
+`GET /api/v1/projects`, and adding its `repo_url` again with
+`POST /api/v1/projects` restores it. An unknown repo URL is a no-op.
+`repo_url` is the query parameter; `url` is its deprecated alias.
 
 ```bash
 curl -s -X DELETE "$BASE/api/v1/projects?repo_url=acme/widgets" \
@@ -896,14 +918,18 @@ curl -s -X DELETE "$BASE/api/v1/projects?repo_url=acme/widgets" \
 ```
 
 ```json
-{"deleted": "acme/widgets"}
+{"deleted": "acme/widgets", "archived": "acme/widgets"}
 ```
+
+`archived` names the new meaning; `deleted` is kept for compatibility with
+callers that read the older response.
 
 ### `GET /api/v1/projects/secrets`
 
 List the secret names in a managed project's per-repo secrets file, the same
 file the web UI's secrets page edits. `repo_url` is a stored project URL, as
-`GET /api/v1/projects` reports it. Values are write-only: no response, error
+`GET /api/v1/projects` reports it; an archived project's URL also works, so its
+tickets keep their secrets. Values are write-only: no response, error
 responses included, ever carries a stored or submitted value.
 
 ```bash

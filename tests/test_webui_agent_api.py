@@ -24,7 +24,7 @@ import httpx
 import pytest
 
 from symphony_linear.config import AppConfig
-from symphony_linear.db import DATABASE_FILE_NAME
+from symphony_linear.db import DATABASE_FILE_NAME, WorkspaceDatabase, database_path
 from symphony_linear.local_tracker import (
     MAX_UPLOAD_BYTES,
     STATE_DRAFT,
@@ -615,7 +615,7 @@ class TestTicketsWrite:
         assert started[1]["repo_url"] == ""
         assert after_start is not None
         assert after_start.no_project is True
-        assert after_start.repo == ""
+        assert after_start.project_id is None and after_start.new_project_url == ""
         assert repos == []
         wake.assert_called_once()
 
@@ -639,7 +639,7 @@ class TestTicketsWrite:
         assert created[1]["allowed_actions"] == ["stop"]
         assert stored is not None
         assert stored.no_project is True
-        assert stored.repo == ""
+        assert stored.project_id is None and stored.new_project_url == ""
         assert tracker.store.list_repos() == []
 
     def test_incomplete_selection_is_distinct_from_no_project(
@@ -768,7 +768,7 @@ class TestTicketsWrite:
         assert created[1]["repo_url"] == "__no_project__"
         assert created[1]["no_project"] is False
         assert stored is not None
-        assert stored.repo == "__no_project__"
+        assert stored.new_project_url == "__no_project__"
         assert stored.no_project is False
 
     def test_patch_conflict_uses_the_store_state_not_a_stale_snapshot(
@@ -798,7 +798,7 @@ class TestTicketsWrite:
         assert status == 400
         assert "No project" in payload["error"]
         assert stored is not None
-        assert stored.repo == "acme/widgets"
+        assert stored.new_project_url == "acme/widgets"
         assert stored.no_project is False
 
     def test_patch_state_error_after_a_stale_snapshot_is_409(
@@ -877,6 +877,37 @@ class TestTicketsWrite:
         ]
         wake.assert_called_once()
 
+    def test_a_draft_url_for_an_archived_project_stays_pending_and_start_restores_it(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            project = tracker.store.resolve_project("acme/widgets", "Widgets")
+            tracker.store.archive_project(project.id)
+            created = _call(
+                port,
+                "POST",
+                "/api/v1/tickets",
+                {
+                    "description": "Do the thing.",
+                    "title": "A title",
+                    "repo_url": "acme/widgets",
+                },
+            )
+            ticket_id = created[1]["id"]
+            before = tracker.store.get(ticket_id)
+            started = _call(port, "POST", f"/api/v1/tickets/{ticket_id}/start")
+            after = tracker.store.get(ticket_id)
+
+        assert created[0] == 201
+        assert created[1]["project_id"] is None
+        assert before is not None
+        assert before.project_id is None
+        assert before.new_project_url == "acme/widgets"
+        assert started[0] == 200
+        assert after is not None and after.project_id == project.id
+        restored = tracker.store.get_project(project.id)
+        assert restored is not None and restored.archived is False
+
     def test_repo_url_is_accepted_as_the_repository_field(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             created = _call(
@@ -899,11 +930,12 @@ class TestTicketsWrite:
             stored = tracker.store.get(ticket_id)
 
         assert created[0] == 201
-        assert stored is not None and stored.repo == "acme/gadgets"
+        assert stored is not None and stored.new_project_url == "acme/gadgets"
         # Every ticket object returns both names with the same value while
         # repo is deprecated.
         assert created[1]["repo_url"] == created[1]["repo"] == "acme/widgets"
         assert patched[1]["repo_url"] == patched[1]["repo"] == "acme/gadgets"
+        assert created[1]["project_id"] is None
 
     def test_repo_url_and_repo_must_agree(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
@@ -1743,7 +1775,231 @@ class TestReposAndModels:
         assert missing[0] == 404
         assert deleted[0] == 200
         assert tracker.store.list_repos() == []
-        assert stored is not None and stored.repo == "acme/widgets"
+        assert stored is not None
+        assert stored.new_project_url == "acme/widgets"
+
+    def test_deleting_a_project_archives_it_and_adding_its_url_restores_it(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            added = _call(
+                port,
+                "POST",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "name": "Widgets"},
+            )
+            ticket = _call(
+                port,
+                "POST",
+                "/api/v1/tickets",
+                {
+                    "description": "Do the thing.",
+                    "title": "A title",
+                    "repo_url": "acme/widgets",
+                    "start": True,
+                },
+            )
+            deleted = _call(port, "DELETE", "/api/v1/projects?repo_url=acme%2Fwidgets")
+            listed = _call(port, "GET", "/api/v1/projects")
+            ticket_after = _call(port, "GET", f"/api/v1/tickets/{ticket[1]['id']}")
+            restored = _call(
+                port,
+                "POST",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "name": "Other"},
+            )
+            listed_after = _call(port, "GET", "/api/v1/projects")
+            stored = tracker.store.get(ticket[1]["id"])
+
+        assert added[0] == 201
+        assert ticket[0] == 201
+        assert deleted[0] == 200
+        assert deleted[1] == {
+            "deleted": "acme/widgets",
+            "archived": "acme/widgets",
+        }
+        assert listed[1] == {"projects": []}
+        # The archived project's ticket still resolves its repo URL.
+        assert ticket_after[1]["repo_url"] == "acme/widgets"
+        assert restored[0] == 201
+        assert restored[1] == {
+            "repo_url": "acme/widgets",
+            "url": "acme/widgets",
+            "name": "Widgets",
+        }
+        assert listed_after[1] == {
+            "projects": [
+                {
+                    "repo_url": "acme/widgets",
+                    "url": "acme/widgets",
+                    "name": "Widgets",
+                }
+            ]
+        }
+        assert stored is not None and stored.project_id is not None
+        project = tracker.store.get_project(stored.project_id)
+        assert project is not None and project.archived is False
+
+    def test_project_lookups_prefer_the_exact_stored_url_with_whitespace(
+        self, tmp_path: Path
+    ) -> None:
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("acme/widgets", "Plain"),
+            )
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                (" acme/widgets ", "Spaced"),
+            )
+
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            renamed = _call(
+                port,
+                "PATCH",
+                "/api/v1/projects",
+                {"repo_url": " acme/widgets ", "name": "Spaced renamed"},
+            )
+            after_rename = {
+                entry.url: entry.name for entry in tracker.store.list_projects()
+            }
+            deleted = _call(
+                port, "DELETE", "/api/v1/projects?repo_url=%20acme%2Fwidgets%20"
+            )
+            active = [entry.url for entry in tracker.store.list_repos()]
+
+        assert renamed[0] == 200
+        assert renamed[1]["repo_url"] == " acme/widgets "
+        assert after_rename == {
+            "acme/widgets": "Plain",
+            " acme/widgets ": "Spaced renamed",
+        }
+        assert deleted[0] == 200
+        assert deleted[1] == {
+            "deleted": " acme/widgets ",
+            "archived": " acme/widgets ",
+        }
+        assert active == ["acme/widgets"]
+
+    def test_project_lookup_falls_back_to_trimmed_url(self, tmp_path: Path) -> None:
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                (" acme/widgets ", "Spaced"),
+            )
+
+        with _server(tmp_path) as (port, _tracker, _state, _wake):
+            renamed = _call(
+                port,
+                "PATCH",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "name": "Renamed"},
+            )
+
+        assert renamed[0] == 200
+        assert renamed[1]["repo_url"] == " acme/widgets "
+        assert renamed[1]["name"] == "Renamed"
+
+    def test_renaming_a_project_url_moves_the_secrets_file_and_updates_tickets(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            project = tracker.store.resolve_project("acme/widgets", "Widgets")
+            ticket_id = tracker.store.create_draft(
+                description="x", project_id=project.id
+            ).id
+            old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
+            old_file.parent.mkdir(parents=True)
+            old_file.write_text("TOKEN='value'\n")
+            new_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
+            renamed = _call(
+                port,
+                "PATCH",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "new_repo_url": "acme/gadgets"},
+            )
+            detail = _call(port, "GET", f"/api/v1/tickets/{ticket_id}")
+            stored = tracker.store.get_project(project.id)
+
+        assert renamed[0] == 200
+        assert renamed[1] == {
+            "repo_url": "acme/gadgets",
+            "url": "acme/gadgets",
+            "name": "Widgets",
+        }
+        assert stored is not None and stored.url == "acme/gadgets"
+        assert detail[1]["repo_url"] == "acme/gadgets"
+        assert detail[1]["project_id"] == project.id
+        assert not old_file.exists()
+        assert new_file.read_text() == "TOKEN='value'\n"
+
+    def test_renaming_to_a_colliding_url_is_409(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            tracker.store.resolve_project("acme/widgets", "Widgets")
+            gadgets = tracker.store.resolve_project("acme/gadgets", "Gadgets")
+            refused = _call(
+                port,
+                "PATCH",
+                "/api/v1/projects",
+                {
+                    "repo_url": "acme/gadgets",
+                    "new_repo_url": "git@github.com:acme/widgets.git",
+                },
+            )
+            stored = tracker.store.get_project(gadgets.id)
+
+        assert refused[0] == 409
+        assert "already uses the repo URL" in refused[1]["error"]
+        assert stored is not None and stored.url == "acme/gadgets"
+
+    def test_renaming_a_project_url_refuses_an_existing_target_secrets_file(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            widgets = tracker.store.resolve_project("acme/widgets", "Widgets")
+            old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
+            target_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
+            old_file.parent.mkdir(parents=True)
+            old_file.write_text("OLD='1'\n")
+            target_file.write_text("TARGET='1'\n")
+            refused = _call(
+                port,
+                "PATCH",
+                "/api/v1/projects",
+                {"repo_url": "acme/widgets", "new_repo_url": "acme/gadgets"},
+            )
+            stored = tracker.store.get_project(widgets.id)
+
+        assert refused[0] == 409
+        assert "already exists" in refused[1]["error"]
+        assert stored is not None and stored.url == "acme/widgets"
+        assert old_file.read_text() == "OLD='1'\n"
+        assert target_file.read_text() == "TARGET='1'\n"
+
+    def test_renaming_an_archived_project_url_works(self, tmp_path: Path) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            project = tracker.store.resolve_project("acme/widgets", "Widgets")
+            tracker.store.archive_project(project.id)
+            renamed = _call(
+                port,
+                "PATCH",
+                "/api/v1/projects",
+                {
+                    "repo_url": "acme/widgets",
+                    "name": "Archived Widgets",
+                    "new_repo_url": "acme/gadgets",
+                },
+            )
+            stored = tracker.store.get_project(project.id)
+
+        assert renamed[0] == 200
+        assert renamed[1] == {
+            "repo_url": "acme/gadgets",
+            "url": "acme/gadgets",
+            "name": "Archived Widgets",
+        }
+        assert stored is not None
+        assert (stored.url, stored.archived) == ("acme/gadgets", True)
 
     def test_repo_url_is_accepted_as_input_and_url_still_returned(
         self, tmp_path: Path
@@ -1777,7 +2033,10 @@ class TestReposAndModels:
         assert renamed[1] == entry
         assert listed[1] == {"projects": [entry]}
         assert deleted[0] == 200
-        assert deleted[1] == {"deleted": "acme/widgets"}
+        assert deleted[1] == {
+            "deleted": "acme/widgets",
+            "archived": "acme/widgets",
+        }
         assert tracker.store.list_repos() == []
 
     @pytest.mark.parametrize(
@@ -1867,6 +2126,29 @@ class TestReposAndModels:
         }
         assert deleted[0] == 200
         assert tracker.store.list_repos() == []
+
+    def test_the_secrets_api_works_for_an_archived_project(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            project = tracker.store.resolve_project("acme/api", "API")
+            tracker.store.archive_project(project.id)
+            secret_file = tmp_path / "secrets" / "github.com" / "acme" / "api.env"
+            secret_file.parent.mkdir(parents=True)
+            secret_file.write_text("TOKEN='old'\n")
+            listed = _call(port, "GET", "/api/v1/projects/secrets?repo_url=acme%2Fapi")
+            updated = _call(
+                port,
+                "PUT",
+                "/api/v1/projects/secrets",
+                {"repo_url": "acme/api", "name": "TOKEN", "value": "new"},
+            )
+
+        assert listed[0] == 200
+        assert listed[1] == {"repo_url": "acme/api", "names": ["TOKEN"]}
+        assert updated[0] == 200
+        assert updated[1] == {"repo_url": "acme/api", "name": "TOKEN"}
+        assert "TOKEN='new'\n" in secret_file.read_text()
 
     def test_models_lists_the_configured_aliases_in_order(self, tmp_path: Path) -> None:
         models = {

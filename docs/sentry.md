@@ -77,9 +77,11 @@ default) so every alert arrives as a Draft you can read before starting it.
 
 The project id in the event must match a key under `webui.sentry.projects`;
 that repository becomes the ticket's project. With `start: false` the ticket is
-created as a Draft. With `start: true` it is created In Progress, the same way
-Start creates a started ticket: the repository is added to the managed project
-list, the orchestrator wakes and the agent starts.
+created as a Draft and an unknown or archived URL stays pending until Start.
+With `start: true` it is created In Progress, the same way Start creates a
+started ticket: the repository is resolved to a managed project (created,
+linked to an active match, or restored when archived), the orchestrator wakes
+and the agent starts.
 
 ## Set up Sentry
 

@@ -122,7 +122,8 @@ _TICKET_ID = "The ticket id, such as SYM-7."
 _COMMENT_ID = "The id of an agent reply comment."
 _REPO_URL = "A clone URL or an owner/name shorthand."
 _STORED_REPO_URL = (
-    "The stored repo_url of a managed project, as list_projects reports it."
+    "The stored repo_url of a managed project, as list_projects reports it; "
+    "an archived project's stored URL also works."
 )
 _MODEL_OR_NULL = {
     "type": ["string", "null"],
@@ -157,7 +158,8 @@ _TOOLS: tuple[Tool, ...] = (
     ),
     _tool(
         "create_ticket",
-        "create a Draft, or start it when start is true",
+        "create a Draft (repo_url stays pending until Start), or start it "
+        "when start is true, resolving repo_url to its managed project",
         "POST",
         "/api/v1/tickets",
         _props(
@@ -175,7 +177,8 @@ _TOOLS: tuple[Tool, ...] = (
     ),
     _tool(
         "edit_ticket",
-        "change any of a Draft's fields",
+        "change any of a Draft's fields; repo_url resolves to its managed "
+        "project at Start",
         "PATCH",
         "/api/v1/tickets/{ticket_id}",
         _props(
@@ -280,10 +283,12 @@ _TOOLS: tuple[Tool, ...] = (
         _props(ticket_id=_TICKET_ID, comment_id=_COMMENT_ID),
         ("ticket_id", "comment_id"),
     ),
-    _tool("list_projects", "list the managed projects", "GET", "/api/v1/projects"),
+    _tool(
+        "list_projects", "list the active managed projects", "GET", "/api/v1/projects"
+    ),
     _tool(
         "add_project",
-        "add a project to the managed list",
+        "add an active project, or restore an archived project with the same repo_url",
         "POST",
         "/api/v1/projects",
         _props(
@@ -294,15 +299,24 @@ _TOOLS: tuple[Tool, ...] = (
     ),
     _tool(
         "rename_project",
-        "rename a managed project's label",
+        "rename a managed project's label and/or change its repo_url, moving "
+        "its secrets file; works for archived projects too",
         "PATCH",
         "/api/v1/projects",
-        _props(repo_url=_REPO_URL, name="The new label."),
-        ("repo_url", "name"),
+        _props(
+            repo_url=_STORED_REPO_URL,
+            name="The new label; optional when new_repo_url is given.",
+            new_repo_url={
+                "type": ["string", "null"],
+                "description": "The new repo URL; refused if it matches another project.",
+            },
+        ),
+        ("repo_url",),
     ),
     _tool(
         "delete_project",
-        "remove a project from the managed list",
+        "archive a project so its tickets keep working; adding its repo_url "
+        "again restores it",
         "DELETE",
         "/api/v1/projects",
         _props(repo_url=_REPO_URL),

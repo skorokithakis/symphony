@@ -1143,7 +1143,11 @@ class TestEditorApi:
     def test_a_start_racing_a_delete_is_404(
         self, tmp_path: Path, store_method: str
     ) -> None:
-        body = {"title": "A title", "description": "Some text", "repo": "owner/name"}
+        body = {
+            "title": "A title",
+            "description": "Some text",
+            "repo_new_url": "owner/name",
+        }
         with _server(tmp_path) as (port, tracker, _state, _wake):
             ticket = tracker.store.create_draft(
                 title="A title", description="Some text", repo="owner/name"
@@ -1171,7 +1175,11 @@ class TestEditorApi:
             status, payload = _post_json(
                 port,
                 "/api/new",
-                {"title": "A title", "description": "Body", "repo": "owner/name"},
+                {
+                    "title": "A title",
+                    "description": "Body",
+                    "repo_new_url": "owner/name",
+                },
             )
             stored = self._drafts(tmp_path).store.list_tickets()
 
@@ -1186,7 +1194,9 @@ class TestEditorApi:
     def test_an_empty_editor_creates_nothing(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, _tracker, _state, _wake):
             status, payload = _post_json(
-                port, "/api/new", {"title": "", "description": "   ", "repo": ""}
+                port,
+                "/api/new",
+                {"title": "", "description": "   ", "repo_new_url": ""},
             )
             stored = self._drafts(tmp_path).store.list_tickets()
 
@@ -1201,14 +1211,121 @@ class TestEditorApi:
             status, payload = _post_json(
                 port,
                 f"/api/tickets/{ticket.id}/edit",
-                {"title": "New", "description": "new", "repo": "o/n"},
+                {"title": "New", "description": "new", "repo_new_url": "o/n"},
             )
             stored = tracker.store.get(ticket.id)
 
         assert status == 200
         assert payload["id"] == ticket.id
         assert stored is not None
-        assert (stored.title, stored.description, stored.repo) == ("New", "new", "o/n")
+        assert (stored.title, stored.description, stored.new_project_url) == (
+            "New",
+            "new",
+            "o/n",
+        )
+
+    @pytest.mark.parametrize(
+        "project_id",
+        [
+            "not-a-number",
+            "999",
+            999,
+            {"bad": 1},
+            "²",
+            "1" * 19,
+            ":none",
+        ],
+    )
+    def test_a_malformed_or_unknown_project_id_is_refused(
+        self, tmp_path: Path, project_id: object
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            status, payload = _post_json(
+                port,
+                "/api/new",
+                {
+                    "title": "T",
+                    "description": "Body",
+                    "project_id": project_id,
+                },
+            )
+            tickets = tracker.store.list_tickets()
+
+        assert status == 400
+        assert "That project is not available." in payload["error"]
+        assert tickets == []
+
+    @pytest.mark.parametrize(
+        "project_id", ["not-a-number", "999", "²", "1" * 19, ":none"]
+    )
+    def test_a_malformed_or_unknown_project_id_on_edit_leaves_the_draft_unchanged(
+        self, tmp_path: Path, project_id: str
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            ticket = tracker.store.create_draft(description="x", repo="owner/name")
+            status, payload = _post_json(
+                port,
+                f"/api/tickets/{ticket.id}/edit",
+                {
+                    "title": "Changed",
+                    "description": "Other body",
+                    "project_id": project_id,
+                },
+            )
+            stored = tracker.store.get(ticket.id)
+
+        assert status == 400
+        assert "That project is not available." in payload["error"]
+        assert stored is not None
+        assert stored.title == ""
+        assert stored.description == "x"
+        assert stored.project_id is None
+        assert stored.new_project_url == "owner/name"
+
+    def test_an_integer_project_id_is_accepted_by_the_json_api(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            project = tracker.store.resolve_project("owner/name")
+            status, payload = _post_json(
+                port,
+                "/api/new",
+                {
+                    "title": "T",
+                    "description": "Body",
+                    "project_id": project.id,
+                },
+            )
+            stored = tracker.store.get(payload["id"])
+
+        assert status == 200
+        assert stored is not None
+        assert stored.project_id == project.id
+
+    def test_an_old_style_json_repo_field_keeps_the_selection(
+        self, tmp_path: Path
+    ) -> None:
+        with _server(tmp_path) as (port, tracker, _state, _wake):
+            project = tracker.store.resolve_project("owner/name")
+            linked = _post_json(
+                port,
+                "/api/new",
+                {"title": "Old tab", "description": "Body", "repo": "owner/name"},
+            )
+            pending = _post_json(
+                port,
+                "/api/new",
+                {"title": "Old tab pending", "description": "Body", "repo": "new/repo"},
+            )
+            linked_ticket = tracker.store.get(linked[1]["id"])
+            pending_ticket = tracker.store.get(pending[1]["id"])
+
+        assert linked[0] == 200
+        assert linked_ticket is not None and linked_ticket.project_id == project.id
+        assert pending[0] == 200
+        assert pending_ticket is not None
+        assert pending_ticket.project_id is None
+        assert pending_ticket.new_project_url == "new/repo"
 
     def test_saving_after_start_is_refused(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
@@ -1217,7 +1334,7 @@ class TestEditorApi:
             status, payload = _post_json(
                 port,
                 f"/api/tickets/{ticket.id}/edit",
-                {"title": "Late", "description": "late", "repo": "o/n"},
+                {"title": "Late", "description": "late", "repo_new_url": "o/n"},
             )
 
         assert status == 409
@@ -1226,7 +1343,7 @@ class TestEditorApi:
     def test_start_reports_validation_errors(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, _tracker, _state, _wake):
             status, payload = _post_json(
-                port, "/api/new/start", {"description": "", "repo": ""}
+                port, "/api/new/start", {"description": "", "repo_new_url": ""}
             )
 
         assert status == 400
@@ -1240,7 +1357,7 @@ class TestEditorApi:
             status, payload = _post_json(
                 port,
                 "/api/new/start",
-                {"title": "Go", "description": "Body", "repo": "o/n"},
+                {"title": "Go", "description": "Body", "repo_new_url": "o/n"},
             )
             stored = tracker.store.list_tickets()
 
@@ -1270,7 +1387,6 @@ class TestEditorApi:
                 "/api/new",
                 {
                     "description": "Body",
-                    "repo": "owner/new",
                     "repo_new_url": "owner/new",
                     "repo_new_name": "Name",
                 },
@@ -1281,7 +1397,8 @@ class TestEditorApi:
         assert status == 200
         assert payload["id"] == "SYM-1"
         assert stored is not None
-        assert stored.repo == "owner/new"
+        assert stored.new_project_url == "owner/new"
+        assert stored.new_project_name == "Name"
         assert repos == []
 
     def test_a_marker_repo_in_json_stays_a_repository(self, tmp_path: Path) -> None:
@@ -1292,7 +1409,7 @@ class TestEditorApi:
                 {
                     "title": "Marker URL",
                     "description": "Body",
-                    "repo": ":none",
+                    "repo_new_url": ":none",
                     "no_project": False,
                 },
             )
@@ -1301,7 +1418,7 @@ class TestEditorApi:
         assert status == 200
         assert payload["no_project"] is False
         assert stored is not None
-        assert stored.repo == ":none"
+        assert stored.new_project_url == ":none"
         assert stored.no_project is False
 
     def test_api_start_adds_the_new_repository(self, tmp_path: Path) -> None:
@@ -1312,7 +1429,6 @@ class TestEditorApi:
                 {
                     "title": "Title",
                     "description": "Body",
-                    "repo": "",
                     "repo_new_url": "https://example.com/team/project.git",
                 },
             )
@@ -1320,9 +1436,8 @@ class TestEditorApi:
             repos = tracker.store.list_repos()
 
         assert status == 200
-        assert [ticket.repo for ticket in stored] == [
-            "https://example.com/team/project.git"
-        ]
+        assert [ticket.project_id for ticket in stored] == [repos[0].id]
+        assert repos[0].url == "https://example.com/team/project.git"
         assert [(entry.url, entry.name) for entry in repos] == [
             ("https://example.com/team/project.git", "team/project")
         ]
@@ -1335,7 +1450,7 @@ class TestEditorApi:
                 {
                     "title": "No project",
                     "description": "Body",
-                    "repo": "",
+                    "repo_new_url": "",
                     "no_project": True,
                 },
             )
@@ -1347,7 +1462,7 @@ class TestEditorApi:
                 {
                     "title": "Changed",
                     "description": "Body",
-                    "repo": "",
+                    "repo_new_url": "",
                     "no_project": True,
                 },
             )
@@ -1357,7 +1472,7 @@ class TestEditorApi:
                 {
                     "title": "Changed",
                     "description": "Body",
-                    "repo": "",
+                    "repo_new_url": "",
                     "no_project": True,
                 },
             )
@@ -1367,14 +1482,14 @@ class TestEditorApi:
         assert status == 200
         assert payload["no_project"] is True
         assert created is not None and created.no_project is True
-        assert created.repo == ""
+        assert created.project_id is None and created.new_project_url == ""
         assert saved[0] == 200
         assert started[0] == 200
         assert started[1]["redirect"] == f"/tickets/{ticket_id}"
         assert stored is not None
         assert stored.state == STATE_IN_PROGRESS
         assert stored.no_project is True
-        assert stored.repo == ""
+        assert stored.project_id is None and stored.new_project_url == ""
         assert repos == []
         wake.assert_called_once()
 
@@ -1389,7 +1504,7 @@ class TestEditorApi:
                 {
                     "title": "Both",
                     "description": "Body",
-                    "repo": "owner/name",
+                    "repo_new_url": "owner/name",
                     "no_project": True,
                 },
             )
@@ -1399,7 +1514,7 @@ class TestEditorApi:
         assert "No project" in payload["error"]
         assert stored is not None
         assert stored.no_project is False
-        assert stored.repo == ""
+        assert stored.project_id is None and stored.new_project_url == ""
 
     def test_direct_start_rejects_incomplete_or_conflicting_selection(
         self, tmp_path: Path
@@ -1408,7 +1523,7 @@ class TestEditorApi:
             incomplete = _post_json(
                 port,
                 "/api/new/start",
-                {"title": "T", "description": "Body", "repo": ""},
+                {"title": "T", "description": "Body", "repo_new_url": ""},
             )
             conflict = _post_json(
                 port,
@@ -1416,7 +1531,7 @@ class TestEditorApi:
                 {
                     "title": "T",
                     "description": "Body",
-                    "repo": "owner/name",
+                    "repo_new_url": "owner/name",
                     "no_project": True,
                 },
             )
@@ -1426,7 +1541,7 @@ class TestEditorApi:
                 {
                     "title": "T",
                     "description": "Body",
-                    "repo": "",
+                    "repo_new_url": "",
                     "no_project": True,
                 },
             )
@@ -1438,7 +1553,7 @@ class TestEditorApi:
         assert "No project" in conflict[1]["error"]
         assert direct[0] == 200
         assert stored[0].no_project is True
-        assert stored[0].repo == ""
+        assert stored[0].project_id is None and stored[0].new_project_url == ""
         assert repos == []
 
 

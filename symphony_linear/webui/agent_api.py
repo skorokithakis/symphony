@@ -62,14 +62,18 @@ from symphony_linear.local_tracker import (
     LocalFile,
     LocalTicket,
     ProjectConflictError,
+    ProjectURLConflictError,
     RepoEntry,
     image_content_type,
     project_selection_error,
 )
 from symphony_linear.secrets_file import (
     InvalidSecretError,
+    SecretsMoveError,
+    SecretsTargetExistsError,
     UnusableSecretsFileError,
     remove_secret,
+    secrets_lock,
     set_secret,
     validate_secret_name,
 )
@@ -98,6 +102,7 @@ from symphony_linear.webui.dictation import (
 from symphony_linear.webui.files import media_type_and_disposition
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.markdown import Question, parse_questions
+from symphony_linear.webui.repos import update_project
 from symphony_linear.webui.secrets_page import (
     find_project,
     read_names,
@@ -480,8 +485,9 @@ def _allowed_actions(request: Request, ticket: LocalTicket) -> list[str]:
             request,
             ticket.title,
             ticket.description,
-            ticket.repo,
+            ticket.project_id,
             ticket.no_project,
+            ticket.new_project_url,
         ):
             actions.append("start")
         actions.append("delete")
@@ -491,12 +497,22 @@ def _allowed_actions(request: Request, ticket: LocalTicket) -> list[str]:
 def _summary(request: Request, ticket: LocalTicket) -> dict[str, Any]:
     # Both names carry the same value while ``repo`` is deprecated: a client
     # that reads the newer guide uses ``repo_url``, and one written against the
-    # older guide keeps reading ``repo`` without a migration.
-    repo = ticket.repo.strip()
+    # older guide keeps reading ``repo`` without a migration.  The URL comes
+    # from the referenced project; a Draft with an inline new repository
+    # reports that URL until Start creates the project.
+    project = (
+        request.app.store.get_project(ticket.project_id)
+        if ticket.project_id is not None
+        else None
+    )
+    repo = (
+        project.url.strip() if project is not None else ticket.new_project_url.strip()
+    )
     return {
         "id": ticket.id,
         "title": display_title(ticket),
         "state": ticket.state,
+        "project_id": ticket.project_id,
         "repo_url": repo,
         "repo": repo,
         "no_project": ticket.no_project,
@@ -770,7 +786,9 @@ def api_ticket_create(request: Request) -> Response:
         return _bad_field("start", "true or false")
 
     if start:
-        errors = editor.validation_errors(request, title, description, repo, no_project)
+        errors = editor.validation_errors(
+            request, title, description, None, no_project, repo
+        )
         if errors:
             return _validation_error(
                 errors,
@@ -784,10 +802,6 @@ def api_ticket_create(request: Request) -> Response:
             repo=repo,
             model=model,
             no_project=no_project,
-            # Start is the only path that adds to the managed repository
-            # list, exactly like the editor's Start.  A projectless ticket has
-            # no repository to add.
-            new_repo=(repo, "") if repo else None,
         )
         return json_response(_detail(request, ticket), status=201)
 
@@ -895,14 +909,14 @@ def api_ticket_start(request: Request) -> Response:
             request,
             stored.title,
             stored.description,
-            stored.repo,
+            stored.project_id,
             stored.no_project,
+            stored.new_project_url,
         )
 
     try:
         started = request.app.store.start_draft_stored(
             ticket.id,
-            add_repo=True,
             validate=validate,
             model_aliases=frozenset(request.app.config.models),
         )
@@ -1704,11 +1718,11 @@ def _repo_url_query(request: Request) -> tuple[str | None, Response | None]:
 
 
 def _repos_list(request: Request, key: str) -> Response:
-    """List the managed entries under ``key``.
+    """List the active managed projects under ``key``.
 
     ``/api/v1/repos`` and ``/api/v1/projects`` are the same list under two
-    names.  Only the top-level key differs, so the older path keeps answering
-    exactly what its callers already read.
+    names.  Archived projects are omitted; only the top-level key differs, so
+    the older path keeps answering exactly what its callers already read.
     """
     return json_response(
         {key: [_repo_json(entry) for entry in request.app.store.list_repos()]}
@@ -1716,17 +1730,20 @@ def _repos_list(request: Request, key: str) -> Response:
 
 
 def api_repos(request: Request) -> Response:
-    """List the managed entries under the older ``repos`` key."""
+    """List the active managed projects under the older ``repos`` key."""
     return _repos_list(request, "repos")
 
 
 def api_projects(request: Request) -> Response:
-    """List the managed entries under the preferred ``projects`` key."""
+    """List the active managed projects under the preferred ``projects`` key."""
     return _repos_list(request, "projects")
 
 
 def api_repo_add(request: Request) -> Response:
-    """Add a project to the managed list.  A duplicate repo URL is a no-op."""
+    """Add an active project, or restore an archived one with the same URL.
+
+    A duplicate active repo URL is a no-op that keeps the stored name.
+    """
     payload = _object_body(request)
     if payload is None:
         return _bad_body()
@@ -1746,28 +1763,51 @@ def api_repo_add(request: Request) -> Response:
 
 
 def api_repo_rename(request: Request) -> Response:
-    """Rename a project's label.  Its repo URL and tickets do not change."""
+    """Rename a project's label and/or change its repo URL.
+
+    ``repo_url`` (or its deprecated ``url`` alias) identifies the stored
+    project, archived included.  ``name`` changes the label; the optional
+    ``new_repo_url`` changes the URL and moves the project's secrets file.
+    """
     payload = _object_body(request)
     if payload is None:
         return _bad_body()
     repo_url, repo_url_error = _repo_url_field(payload)
     if repo_url_error is not None:
         return repo_url_error
-    url = (repo_url or "").strip()
+    url = repo_url or ""
     name, name_error = _optional_text(payload, "name")
     if name_error is not None:
         return name_error
-    if not url:
+    new_repo_url, new_repo_url_error = _optional_text(payload, "new_repo_url")
+    if new_repo_url_error is not None:
+        return new_repo_url_error
+    if not url.strip():
         return error_response(
             "A repo URL is required.",
-            'Send {"repo_url": "the stored repo URL", "name": "the new label"}. '
-            "GET /api/v1/projects lists the stored repo URLs.",
+            'Send {"repo_url": "the stored repo URL", "name": "the new label"} '
+            'and optionally "new_repo_url". GET /api/v1/projects lists the '
+            "stored repo URLs.",
             status=400,
         )
-    if name is None:
+    if name is None and new_repo_url is None:
         return _bad_field("name", "the new label")
+    entry = request.app.store.get_project_by_url(url)
+    if entry is None:
+        return error_response(
+            f"No project has the repo URL {url}.",
+            "GET /api/v1/projects lists the stored repo URLs; POST "
+            "/api/v1/projects adds a missing one. Tickets are never renamed by "
+            "this call.",
+            status=404,
+        )
     try:
-        entry = request.app.store.rename_repo(url, name.strip())
+        entry = update_project(
+            request,
+            entry.id,
+            name=name.strip() if name is not None else None,
+            new_url=new_repo_url,
+        )
     except TrackerNotFoundError:
         return error_response(
             f"No project has the repo URL {url}.",
@@ -1776,24 +1816,49 @@ def api_repo_rename(request: Request) -> Response:
             "this call.",
             status=404,
         )
+    except ProjectURLConflictError as exc:
+        return error_response(
+            str(exc),
+            "Another project already has a repo URL with the same canonical "
+            f"form. Choose a different URL. {_GUIDE_HINT}",
+            status=409,
+        )
+    except SecretsTargetExistsError as exc:
+        return error_response(
+            str(exc),
+            "Move or remove the existing secrets file at the target path, "
+            f"then retry. {_GUIDE_HINT}",
+            status=409,
+        )
+    except UnusableSecretsFileError:
+        return error_response(
+            "This project has no usable secrets file.",
+            "Its mapped secrets path is a directory, symbolic link or other "
+            f"non-regular file. {_GUIDE_HINT}",
+            status=409,
+        )
+    except (SecretsMoveError, ValueError) as exc:
+        return error_response(str(exc), _GUIDE_HINT, status=400)
     return json_response(_repo_json(entry))
 
 
 def api_repo_delete(request: Request) -> Response:
-    """Remove a project from the managed list, leaving tickets untouched."""
+    """Archive a project; its tickets keep working and its URL can restore it."""
     repo_url, repo_url_error = _repo_url_query(request)
     if repo_url_error is not None:
         return repo_url_error
-    url = (repo_url or "").strip()
-    if not url:
+    url = repo_url or ""
+    if not url.strip():
         return error_response(
             "A repo URL is required.",
-            "Send DELETE /api/v1/projects?repo_url=<stored repo URL>. "
-            "GET /api/v1/projects lists the stored repo URLs.",
+            "Send DELETE /api/v1/projects?repo_url=<stored repo URL> to archive "
+            "the project. GET /api/v1/projects lists the active project URLs.",
             status=400,
         )
-    request.app.store.remove_repo(url)
-    return json_response({"deleted": url})
+    entry = request.app.store.get_project_by_url(url)
+    if entry is not None and not entry.archived:
+        request.app.store.archive_project(entry.id)
+    return json_response({"deleted": url, "archived": url})
 
 
 # ---------------------------------------------------------------------------
@@ -1840,8 +1905,7 @@ def _secrets_target(
     project that is not in the managed list is a 404 and one with no usable
     file is a 409, matching the page's own answers.
     """
-    url = url.strip()
-    if not url:
+    if not url.strip():
         return error_response(
             "A repo URL is required.",
             "Send repo_url as a stored repo URL; GET /api/v1/projects lists "
@@ -1863,11 +1927,12 @@ def api_secrets_list(request: Request) -> Response:
     repo_url, repo_url_error = _repo_url_query(request)
     if repo_url_error is not None:
         return repo_url_error
-    target = _secrets_target(request, repo_url or "")
-    if isinstance(target, Response):
-        return target
-    stored_url, _path, names = target
-    return json_response({"repo_url": stored_url, "names": list(names)})
+    with secrets_lock():
+        target = _secrets_target(request, repo_url or "")
+        if isinstance(target, Response):
+            return target
+        stored_url, _path, names = target
+        return json_response({"repo_url": stored_url, "names": list(names)})
 
 
 def api_secret_set(request: Request) -> Response:
@@ -1893,18 +1958,19 @@ def api_secret_set(request: Request) -> Response:
     value = payload["value"]
     if not isinstance(value, str):
         return _bad_field("value", "a string")
-    target = _secrets_target(request, repo_url or "")
-    if isinstance(target, Response):
-        return target
-    stored_url, path, _names = target
-    secret_name = name or ""
-    try:
-        set_secret(path, secret_name, value)
-    except InvalidSecretError as exc:
-        return _invalid_secret(exc)
-    except UnusableSecretsFileError:
-        return _secrets_unavailable()
-    return json_response({"repo_url": stored_url, "name": secret_name})
+    with secrets_lock():
+        target = _secrets_target(request, repo_url or "")
+        if isinstance(target, Response):
+            return target
+        stored_url, path, _names = target
+        secret_name = name or ""
+        try:
+            set_secret(path, secret_name, value)
+        except InvalidSecretError as exc:
+            return _invalid_secret(exc)
+        except UnusableSecretsFileError:
+            return _secrets_unavailable()
+        return json_response({"repo_url": stored_url, "name": secret_name})
 
 
 def api_secret_delete(request: Request) -> Response:
@@ -1924,15 +1990,16 @@ def api_secret_delete(request: Request) -> Response:
         validate_secret_name(name)
     except InvalidSecretError as exc:
         return _invalid_secret(exc)
-    target = _secrets_target(request, repo_url or "")
-    if isinstance(target, Response):
-        return target
-    _stored_url, path, _names = target
-    try:
-        remove_secret(path, name)
-    except UnusableSecretsFileError:
-        return _secrets_unavailable()
-    return json_response({"deleted": name})
+    with secrets_lock():
+        target = _secrets_target(request, repo_url or "")
+        if isinstance(target, Response):
+            return target
+        _stored_url, path, _names = target
+        try:
+            remove_secret(path, name)
+        except UnusableSecretsFileError:
+            return _secrets_unavailable()
+        return json_response({"deleted": name})
 
 
 def api_models(request: Request) -> Response:

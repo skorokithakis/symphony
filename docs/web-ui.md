@@ -448,19 +448,34 @@ on a Mac) opens the same picker from anywhere in the editor, and choosing a
 project puts the caret back where you were writing. On a phone the picker
 fills the screen, with the filter at the top and a Cancel button, because the
 keyboard would otherwise sit over a bottom sheet and cover the first matches.
-Each entry has a name and a repo URL; the ticket stores the repo URL exactly as
-before, and the name is only what the field shows. On a new ticket the field
-starts at the project of the most recent ticket that is still in the list, or
-at the first entry. Without JavaScript the field is a plain dropdown of the
-same list.
+Each entry has a name and a repo URL; the ticket references the project by
+its id, and the name is only what the field shows. On a new ticket the field
+starts at the project of the most recent ticket that is still in the active
+list, or at the first entry. Without JavaScript the field is a plain dropdown
+of the same list.
 
 To add one while writing a ticket, choose **Add a project…** and type the repo
-URL (and optionally a name); Start adds it to the list. Saving or autosaving the
-Draft only stores the repo URL on the ticket, so the list is never filled with
-the partial repo URLs typed along the way; on reload the Draft shows its project
-as an extra option. Removing an entry from `/projects` never changes tickets
-that already use it. The list lives in the workspace database, so the
-sandbox's workspace masking keeps it out of the agent's reach.
+URL (and optionally a name). Saving or autosaving the Draft only keeps that
+URL as a pending project, so the list is never filled with partial URLs typed
+along the way; Start resolves it to a managed project, using an existing
+active project with the same repository, restoring an archived one, or
+creating a new active project. On reload the Draft shows the pending URL in the
+inline fields; a Draft whose project is archived shows it as an extra option.
+The list lives in the workspace database, so the sandbox's workspace masking
+keeps it out of the agent's reach.
+
+Removing an entry from `/projects` archives it: tickets that use it keep
+working, its secrets stay editable, and it disappears from the active list.
+Archived projects are listed at the bottom of `/projects` with a **Restore**
+button. Adding an archived project's repo URL again on `/projects`, or adding
+it in the editor, restores that project instead of creating a duplicate.
+
+Each project's URL is editable on `/projects` (archived projects included).
+Saving a new URL moves the project's secrets file to the new path, refuses a
+URL whose canonical repository matches another project, and refuses when a
+secrets file already exists at the target. Existing checkouts keep their old
+remote; only new clones use the new URL. Tickets follow the change
+automatically because they reference the project by id.
 
 **No project** is the Project field's first option, in both the select and the
 picker, and the picker always shows it at the top whatever the filter. In the
@@ -484,11 +499,13 @@ is done in the browser and is not remembered.
 
 ### Project secrets
 
-Each project on `/projects` has a **Secrets** link showing how many secrets it
-holds (`Secrets · 3`, or plain `Secrets` when it holds none). It opens the
-project's secrets page, which edits the project's [secrets
-file](configuration.md#secrets): the file that setup, serve and the agent load
-from `$SYMPHONY_SECRETS_FILE`.
+Each project on `/projects`, archived ones included, has a **Secrets** link
+showing how many secrets it holds (`Secrets · 3`, or plain `Secrets` when it
+holds none). It opens the project's secrets page, which edits the project's
+[secrets file](configuration.md#secrets): the file that setup, serve and the
+agent load from `$SYMPHONY_SECRETS_FILE`. Changing a project's URL on
+`/projects` moves this file to the new URL's path; a project whose URL has no
+remote host has no secrets file.
 
 The page lists the names the file defines and nothing more. Values are
 write-only: the page never shows a stored value, and it does not fill one back
