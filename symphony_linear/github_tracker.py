@@ -1131,8 +1131,8 @@ class GitHubTracker:
             )
         return clone_url
 
-    def secrets_repo_url_for(self, identifier: str, cached_url: str) -> str:
-        return cached_url
+    def secrets_for_ticket(self, identifier: str) -> dict[str, str] | None:
+        return None
 
     def human_trigger_description(self) -> str:
         """Return a user-facing phrase describing how to stop the agent."""

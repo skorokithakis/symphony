@@ -67,16 +67,7 @@ from symphony_linear.local_tracker import (
     image_content_type,
     project_selection_error,
 )
-from symphony_linear.secrets_file import (
-    InvalidSecretError,
-    SecretsMoveError,
-    SecretsTargetExistsError,
-    UnusableSecretsFileError,
-    remove_secret,
-    secrets_lock,
-    set_secret,
-    validate_secret_name,
-)
+from symphony_linear.secrets_file import InvalidSecretError, validate_secret_name
 from symphony_linear.state import TicketState
 from symphony_linear.tracker import TrackerNotFoundError, is_agent_kind, is_bot_comment
 from symphony_linear.webui import editor
@@ -103,11 +94,7 @@ from symphony_linear.webui.files import media_type_and_disposition
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.markdown import Question, parse_questions
 from symphony_linear.webui.repos import update_project
-from symphony_linear.webui.secrets_page import (
-    find_project,
-    read_names,
-    secrets_path,
-)
+from symphony_linear.webui.secrets_page import find_project
 from symphony_linear.webui.summary import get_or_generate_spoken_summary
 from symphony_linear.webui.ticket import (
     MAX_TOKEN_LENGTH,
@@ -1767,7 +1754,7 @@ def api_repo_rename(request: Request) -> Response:
 
     ``repo_url`` (or its deprecated ``url`` alias) identifies the stored
     project, archived included.  ``name`` changes the label; the optional
-    ``new_repo_url`` changes the URL and moves the project's secrets file.
+    ``new_repo_url`` changes the URL, keeping the project's secrets map.
     """
     payload = _object_body(request)
     if payload is None:
@@ -1823,21 +1810,7 @@ def api_repo_rename(request: Request) -> Response:
             f"form. Choose a different URL. {_GUIDE_HINT}",
             status=409,
         )
-    except SecretsTargetExistsError as exc:
-        return error_response(
-            str(exc),
-            "Move or remove the existing secrets file at the target path, "
-            f"then retry. {_GUIDE_HINT}",
-            status=409,
-        )
-    except UnusableSecretsFileError:
-        return error_response(
-            "This project has no usable secrets file.",
-            "Its mapped secrets path is a directory, symbolic link or other "
-            f"non-regular file. {_GUIDE_HINT}",
-            status=409,
-        )
-    except (SecretsMoveError, ValueError) as exc:
+    except ValueError as exc:
         return error_response(str(exc), _GUIDE_HINT, status=400)
     return json_response(_repo_json(entry))
 
@@ -1869,20 +1842,10 @@ def api_repo_delete(request: Request) -> Response:
 def _no_secret_project(url: str) -> Response:
     return error_response(
         f"No project has the repo URL {url}.",
-        "A project's secrets file is editable only through the managed project "
-        "list. GET /api/v1/projects lists the stored repo URLs; POST "
-        f"/api/v1/projects adds a missing one. {_GUIDE_HINT}",
+        "Project secrets are editable only for a managed project. "
+        "GET /api/v1/projects lists the stored repo URLs; POST /api/v1/projects "
+        f"adds a missing one. {_GUIDE_HINT}",
         status=404,
-    )
-
-
-def _secrets_unavailable() -> Response:
-    return error_response(
-        "This project has no usable secrets file.",
-        "Its repo URL has no remote host to map to a file, or the file at the "
-        "mapped path is not a regular file. Check the repo URL in "
-        f"GET /api/v1/projects and the file on the daemon. {_GUIDE_HINT}",
-        status=409,
     )
 
 
@@ -1894,17 +1857,7 @@ def _invalid_secret(exc: InvalidSecretError) -> Response:
     )
 
 
-def _secrets_target(
-    request: Request, url: str
-) -> tuple[str, str, tuple[str, ...]] | Response:
-    """Resolve *url* to its project's stored URL, secrets path and names.
-
-    The managed-project check and the path mapping are the secrets page's own
-    (``find_project``, ``secrets_path`` and ``read_names``), so the API and the
-    page always name one file and share the one lock in ``secrets_file``.  A
-    project that is not in the managed list is a 404 and one with no usable
-    file is a 409, matching the page's own answers.
-    """
+def _secrets_project(request: Request, url: str) -> RepoEntry | Response:
     if not url.strip():
         return error_response(
             "A repo URL is required.",
@@ -1915,28 +1868,23 @@ def _secrets_target(
     entry = find_project(request, url)
     if entry is None:
         return _no_secret_project(url)
-    path = secrets_path(request, entry.url)
-    names = read_names(path)
-    if path is None or names is None:
-        return _secrets_unavailable()
-    return entry.url, path, names
+    return entry
 
 
 def api_secrets_list(request: Request) -> Response:
-    """List the names in a managed project's secrets file.  Writes nothing."""
+    """List the names in a managed project's secrets map.  Writes nothing."""
     repo_url, repo_url_error = _repo_url_query(request)
     if repo_url_error is not None:
         return repo_url_error
-    with secrets_lock():
-        target = _secrets_target(request, repo_url or "")
-        if isinstance(target, Response):
-            return target
-        stored_url, _path, names = target
-        return json_response({"repo_url": stored_url, "names": list(names)})
+    entry = _secrets_project(request, repo_url or "")
+    if isinstance(entry, Response):
+        return entry
+    names = request.app.store.project_secret_names(entry.id)
+    return json_response({"repo_url": entry.url, "names": list(names)})
 
 
 def api_secret_set(request: Request) -> Response:
-    """Add or replace one secret in a managed project's secrets file."""
+    """Add or replace one secret in a managed project's secrets map."""
     payload = _object_body(request)
     if payload is None:
         return _bad_body()
@@ -1958,23 +1906,19 @@ def api_secret_set(request: Request) -> Response:
     value = payload["value"]
     if not isinstance(value, str):
         return _bad_field("value", "a string")
-    with secrets_lock():
-        target = _secrets_target(request, repo_url or "")
-        if isinstance(target, Response):
-            return target
-        stored_url, path, _names = target
-        secret_name = name or ""
-        try:
-            set_secret(path, secret_name, value)
-        except InvalidSecretError as exc:
-            return _invalid_secret(exc)
-        except UnusableSecretsFileError:
-            return _secrets_unavailable()
-        return json_response({"repo_url": stored_url, "name": secret_name})
+    entry = _secrets_project(request, repo_url or "")
+    if isinstance(entry, Response):
+        return entry
+    secret_name = name or ""
+    try:
+        request.app.store.set_project_secret(entry.id, secret_name, value)
+    except InvalidSecretError as exc:
+        return _invalid_secret(exc)
+    return json_response({"repo_url": entry.url, "name": secret_name})
 
 
 def api_secret_delete(request: Request) -> Response:
-    """Remove one secret name from a managed project's secrets file."""
+    """Remove one secret name from a managed project's secrets map."""
     repo_url, repo_url_error = _repo_url_query(request)
     if repo_url_error is not None:
         return repo_url_error
@@ -1990,16 +1934,11 @@ def api_secret_delete(request: Request) -> Response:
         validate_secret_name(name)
     except InvalidSecretError as exc:
         return _invalid_secret(exc)
-    with secrets_lock():
-        target = _secrets_target(request, repo_url or "")
-        if isinstance(target, Response):
-            return target
-        _stored_url, path, _names = target
-        try:
-            remove_secret(path, name)
-        except UnusableSecretsFileError:
-            return _secrets_unavailable()
-        return json_response({"deleted": name})
+    entry = _secrets_project(request, repo_url or "")
+    if isinstance(entry, Response):
+        return entry
+    request.app.store.remove_project_secret(entry.id, name)
+    return json_response({"deleted": name})
 
 
 def api_models(request: Request) -> Response:

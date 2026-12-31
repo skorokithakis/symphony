@@ -28,7 +28,6 @@ from symphony_linear.project_config import (
     load_project_config,
 )
 from symphony_linear.sandbox import is_sandboxed, is_strict_ancestor
-from symphony_linear.secrets_file import secrets_lock
 from symphony_linear.state import (
     REPLAY_FROM_START,
     SessionRecord,
@@ -62,6 +61,7 @@ from symphony_linear.workspace import (
     ensure_dir_map,
     ensure_projectless_workspace,
     ensure_secrets_file,
+    ensure_secrets_map,
     ensure_tmp_dir,
     finalize_workspace,
     projectless_workspace_summary,
@@ -2547,20 +2547,22 @@ class Orchestrator:
     def _install_secrets_file(
         self, identifier: str, cached_repo_url: str
     ) -> str | None:
-        """Install the ticket's current project secrets file for a launch.
+        """Install the ticket's secrets file for any of the four launch paths.
 
-        The URL comes from the tracker, so a built-in project URL edit moves
-        the file for existing checkouts too; the copy is taken under the
-        secrets lock so it cannot race a URL edit's move.  The checkout's git
-        remote is never touched.
+        A built-in tracker returns its project map (always, empty included)
+        and the map is rendered into a private file at launch; external
+        trackers return ``None`` and keep the file-based copy from their
+        secrets directory.  The checkout's git remote is never touched.
         """
-        with secrets_lock():
-            return ensure_secrets_file(
-                self._tracker.secrets_repo_url_for(identifier, cached_repo_url),
-                identifier,
-                str(self._workspace),
-                self._config.sandbox.secrets_dir,
-            )
+        secrets = self._tracker.secrets_for_ticket(identifier)
+        if secrets is not None:
+            return ensure_secrets_map(secrets, identifier, str(self._workspace))
+        return ensure_secrets_file(
+            cached_repo_url,
+            identifier,
+            str(self._workspace),
+            self._config.sandbox.secrets_dir,
+        )
 
     def _sandbox_hide_paths_for(
         self, identifier: str, workspace_path: str | None = None

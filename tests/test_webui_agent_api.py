@@ -1900,18 +1900,15 @@ class TestReposAndModels:
         assert renamed[1]["repo_url"] == " acme/widgets "
         assert renamed[1]["name"] == "Renamed"
 
-    def test_renaming_a_project_url_moves_the_secrets_file_and_updates_tickets(
+    def test_renaming_a_project_url_keeps_secrets_and_updates_tickets(
         self, tmp_path: Path
     ) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             project = tracker.store.resolve_project("acme/widgets", "Widgets")
+            tracker.store.set_project_secret(project.id, "TOKEN", "value")
             ticket_id = tracker.store.create_draft(
                 description="x", project_id=project.id
             ).id
-            old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
-            old_file.parent.mkdir(parents=True)
-            old_file.write_text("TOKEN='value'\n")
-            new_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
             renamed = _call(
                 port,
                 "PATCH",
@@ -1920,6 +1917,7 @@ class TestReposAndModels:
             )
             detail = _call(port, "GET", f"/api/v1/tickets/{ticket_id}")
             stored = tracker.store.get_project(project.id)
+            secrets = tracker.store.project_secrets(project.id)
 
         assert renamed[0] == 200
         assert renamed[1] == {
@@ -1930,8 +1928,7 @@ class TestReposAndModels:
         assert stored is not None and stored.url == "acme/gadgets"
         assert detail[1]["repo_url"] == "acme/gadgets"
         assert detail[1]["project_id"] == project.id
-        assert not old_file.exists()
-        assert new_file.read_text() == "TOKEN='value'\n"
+        assert secrets == {"TOKEN": "value"}
 
     def test_renaming_to_a_colliding_url_is_409(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
@@ -1951,30 +1948,6 @@ class TestReposAndModels:
         assert refused[0] == 409
         assert "already uses the repo URL" in refused[1]["error"]
         assert stored is not None and stored.url == "acme/gadgets"
-
-    def test_renaming_a_project_url_refuses_an_existing_target_secrets_file(
-        self, tmp_path: Path
-    ) -> None:
-        with _server(tmp_path) as (port, tracker, _state, _wake):
-            widgets = tracker.store.resolve_project("acme/widgets", "Widgets")
-            old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
-            target_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
-            old_file.parent.mkdir(parents=True)
-            old_file.write_text("OLD='1'\n")
-            target_file.write_text("TARGET='1'\n")
-            refused = _call(
-                port,
-                "PATCH",
-                "/api/v1/projects",
-                {"repo_url": "acme/widgets", "new_repo_url": "acme/gadgets"},
-            )
-            stored = tracker.store.get_project(widgets.id)
-
-        assert refused[0] == 409
-        assert "already exists" in refused[1]["error"]
-        assert stored is not None and stored.url == "acme/widgets"
-        assert old_file.read_text() == "OLD='1'\n"
-        assert target_file.read_text() == "TARGET='1'\n"
 
     def test_renaming_an_archived_project_url_works(self, tmp_path: Path) -> None:
         with _server(tmp_path) as (port, tracker, _state, _wake):
@@ -2133,9 +2106,7 @@ class TestReposAndModels:
         with _server(tmp_path) as (port, tracker, _state, _wake):
             project = tracker.store.resolve_project("acme/api", "API")
             tracker.store.archive_project(project.id)
-            secret_file = tmp_path / "secrets" / "github.com" / "acme" / "api.env"
-            secret_file.parent.mkdir(parents=True)
-            secret_file.write_text("TOKEN='old'\n")
+            tracker.store.set_project_secret(project.id, "TOKEN", "old")
             listed = _call(port, "GET", "/api/v1/projects/secrets?repo_url=acme%2Fapi")
             updated = _call(
                 port,
@@ -2143,12 +2114,13 @@ class TestReposAndModels:
                 "/api/v1/projects/secrets",
                 {"repo_url": "acme/api", "name": "TOKEN", "value": "new"},
             )
+            secrets = tracker.store.project_secrets(project.id)
 
         assert listed[0] == 200
         assert listed[1] == {"repo_url": "acme/api", "names": ["TOKEN"]}
         assert updated[0] == 200
         assert updated[1] == {"repo_url": "acme/api", "name": "TOKEN"}
-        assert "TOKEN='new'\n" in secret_file.read_text()
+        assert secrets == {"TOKEN": "new"}
 
     def test_models_lists_the_configured_aliases_in_order(self, tmp_path: Path) -> None:
         models = {

@@ -892,10 +892,9 @@ curl -s -X PATCH "$BASE/api/v1/projects" \
   -d '{"repo_url": "acme/widgets", "name": "Widgets monorepo"}'
 ```
 
-Changing `new_repo_url` moves the project's secrets file to the new URL's
-path. An existing checkout keeps its old remote; only new clones use the new
-URL. A new URL whose canonical form matches another project answers `409`, and
-an existing secrets file already at the target path also answers `409`.
+Changing `new_repo_url` keeps the project's secrets in place and moves no
+files. An existing checkout keeps its old remote; only new clones use the new
+URL. A new URL whose canonical form matches another project answers `409`.
 
 Returns the updated entry:
 
@@ -926,11 +925,11 @@ callers that read the older response.
 
 ### `GET /api/v1/projects/secrets`
 
-List the secret names in a managed project's per-repo secrets file, the same
-file the web UI's secrets page edits. `repo_url` is a stored project URL, as
-`GET /api/v1/projects` reports it; an archived project's URL also works, so its
-tickets keep their secrets. Values are write-only: no response, error
-responses included, ever carries a stored or submitted value.
+List the secret names saved for a project in `symphony.db`. Use the stored
+`repo_url` from `GET /api/v1/projects`. Archived projects also accept their
+stored URL even though the list omits them. The Secrets page and these
+endpoints edit the same map. Neither returns a stored or submitted value,
+even on errors. Symphony ignores the old files after the one-time import.
 
 ```bash
 curl -sG "$BASE/api/v1/projects/secrets" \
@@ -942,16 +941,14 @@ curl -sG "$BASE/api/v1/projects/secrets" \
 {"repo_url": "acme/widgets", "names": ["DATABASE_URL", "TOKEN"]}
 ```
 
-A repo URL that is not in the managed list answers `404`. A project whose repo
-URL has no remote host, or whose mapped path is not a regular file, answers
-`409`.
+An unknown project answers `404`. A missing `repo_url` answers `400`.
 
 ### `PUT /api/v1/projects/secrets`
 
-Add or replace one secret in that file. Send `repo_url`, `name` and `value` as
-a JSON object. A name uses letters, digits and underscores and cannot start
-with a digit. A value is one line: it cannot contain a line break or a NUL
-character. The value never appears in a response.
+Add or replace one secret. Send `repo_url`, `name` and `value` as a JSON
+object. Names must match `[A-Za-z_][A-Za-z0-9_]*`. Send a literal UTF-8
+string without shell quoting. Line feeds, carriage returns, NUL characters
+and unpaired surrogates are invalid.
 
 ```bash
 curl -s -X PUT "$BASE/api/v1/projects/secrets" \
@@ -966,17 +963,16 @@ curl -s -X PUT "$BASE/api/v1/projects/secrets" \
 
 An invalid name or value answers `400`; a missing or `null` `value` also
 answers `400`, while an explicit `""` sets an empty value. A project not in the
-managed list answers `404`; a project with no usable secrets file answers
-`409`. The change takes effect on the next agent turn, `.symphony/setup` or QA
-serve launch for the project; `.symphony/stop` reuses the serve's existing
-copy.
+managed list answers `404`. The change takes effect on the next agent turn,
+`.symphony/setup` or QA serve launch. Symphony writes each assignment with
+`export`, so sourcing `"$SYMPHONY_SECRETS_FILE"` passes the values to child
+processes without `set -a`. `.symphony/stop` reuses the serve's copy.
 
 ### `DELETE /api/v1/projects/secrets`
 
-Remove one secret name from that file. `repo_url` and `name` are query
-parameters, and `name` follows the same rule as `PUT`: letters, digits and
-underscores, not starting with a digit. Removing a valid name the file does not
-define changes nothing.
+Remove one secret from the project. `repo_url` and `name` are query
+parameters. The same name rules apply as for `PUT`. Removing a valid name
+that isn't present succeeds without changing anything.
 
 ```bash
 curl -s -X DELETE \
@@ -989,8 +985,7 @@ curl -s -X DELETE \
 ```
 
 A missing `repo_url` or `name`, or a `name` that breaks the rule, answers
-`400`; the `404` and `409` cases are the same as for the other two secrets
-calls.
+`400`. An unknown project answers `404`.
 
 ### `GET /api/v1/models`
 

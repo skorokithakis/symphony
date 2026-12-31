@@ -41,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from symphony_linear.db import (
     LegacyImport,
+    LegacyImportFailure,
     WorkspaceDatabase,
     database_path,
     legacy_path_mode,
@@ -48,7 +49,11 @@ from symphony_linear.db import (
 )
 from symphony_linear.linear import Comment, Issue
 from symphony_linear.presence import TicketPresence
-from symphony_linear.secrets_file import secrets_lock
+from symphony_linear.secrets_file import (
+    SecretsSyntaxError,
+    read_secrets_file,
+    validate_secret,
+)
 from symphony_linear.state import StateManager
 from symphony_linear.tracker import (
     AttachmentDownloadError,
@@ -62,6 +67,7 @@ from symphony_linear.tracker import (
     model_label_name,
 )
 from symphony_linear.webpush import WebPushStore, publish_needs_input_push
+from symphony_linear.workspace import repo_secrets_path, resolve_secrets_dir
 
 logger = logging.getLogger(__name__)
 
@@ -1760,6 +1766,59 @@ def _convert_ticket_project_ids(connection: sqlite3.Connection) -> None:
             )
 
 
+#: The permanent marker for the one-time import of each project's legacy
+#: secrets file into its name-to-value map.  Like the other import markers it
+#: is never reused: changing what the import means needs a new name.
+PROJECT_SECRETS_IMPORT_NAME = "project_secrets"
+
+
+def project_secrets_import(secrets_dir: str) -> LegacyImport:
+    """Return the one-time import of legacy project secrets files.
+
+    Runs after the ticket project conversion in the same transaction so every
+    project, including archived orphans created by the conversion, gets its
+    map.  Legacy files are only read: originals stay where they are and are
+    never rewritten or executed.  A missing file or unmapped repository
+    means an empty map; bad syntax, an unsafe or non-regular path raises and
+    rolls the whole import back.
+    """
+    return LegacyImport(
+        PROJECT_SECRETS_IMPORT_NAME,
+        lambda connection: _import_project_secrets(connection, secrets_dir),
+    )
+
+
+def _import_project_secrets(connection: sqlite3.Connection, secrets_dir: str) -> None:
+    rows = list(connection.execute("SELECT id, url FROM local_projects ORDER BY id"))
+    for row in rows:
+        project_id = int(row["id"])
+        path = repo_secrets_path(_clone_url(row["url"]), secrets_dir)
+        secrets: dict[str, str] = {}
+        if path is not None:
+            try:
+                secrets = read_secrets_file(path)
+            except SecretsSyntaxError as exc:
+                raise LegacyImportFailure(
+                    f"project {project_id}, line {exc.line_number}: invalid assignment"
+                ) from None
+        connection.execute(
+            "UPDATE local_projects SET secrets = ? WHERE id = ?",
+            (json.dumps(secrets, ensure_ascii=False), project_id),
+        )
+
+
+def _decode_project_secrets(raw: object, project_id: int) -> dict[str, str]:
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid stored secrets for project {project_id}") from None
+    if not isinstance(data, dict) or not all(
+        isinstance(name, str) and isinstance(value, str) for name, value in data.items()
+    ):
+        raise ValueError(f"Invalid stored secrets for project {project_id}")
+    return dict(data)
+
+
 def _kind_reply_fields(kind: str) -> tuple[int | None, str | None]:
     """Return the token count and requested model a footer kind string carries.
 
@@ -2025,6 +2084,7 @@ class LocalTicketStore:
         directory: Path,
         *,
         database: WorkspaceDatabase | None = None,
+        secrets_dir: str | None = None,
     ) -> None:
         self._dir = directory
         self._lock = threading.Lock()
@@ -2032,6 +2092,8 @@ class LocalTicketStore:
         self._spoken_in_flight: dict[tuple[str, str], Future[str | None]] = {}
         self._tickets: dict[str, LocalTicket] = {}
         self._repos: list[RepoEntry] = []
+        # Guarded by ``_lock``.  Project id -> name-to-value map.
+        self._project_secrets: dict[int, dict[str, str]] = {}
         self._next_id = 1
         self._dir.mkdir(parents=True, exist_ok=True)
         self._database = (
@@ -2039,11 +2101,13 @@ class LocalTicketStore:
             if database is not None
             else WorkspaceDatabase(database_path(directory.parent))
         )
+        resolved_secrets_dir = resolve_secrets_dir(secrets_dir, str(directory.parent))
         self._database.import_legacy(
             [
                 legacy_import(directory),
                 reply_fields_conversion(),
                 project_ids_conversion(),
+                project_secrets_import(resolved_secrets_dir),
             ]
         )
         self._load()
@@ -2240,7 +2304,7 @@ class LocalTicketStore:
         url = url.strip()
         if not url:
             raise ValueError("A repository URL is required")
-        with secrets_lock(), self._lock:
+        with self._lock:
             with self._database.transaction() as connection:
                 delta = self._resolve_project_in(connection, url, name)
             self._apply_project_delta(delta)
@@ -2281,6 +2345,7 @@ class LocalTicketStore:
         """Fold a committed project change into the in-memory list."""
         if delta.insert:
             self._repos.append(delta.entry)
+            self._project_secrets.setdefault(delta.entry.id, {})
             return
         if delta.update_id is None:
             return
@@ -2358,6 +2423,60 @@ class LocalTicketStore:
             renamed = entry.model_copy(update={"url": clean_url, "name": clean_name})
             self._apply_project_delta(_ProjectDelta(renamed, update_id=entry.id))
             return renamed.model_copy(deep=True)
+
+    def _require_project_locked(self, project_id: int) -> RepoEntry:
+        entry = self._project_by_id_locked(project_id)
+        if entry is None:
+            raise TrackerNotFoundError(f"Project not found: {project_id}")
+        return entry
+
+    def project_secret_names(self, project_id: int) -> tuple[str, ...]:
+        """Return one project's secret names in map order.  Values are omitted."""
+        with self._lock:
+            self._require_project_locked(project_id)
+            return tuple(self._project_secrets.get(project_id, {}))
+
+    def project_secrets(self, project_id: int) -> dict[str, str]:
+        """Return a copy of one project's name-to-value map for launch rendering."""
+        with self._lock:
+            self._require_project_locked(project_id)
+            return dict(self._project_secrets.get(project_id, {}))
+
+    def set_project_secret(self, project_id: int, name: str, value: str) -> None:
+        """Set one secret on one project, transactionally.
+
+        The name and value are validated before any write; a refused value is
+        never echoed in an error.  The database row is written before the
+        in-memory map changes, so a failed write leaves both unchanged.
+        """
+        validate_secret(name, value)
+        with self._lock:
+            self._require_project_locked(project_id)
+            updated = dict(self._project_secrets.get(project_id, {}))
+            updated[name] = value
+            encoded = json.dumps(updated, ensure_ascii=False)
+            with self._database.transaction() as connection:
+                connection.execute(
+                    "UPDATE local_projects SET secrets = ? WHERE id = ?",
+                    (encoded, project_id),
+                )
+            self._project_secrets[project_id] = updated
+
+    def remove_project_secret(self, project_id: int, name: str) -> None:
+        """Remove one secret name from one project; an absent name is a no-op."""
+        with self._lock:
+            self._require_project_locked(project_id)
+            current = self._project_secrets.get(project_id, {})
+            if name not in current:
+                return
+            updated = {key: value for key, value in current.items() if key != name}
+            encoded = json.dumps(updated, ensure_ascii=False)
+            with self._database.transaction() as connection:
+                connection.execute(
+                    "UPDATE local_projects SET secrets = ? WHERE id = ?",
+                    (encoded, project_id),
+                )
+            self._project_secrets[project_id] = updated
 
     # ------------------------------------------------------------------
     # Uploaded files
@@ -2751,7 +2870,7 @@ class LocalTicketStore:
         transaction, so a failed ticket write leaves the project list
         untouched.
         """
-        with secrets_lock(), self._lock:
+        with self._lock:
             now = _iso_now()
             with self._database.transaction() as connection:
                 selection, delta = self._selection_in(
@@ -2945,7 +3064,7 @@ class LocalTicketStore:
         appears in it, matching the editor's Start, which drops an alias the
         configuration no longer defines.
         """
-        with secrets_lock(), self._lock:
+        with self._lock:
             ticket = self._require(ticket_id)
             if ticket.state != STATE_DRAFT:
                 raise ValueError(
@@ -3007,7 +3126,7 @@ class LocalTicketStore:
         because the ticket is no longer a Draft).  A failed ticket write
         leaves the project list untouched too, because both roll back.
         """
-        with secrets_lock(), self._lock:
+        with self._lock:
             ticket = self._require(ticket_id)
             if ticket.state != STATE_DRAFT:
                 raise ValueError(
@@ -3970,17 +4089,24 @@ class LocalTicketStore:
                 "SELECT next_id FROM local_counter WHERE singleton = 1"
             ).fetchone()
             counter_next = int(counter["next_id"]) if counter is not None else 1
-            repos = [
-                RepoEntry(
-                    id=int(row["id"]),
-                    url=row["url"],
-                    name=row["name"],
-                    archived=bool(row["archived"]),
+            repos: list[RepoEntry] = []
+            project_secrets: dict[int, dict[str, str]] = {}
+            for row in connection.execute(
+                "SELECT id, url, name, archived, secrets FROM local_projects "
+                "ORDER BY id"
+            ):
+                project_id = int(row["id"])
+                repos.append(
+                    RepoEntry(
+                        id=project_id,
+                        url=row["url"],
+                        name=row["name"],
+                        archived=bool(row["archived"]),
+                    )
                 )
-                for row in connection.execute(
-                    "SELECT id, url, name, archived FROM local_projects ORDER BY id"
+                project_secrets[project_id] = _decode_project_secrets(
+                    row["secrets"], project_id
                 )
-            ]
 
         # Keep ids monotonic even if the counter row was lost: starting below
         # an existing ticket's number would overwrite it.
@@ -3988,6 +4114,7 @@ class LocalTicketStore:
         self._tickets = tickets
         self._next_id = max(counter_next, highest_existing + 1)
         self._repos = repos
+        self._project_secrets = project_secrets
 
     def _require(self, ticket_id: str) -> LocalTicket:
         ticket = self._tickets.get(ticket_id)
@@ -4106,8 +4233,11 @@ class LocalTracker:
         presence: TicketPresence | None = None,
         on_agent_reply: AgentReplyCallback | None = None,
         webpush: WebPushStore | None = None,
+        secrets_dir: str | None = None,
     ) -> None:
-        self.store = LocalTicketStore(workspace / "tickets", database=database)
+        self.store = LocalTicketStore(
+            workspace / "tickets", database=database, secrets_dir=secrets_dir
+        )
         # The UI's base URL is a webui setting, and the only thing that
         # consumes it is the notification's VAPID contact here.
         self._public_url = public_url
@@ -4329,14 +4459,19 @@ class LocalTracker:
             raise TrackerNotFoundError(f"Ticket not found: {issue.id}")
         return self._repo_url_for_ticket(ticket)
 
-    def secrets_repo_url_for(self, identifier: str, cached_url: str) -> str:
+    def secrets_for_ticket(self, identifier: str) -> dict[str, str]:
+        """Return the ticket project's stored secrets map for launch rendering.
+
+        Always a map, empty included: the built-in backend never falls back
+        to a legacy secrets file.
+        """
         ticket = self.store.get(identifier)
-        if ticket is None or ticket.no_project:
-            return cached_url
+        if ticket is None or ticket.no_project or ticket.project_id is None:
+            return {}
         try:
-            return self._repo_url_for_ticket(ticket)
-        except TrackerError:
-            return cached_url
+            return self.store.project_secrets(ticket.project_id)
+        except TrackerNotFoundError:
+            return {}
 
     def download_attachment(self, url: str) -> tuple[bytes, str | None]:
         """Read one of this tracker's registered uploaded files from disk.

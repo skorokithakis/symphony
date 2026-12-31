@@ -203,11 +203,10 @@ class TestTicketPage:
     def test_details_links_to_the_managed_projects_secrets(
         self, tmp_path: Path
     ) -> None:
-        secrets = tmp_path / "secrets" / "github.com" / "acme" / "api.env"
-        secrets.parent.mkdir(parents=True)
-        secrets.write_text("DATABASE_URL=x\nTOKEN=y\n")
         with _server(tmp_path) as (port, tracker, _state, _wake):
-            tracker.store.add_repo("acme/api", "API")
+            project = tracker.store.add_repo("acme/api", "API")
+            tracker.store.set_project_secret(project.id, "DATABASE_URL", "x")
+            tracker.store.set_project_secret(project.id, "TOKEN", "y")
             managed = _ticket(tracker.store, repo="acme/api")
             tracker.store.add_repo("https://example.com/team/app.git", "App")
             no_secrets = _ticket(tracker.store, repo="https://example.com/team/app.git")

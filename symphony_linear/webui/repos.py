@@ -20,27 +20,14 @@ for old bookmarks.
 
 from __future__ import annotations
 
-import logging
-import os
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlencode
 
 from symphony_linear.local_tracker import PROJECT_ID_RE, RepoEntry
-from symphony_linear.secrets_file import (
-    SecretsMoveError,
-    SecretsTargetExistsError,
-    UnusableSecretsFileError,
-    move_secrets_file,
-    secrets_lock,
-)
 from symphony_linear.tracker import TrackerNotFoundError
-from symphony_linear.webui.secrets_page import read_names, secrets_path
-
 from symphony_linear.webui.http_types import Request, Response
 from symphony_linear.webui.templates import render
 from symphony_linear.webui.views import needs_input_count
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -50,7 +37,7 @@ class RepoRow:
     name: str
     #: ``/projects/secrets?url=...``, which the row's Secrets link opens.
     secrets_url: str
-    #: How many names the project's secrets file defines.
+    #: How many names the project's secrets map defines.
     secret_count: int
 
 
@@ -76,62 +63,20 @@ def update_project(
     name: str | None = None,
     new_url: str | None = None,
 ) -> RepoEntry:
-    """Rename a project and/or change its URL, moving its secrets file.
+    """Rename a project and/or change its URL.
 
-    The project id addresses the row, archived included.  The whole operation
-    runs under the process-wide secrets-file lock, so a concurrent URL edit or
-    secret write cannot interleave with it.  A URL change validates the
-    canonical collision rule, refuses a source file shared with another
-    project, refuses an existing target, moves the file, and only then writes
-    the database row; if the write fails the move is rolled back.
+    The project id addresses the row, archived included.  The exact unchanged
+    URL is a name-only edit, skipping URL validation and collision checks.
+    Project secrets stay in the database row, so changing the URL never moves
+    or rewrites them.
     """
     store = request.app.store
-    with secrets_lock():
-        entry = store.get_project(project_id)
-        if entry is None:
-            raise TrackerNotFoundError(f"Project not found: {project_id}")
-        if new_url is not None and new_url == entry.url:
-            new_url = None
-        if new_url is None:
-            return store.rename_project(project_id, name=name)
-        store.check_project_url(new_url, exclude_project_id=entry.id)
-        old_path = secrets_path(request, entry.url)
-        new_path = secrets_path(request, new_url)
-        # URL edits hold secrets_lock before the store lock, and every path
-        # that creates a project mapping (resolve_project and the Start
-        # pipelines) takes secrets_lock too, so no new mapping can appear
-        # between these ownership checks and the database write.
-        other_paths = {
-            os.path.realpath(other_path)
-            for other in store.list_projects(include_archived=True)
-            if other.id != entry.id
-            and (other_path := secrets_path(request, other.url)) is not None
-        }
-        if new_path is not None and os.path.realpath(new_path) in other_paths:
-            raise SecretsMoveError(
-                "Another project already maps to the destination secrets file; "
-                "move it by hand."
-            )
-        if old_path is not None and new_path != old_path and os.path.lexists(old_path):
-            if os.path.realpath(old_path) in other_paths:
-                raise SecretsMoveError(
-                    "Another project also uses this secrets file; move it by hand."
-                )
-        moved = False
-        try:
-            moved = move_secrets_file(old_path, new_path)
-            return store.rename_project(project_id, name=name, new_url=new_url)
-        except BaseException:
-            if moved:
-                try:
-                    move_secrets_file(new_path, old_path)
-                except Exception:
-                    logger.error(
-                        "Could not roll back the secrets file for project %s",
-                        entry.url,
-                        exc_info=True,
-                    )
-            raise
+    entry = store.get_project(project_id)
+    if entry is None:
+        raise TrackerNotFoundError(f"Project not found: {project_id}")
+    if new_url is not None and new_url == entry.url:
+        new_url = None
+    return store.rename_project(project_id, name=name, new_url=new_url)
 
 
 def _form(request: Request) -> dict[str, list[str]] | None:
@@ -185,18 +130,14 @@ def _page(
 
 
 def _row(request: Request, entry: RepoEntry) -> RepoRow:
-    """Build one row, including the count on its Secrets link.
-
-    The count comes from the file the secrets page will edit, through the
-    same path resolution, so the link and the page never disagree.
-    """
-    names = read_names(secrets_path(request, entry.url))
+    """Build one row, including the count on its Secrets link."""
+    names = request.app.store.project_secret_names(entry.id)
     return RepoRow(
         id=entry.id,
         url=entry.url,
         name=entry.name,
         secrets_url=f"/projects/secrets?{urlencode({'url': entry.url})}",
-        secret_count=len(names) if names is not None else 0,
+        secret_count=len(names),
     )
 
 
@@ -276,7 +217,7 @@ def post_restore_repo(request: Request) -> Response:
 
 
 def post_update_repo(request: Request) -> Response:
-    """Change one project's name/URL, moving its secrets file, or show the error."""
+    """Change one project's name/URL, or show the collision error inline."""
     form = _form(request)
     if form is None:
         return Response.text("Bad Request\n", status=400)
@@ -302,23 +243,7 @@ def post_update_repo(request: Request) -> Response:
         update_project(request, project_id, name=name_arg, new_url=new_url)
     except TrackerNotFoundError:
         return Response.text("Not Found\n", status=404)
-    except UnusableSecretsFileError:
-        return _render(
-            request,
-            _page(
-                request,
-                edit_project_id=project_id,
-                edit_name=name,
-                edit_value=new_url,
-                edit_error="This project has no usable secrets file.",
-            ),
-            status=400,
-        )
-    except (
-        ValueError,
-        SecretsMoveError,
-        SecretsTargetExistsError,
-    ) as exc:
+    except ValueError as exc:
         return _render(
             request,
             _page(

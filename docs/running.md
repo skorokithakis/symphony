@@ -95,8 +95,9 @@ takes the fallback either, and never creates anything.
 
 Everything the daemon remembers lives in `<workspace>/symphony.db`, a SQLite
 database. Its tables hold execution state, the built-in tracker's tickets and
-project list, and the Web Push signing pair with its subscriptions. A Linear or
-GitHub workspace does not use the built-in tracker's tables, and a fresh one
+projects with their secrets, and the Web Push signing pair with its
+subscriptions. A Linear or GitHub workspace does not use the built-in
+tracker's tables, and a fresh one
 leaves them empty. Uploaded files stay under `<workspace>/tickets/files/`, and
 ticket checkouts stay under `<workspace>/<identifier>/`; neither path changed.
 
@@ -114,10 +115,46 @@ The old files are left exactly as they are and are never read again. They are
 not a fallback, and they are not updated: editing them after the first start
 changes nothing the daemon sees.
 
-The upgrade leaves the tracker integration alone. Linear and GitHub still
-use the same clients and GraphQL calls, the optional webhook receiver, label
-provisioning and the `/api/v1` API all work as before, and every ticket and
-checkout path is where it was. Only the daemon's own storage moved.
+### Upgrading a workspace with project secrets
+
+**Before starting the new version**, stop Symphony and back up the whole
+workspace as described below. Include `sandbox.secrets_dir` separately if
+it's outside the workspace. Check that the configured directory is correct
+and mounted. A missing directory counts as an empty source.
+
+Before upgrading, check the host paths in `sandbox.dir_map`. Remove or
+narrow any mapping that exposes the workspace or one of its parent
+directories. After import, that mapping lets agents read every built-in
+project's secrets from `symphony.db`, even if the old custom secrets
+directory stays hidden.
+
+On the first start, the built-in tracker imports the
+[per-repository files](configuration.md#secrets) after assigning project
+ids, in the same transaction as the other pending imports. It includes
+archived projects. Projects that shared a file get independent copies.
+A missing file or a repository with no file mapping gives that project an
+empty set of secrets.
+
+If startup fails, fix the source and restart Symphony. A syntax error names
+the numeric project id and line number without printing the value. Check the
+[accepted syntax](configuration.md#what-the-built-in-tracker-can-import).
+The source must be a readable regular file. A directory, named pipe or
+symbolic link in its place, a dangling parent link or a path outside the
+secrets directory stops the import.
+
+Symphony rolls back the pending imports and their markers together. Keep the
+database in place and leave all the source files available for the retry.
+Moving a bad file aside would let the next start record an empty result.
+
+After a successful import, Symphony leaves the files untouched and ignores
+them, even for projects added later. Edit secrets through
+[Projects → Secrets](web-ui.md#project-secrets) or the agent API.
+Linear and GitHub continue to read their files at launch.
+
+### Backups and rollback
+
+Treat the database and its backups as credentials. The built-in tracker
+stores project secrets in plain text. Protect the old files too.
 
 To back up a workspace, stop the daemon and copy the whole directory. That
 includes `config.yaml`, `symphony.db` with its `-wal` and `-shm` sidecars,
@@ -126,8 +163,9 @@ includes `config.yaml`, `symphony.db` with its `-wal` and `-shm` sidecars,
 backup command, has the ticket records but not the uploaded bytes or the
 commits in the checkouts, so it is not a usable restore.
 
-Rolling back to a Symphony from before the database means restoring a
-whole-workspace backup taken while the daemon was stopped, before the upgrade.
+To roll back, stop the daemon and restore the whole pre-upgrade backup.
+Older versions refuse a newer database schema. Any changes since that
+backup, including secret rotations, need to be reapplied.
 Restoring only the old JSON files is not a rollback: it loses every uploaded
 file and every commit made after the migration, and the pre-migration JSON
 does not describe them. Do not delete the database from a live workspace. A

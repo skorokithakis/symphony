@@ -203,7 +203,8 @@ sandbox:
   #   ~/.config/npm: npm
   #   ~/.npm: ~/sandboxes/caches/.npm
 
-  # Optional. Directory of per-repo secrets files, one KEY=value file per
+  # Linear and GitHub read these files at launch. The built-in tracker
+  # imports them once on upgrade. One KEY=value file per
   # repo at <secrets_dir>/<host>/<owner>/<name>.env. Defaults to
   # <workspace>/secrets. See "Secrets" below.
   # secrets_dir: ~/symphony-secrets
@@ -318,8 +319,13 @@ because it was learned from a different new session.
 
 ## Secrets
 
-Each repo can have one secrets file, in normal `.env` format (`KEY=value`
-lines). Symphony looks for it at:
+With the built-in tracker, open **Projects → Secrets** to
+[manage a project's secrets](web-ui.md#project-secrets). Symphony stores
+literal names and values in `symphony.db`. Archived projects keep their
+secrets. Changing a project's URL leaves its secrets and any old files alone.
+
+Linear and GitHub still use a file per repository. The built-in tracker
+looks in the same place [once on upgrade](running.md#upgrading-a-workspace-with-project-secrets):
 
 ```
 <workspace>/secrets/<host>/<owner>/<name>.env
@@ -333,34 +339,66 @@ URL find the same file, and GitLab subgroups become extra directories. Set
 
 The path comes from the repo URL, not the project name. Only the host is
 lowercased; the owner and name keep their case, so `Acme/API.git` needs
-`Acme/API.env`. Changing a project's URL on the Projects page moves its file
-to the new URL's path, and refuses if a file already exists there; archived
-projects keep their secrets file and can still edit it.
+`Acme/API.env`.
+
+### What the built-in tracker can import
+
+Use one literal assignment per line, with an optional `export` prefix.
+Names must match `[A-Za-z_][A-Za-z0-9_]*`. These examples all work:
+
+```sh
+# Development credentials
+PORT=5432
+export LABEL="local test" # A comment starts after whitespace
+TOKEN='literal $HOME'
+OWNER='O'\''Brien'
+EMPTY=
+```
+
+The importer reads the file without running it. It accepts blank lines,
+comments, literal words and adjacent quoted or escaped text. The last
+assignment to a name wins. Only the name and value survive.
+
+Use UTF-8 with LF line endings. A value can't contain a newline, carriage
+return or NUL. Unicode line separators inside values stay intact.
+Replace expansions such as `$HOME`, `~` at the start of a word, command
+substitutions and shell commands with literal values before upgrading.
+Single-quote a dollar sign you want to keep. Unclosed quotes, spaces around
+`=` and unescaped spaces within an unquoted value also stop the import.
+
+### Loading secrets in a script
 
 Before each sandbox launch (setup, every agent turn, and QA serve), Symphony
-copies the file to `secrets.env` in the ticket's directory, outside the git
-checkout, and sets `SYMPHONY_SECRETS_FILE` to its path. The stop script is
-given the same path as the serve it follows. Symphony does not
-load the values into the environment itself. Your scripts do that; see
-[`.symphony/setup`](#symphonysetup). If there is no file, the variable is
-not set. Changes take effect on the next launch, so you do not need to
-restart the daemon.
+writes a private `secrets.env` outside the ticket's checkout and sets
+`SYMPHONY_SECRETS_FILE` to its path. The stop script reuses the serve's
+path. If the project has no secrets, Symphony removes any stale copy and
+leaves the variable unset.
 
-You can keep the file from the built-in web UI instead of a text editor: each
-project on the Projects page, archived ones included, has a **Secrets** link
-that opens a page for adding, replacing and removing entries (see the web UI's
-[project secrets](web-ui.md#project-secrets)). The page never shows a value.
+The built-in tracker quotes each value and writes **every assignment with
+`export`**, even if the original file omitted it. Source the file in the
+shell that starts your command. Its child processes inherit the values
+without `set -a`:
 
-When the file exists, every message Symphony sends to the agent (the first
-prompt and each reply) includes one sentence near the end. The sentence names
-the file and tells the agent to load it with
-`set -a; . "$SYMPHONY_SECRETS_FILE"; set +a` in the command that needs it. The agent does not need instructions in the repo to
-find its secrets.
+```sh
+if [ -n "${SYMPHONY_SECRETS_FILE:-}" ]; then
+    . "$SYMPHONY_SECRETS_FILE"
+fi
+```
 
-The source directory is hidden from the sandbox, so one repo cannot see
-another repo's secrets. However, the agent can read its own repo's secrets
-file, and it can put what it reads into a ticket comment. Use development
-credentials only.
+Linear and GitHub copy the source file unchanged. Use `set -a` as in the
+[setup example](#symphonysetup) if that file has plain assignments.
+
+When the file exists, Symphony tells the agent how to load it on every
+turn. Those instructions use `set -a` so they work with either file format.
+
+By default, the sandbox hides the workspace database and the source secrets
+directory. A `sandbox.dir_map` entry can expose either one. Mapping the
+workspace or a parent directory gives agents access to every built-in
+project's secrets in `symphony.db`. The unsandboxed trial hides neither
+the database nor the source directory.
+
+Even with the default sandbox, the agent can read its own project's secrets
+and post them in a ticket comment. Use development credentials only.
 
 ## Manual QA
 

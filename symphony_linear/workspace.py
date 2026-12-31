@@ -17,11 +17,14 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
 
 from symphony_linear.sandbox import SECRETS_ENV_VAR, run_in_sandbox
+from symphony_linear.secrets_file import render_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -574,6 +577,59 @@ def ensure_secrets_file(
             f"Failed to remove stale secrets file {target!r}: {exc}"
         ) from exc
     return None
+
+
+def ensure_secrets_map(
+    secrets: Mapping[str, str],
+    ticket_identifier: str,
+    workspace_root: str,
+) -> str | None:
+    """Write a built-in project's secrets map into the ticket's secrets file.
+
+    The map is rendered as quoted shell assignments only here, at launch.  A
+    non-empty map replaces any previous copy with a private (0600) temporary
+    file and ``os.replace``; an empty map removes a stale copy so the variable
+    is not exported.  Returns the target path when a file was installed.
+    """
+    ticket_dir = os.path.realpath(compute_ticket_dir(ticket_identifier, workspace_root))
+    target = os.path.join(ticket_dir, _SECRETS_FILE)
+    _check_containment(target, workspace_root)
+
+    if not secrets:
+        try:
+            os.remove(target)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise SecretsError(
+                f"Failed to remove stale secrets file {target!r}: {exc}"
+            ) from exc
+        return None
+
+    payload = render_secrets(secrets).encode("utf-8")
+    temporary_name: str | None = None
+    parent = os.path.dirname(target)
+    try:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            dir=parent, prefix=f".{_SECRETS_FILE}.", suffix=".tmp"
+        )
+        with os.fdopen(descriptor, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(payload)
+        os.replace(temporary_name, target)
+        temporary_name = None
+    except OSError as exc:
+        raise SecretsError(
+            f"Failed to install secrets file at {target!r}: {exc}"
+        ) from exc
+    finally:
+        if temporary_name is not None:
+            try:
+                os.unlink(temporary_name)
+            except OSError:
+                pass
+    return target
 
 
 def _check_containment(workspace_path: str, workspace_root: str) -> str:

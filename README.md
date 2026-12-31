@@ -137,8 +137,9 @@ Some things to know:
   first ticket, on the branch `symphony/sym-1`. Push it yourself after you review it, or
   ask the agent to commit and push.
 - `~/symphony` is the workspace: one directory per ticket, plus
-  `symphony.db`, which holds the state and the built-in tracker's tickets, and
-  `config.yaml`, which holds the password. Keep that file private.
+  `symphony.db`, which holds execution state, tickets and project secrets,
+  and `config.yaml`, which holds the password. Keep the workspace and its
+  backups private.
 - To change the agent, edit `agent:` in `~/symphony/config.yaml`.
 - To use a workspace of your own, run Symphony from a directory that already
   holds a `config.yaml`, or pass `--workspace`.

@@ -9,17 +9,13 @@ removing an entry never changes a ticket.
 from __future__ import annotations
 
 import re
-import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
-from unittest import mock
 
 from symphony_linear.db import WorkspaceDatabase, database_path
-from symphony_linear.local_tracker import STATE_DRAFT, LocalTicketStore, LocalTracker
+from symphony_linear.local_tracker import STATE_DRAFT, LocalTracker
 from symphony_linear.state import load_state
-from symphony_linear.webui import repos as repos_module
-from symphony_linear.webui import secrets_page as secrets_page_module
 from symphony_linear.webui.server import WebUIServer
 from tests.test_webui_editor import _config, _get, _post
 from tests.test_webui_server import _request, _write_ticket
@@ -219,14 +215,16 @@ class TestReposPage:
             "archived/two",
         ]
 
-    def test_editing_a_url_moves_the_secrets_file(self, tmp_path: Path) -> None:
+    def test_editing_a_url_keeps_project_secrets_and_legacy_files_alone(
+        self, tmp_path: Path
+    ) -> None:
         tracker = LocalTracker(tmp_path)
         project = tracker.store.resolve_project("acme/widgets", "Widgets")
+        tracker.store.set_project_secret(project.id, "TOKEN", "value")
         ticket = tracker.store.create_draft(description="x", project_id=project.id)
-        old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
-        old_file.parent.mkdir(parents=True)
-        old_file.write_text("TOKEN='value'\n")
-        new_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
+        legacy_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
+        legacy_file.parent.mkdir(parents=True)
+        legacy_file.write_text("LEGACY='1'\n")
 
         with _server(tmp_path) as port:
             _status, text = _get(port, "/projects")
@@ -242,14 +240,18 @@ class TestReposPage:
             issue = LocalTracker(tmp_path).get_issue(ticket.id)
 
         assert 'action="/projects/update"' in text
-        assert "existing checkouts keep their old remote" in text
+        assert "existing checkouts" in text
         assert status == 303
         assert headers["Location"] == "/projects"
-        assert (
-            stored is not None and stored.url == "https://github.com/acme/gadgets.git"
-        )
-        assert not old_file.exists()
-        assert new_file.read_text() == "TOKEN='value'\n"
+        assert stored is not None
+        assert stored.url == "https://github.com/acme/gadgets.git"
+        assert LocalTracker(tmp_path).store.project_secrets(project.id) == {
+            "TOKEN": "value"
+        }
+        assert legacy_file.read_text() == "LEGACY='1'\n"
+        assert not (
+            tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
+        ).exists()
         assert (
             LocalTracker(tmp_path).repo_url_for(issue)
             == "https://github.com/acme/gadgets.git"
@@ -261,9 +263,7 @@ class TestReposPage:
         tracker = LocalTracker(tmp_path)
         tracker.store.resolve_project("acme/widgets", "Widgets")
         gadgets = tracker.store.resolve_project("acme/gadgets", "Gadgets")
-        old_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
-        old_file.parent.mkdir(parents=True)
-        old_file.write_text("A='1'\n")
+        tracker.store.set_project_secret(gadgets.id, "KEEP", "1")
 
         with _server(tmp_path) as port:
             status, _headers, body = _post(
@@ -280,139 +280,7 @@ class TestReposPage:
         assert "already uses the repo URL" in body.decode()
         assert 'class="field-err"' in body.decode()
         assert stored is not None and stored.url == "acme/gadgets"
-        assert old_file.read_text() == "A='1'\n"
-
-    def test_editing_a_url_refuses_an_existing_target_secrets_file(
-        self, tmp_path: Path
-    ) -> None:
-        tracker = LocalTracker(tmp_path)
-        widgets = tracker.store.resolve_project("acme/widgets", "Widgets")
-        old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
-        target_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
-        old_file.parent.mkdir(parents=True)
-        old_file.write_text("OLD='1'\n")
-        target_file.write_text("TARGET='1'\n")
-
-        with _server(tmp_path) as port:
-            status, _headers, body = _post(
-                port,
-                "/projects/update",
-                {"project_id": str(widgets.id), "new_url": "acme/gadgets"},
-            )
-            stored = LocalTracker(tmp_path).store.get_project(widgets.id)
-
-        assert status == 400
-        assert "already exists" in body.decode()
-        assert stored is not None and stored.url == "acme/widgets"
-        assert old_file.read_text() == "OLD='1'\n"
-        assert target_file.read_text() == "TARGET='1'\n"
-
-    def test_a_database_failure_rolls_back_the_secrets_move(
-        self, tmp_path: Path
-    ) -> None:
-        tracker = LocalTracker(tmp_path)
-        widgets = tracker.store.resolve_project("acme/widgets", "Widgets")
-        old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
-        old_file.parent.mkdir(parents=True)
-        old_file.write_text("OLD='1'\n")
-        new_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
-
-        with _server(tmp_path) as port:
-            with mock.patch.object(
-                LocalTicketStore,
-                "rename_project",
-                side_effect=RuntimeError("db down"),
-            ):
-                status, _headers, _body = _post(
-                    port,
-                    "/projects/update",
-                    {
-                        "project_id": str(widgets.id),
-                        "new_url": "acme/gadgets",
-                    },
-                )
-            stored = LocalTracker(tmp_path).store.get_project(widgets.id)
-
-        assert status == 500
-        assert old_file.read_text() == "OLD='1'\n"
-        assert not new_file.exists()
-        assert stored is not None and stored.url == "acme/widgets"
-
-    def test_an_existing_target_refuses_a_url_edit_even_without_a_source_file(
-        self, tmp_path: Path
-    ) -> None:
-        tracker = LocalTracker(tmp_path)
-        widgets = tracker.store.resolve_project("acme/widgets", "Widgets")
-        target_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
-        target_file.parent.mkdir(parents=True)
-        target_file.write_text("TARGET='1'\n")
-        old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
-
-        with _server(tmp_path) as port:
-            status, _headers, body = _post(
-                port,
-                "/projects/update",
-                {"project_id": str(widgets.id), "new_url": "acme/gadgets"},
-            )
-            stored = LocalTracker(tmp_path).store.get_project(widgets.id)
-
-        assert status == 400
-        assert "already exists" in body.decode()
-        assert stored is not None and stored.url == "acme/widgets"
-        assert not old_file.exists()
-        assert target_file.read_text() == "TARGET='1'\n"
-
-    def test_a_shared_source_secrets_file_refuses_the_move(
-        self, tmp_path: Path
-    ) -> None:
-        tracker = LocalTracker(tmp_path)
-        first = tracker.store.resolve_project(
-            "ssh://git@example.com:22/team/repo", "First"
-        )
-        tracker.store.resolve_project("ssh://git@example.com:2222/team/repo", "Second")
-        shared = tmp_path / "secrets" / "example.com" / "team" / "repo.env"
-        shared.parent.mkdir(parents=True)
-        shared.write_text("TOKEN='value'\n")
-
-        with _server(tmp_path) as port:
-            status, _headers, body = _post(
-                port,
-                "/projects/update",
-                {"project_id": str(first.id), "new_url": "acme/other"},
-            )
-            stored = LocalTracker(tmp_path).store.get_project(first.id)
-
-        assert status == 400
-        assert "move it by hand" in body.decode()
-        assert stored is not None
-        assert stored.url == "ssh://git@example.com:22/team/repo"
-        assert shared.read_text() == "TOKEN='value'\n"
-
-    def test_a_destination_path_owned_by_another_project_refuses_without_a_file(
-        self, tmp_path: Path
-    ) -> None:
-        tracker = LocalTracker(tmp_path)
-        widgets = tracker.store.resolve_project("acme/widgets", "Widgets")
-        tracker.store.resolve_project(
-            "ssh://git@example.com:2222/team/repo", "Other port"
-        )
-        destination = tmp_path / "secrets" / "example.com" / "team" / "repo.env"
-
-        with _server(tmp_path) as port:
-            status, _headers, body = _post(
-                port,
-                "/projects/update",
-                {
-                    "project_id": str(widgets.id),
-                    "new_url": "ssh://git@example.com:22/team/repo",
-                },
-            )
-            stored = LocalTracker(tmp_path).store.get_project(widgets.id)
-
-        assert status == 400
-        assert "destination secrets file" in body.decode()
-        assert stored is not None and stored.url == "acme/widgets"
-        assert not destination.exists()
+        assert LocalTracker(tmp_path).store.project_secrets(gadgets.id) == {"KEEP": "1"}
 
     def test_an_unchanged_url_save_is_a_name_only_edit(self, tmp_path: Path) -> None:
         database = WorkspaceDatabase(database_path(tmp_path))
@@ -427,112 +295,27 @@ class TestReposPage:
             )
         project = LocalTracker(tmp_path).store.get_project_by_url("owner/name")
         assert project is not None
-        old_file = tmp_path / "secrets" / "github.com" / "owner" / "name.env"
-        old_file.parent.mkdir(parents=True)
-        old_file.write_text("TOKEN='value'\n")
+        LocalTracker(tmp_path).store.set_project_secret(project.id, "TOKEN", "value")
 
         with _server(tmp_path) as port:
-            with mock.patch.object(repos_module, "move_secrets_file") as m_move:
-                status, headers, _body = _post(
-                    port,
-                    "/projects/update",
-                    {
-                        "project_id": str(project.id),
-                        "name": "Renamed",
-                        "new_url": "owner/name",
-                    },
-                )
-                stored = LocalTracker(tmp_path).store.get_project(project.id)
+            status, headers, _body = _post(
+                port,
+                "/projects/update",
+                {
+                    "project_id": str(project.id),
+                    "name": "Renamed",
+                    "new_url": "owner/name",
+                },
+            )
+            stored = LocalTracker(tmp_path).store.get_project(project.id)
 
         assert status == 303
         assert headers["Location"] == "/projects"
         assert stored is not None
         assert (stored.url, stored.name) == ("owner/name", "Renamed")
-        assert old_file.read_text() == "TOKEN='value'\n"
-        m_move.assert_not_called()
-
-    def test_a_url_edit_and_a_secret_write_cannot_interleave(
-        self, tmp_path: Path
-    ) -> None:
-        tracker = LocalTracker(tmp_path)
-        project = tracker.store.resolve_project("acme/widgets", "Widgets")
-        old_file = tmp_path / "secrets" / "github.com" / "acme" / "widgets.env"
-        old_file.parent.mkdir(parents=True)
-        old_file.write_text("OLD='1'\n")
-        new_file = tmp_path / "secrets" / "github.com" / "acme" / "gadgets.env"
-
-        secret_in_write = threading.Event()
-        secret_release = threading.Event()
-        edit_attempted = threading.Event()
-        edit_acquired = threading.Event()
-        real_set_secret = secrets_page_module.set_secret
-        real_edit_lock = repos_module.secrets_lock
-
-        def blocking_set_secret(path: str, name: str, value: str) -> None:
-            secret_in_write.set()
-            assert secret_release.wait(10), "the test never released the secret write"
-            real_set_secret(path, name, value)
-
-        @contextmanager
-        def tracking_edit_lock() -> Iterator[None]:
-            edit_attempted.set()
-            with real_edit_lock():
-                edit_acquired.set()
-                yield
-
-        with _server(tmp_path) as port:
-            with (
-                mock.patch.object(
-                    secrets_page_module, "set_secret", blocking_set_secret
-                ),
-                mock.patch.object(repos_module, "secrets_lock", tracking_edit_lock),
-            ):
-                secret_result: list[tuple[int, dict[str, str], bytes]] = []
-                edit_result: list[tuple[int, dict[str, str], bytes]] = []
-
-                secret_thread = threading.Thread(
-                    target=lambda: secret_result.append(
-                        _post(
-                            port,
-                            "/projects/secrets",
-                            {
-                                "url": "acme/widgets",
-                                "name": "ADDED",
-                                "value": "2",
-                            },
-                        )
-                    )
-                )
-                secret_thread.start()
-                assert secret_in_write.wait(10), "the secret write never started"
-
-                edit_thread = threading.Thread(
-                    target=lambda: edit_result.append(
-                        _post(
-                            port,
-                            "/projects/update",
-                            {
-                                "project_id": str(project.id),
-                                "new_url": "acme/gadgets",
-                            },
-                        )
-                    )
-                )
-                edit_thread.start()
-                assert edit_attempted.wait(10), "the URL edit never started"
-                assert not edit_acquired.is_set()
-                secret_release.set()
-                secret_thread.join(10)
-                edit_thread.join(10)
-                assert not secret_thread.is_alive()
-                assert not edit_thread.is_alive()
-
-        assert secret_result[0][0] == 303
-        assert edit_result[0][0] == 303
-        content = new_file.read_text()
-        assert "OLD='1'\n" in content
-        assert "ADDED='2'\n" in content
-        assert not old_file.exists()
+        assert LocalTracker(tmp_path).store.project_secrets(project.id) == {
+            "TOKEN": "value"
+        }
 
     def test_the_secrets_page_works_for_an_archived_project(
         self, tmp_path: Path
@@ -540,9 +323,7 @@ class TestReposPage:
         tracker = LocalTracker(tmp_path)
         project = tracker.store.resolve_project("acme/api", "API")
         tracker.store.archive_project(project.id)
-        secret_file = tmp_path / "secrets" / "github.com" / "acme" / "api.env"
-        secret_file.parent.mkdir(parents=True)
-        secret_file.write_text("TOKEN='x'\n")
+        tracker.store.set_project_secret(project.id, "TOKEN", "x")
 
         with _server(tmp_path) as port:
             status, text = _get(port, "/projects/secrets?url=acme%2Fapi")
@@ -557,4 +338,7 @@ class TestReposPage:
         assert ">TOKEN<" in text
         assert post_status == 303
         assert headers["Location"].startswith("/projects/secrets?")
-        assert "OTHER='y'\n" in secret_file.read_text()
+        assert LocalTracker(tmp_path).store.project_secrets(project.id) == {
+            "TOKEN": "x",
+            "OTHER": "y",
+        }

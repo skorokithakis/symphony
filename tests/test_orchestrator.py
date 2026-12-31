@@ -11764,7 +11764,7 @@ class TestIntegration:
 
 
 class TestLocalTrackerSecretsURL:
-    def test_resume_uses_the_moved_secrets_after_a_project_url_edit(
+    def test_resume_renders_the_project_secrets_map_after_a_url_edit(
         self, tmp_path: Path
     ) -> None:
         from types import SimpleNamespace
@@ -11776,6 +11776,7 @@ class TestLocalTrackerSecretsURL:
         tracker = LocalTracker(tmp_path / "local")
         store = tracker.store
         project = store.resolve_project("https://github.com/org/repo.git", "Repo")
+        store.set_project_secret(project.id, "TOKEN", "it's value")
         ticket = store.create_started_draft(
             title="A ticket", description="Work", project_id=project.id
         )
@@ -11789,10 +11790,9 @@ class TestLocalTrackerSecretsURL:
         git_config = repo_dir / ".git" / "config"
         old_remote = '[remote "origin"]\n\turl = https://github.com/org/repo.git\n'
         git_config.write_text(old_remote)
-        old_secret = secrets_dir / "github.com" / "org" / "repo.env"
-        old_secret.parent.mkdir(parents=True)
-        old_secret.write_text("TOKEN='value'\n")
-        new_secret = secrets_dir / "github.com" / "org" / "gadgets.env"
+        legacy_file = secrets_dir / "github.com" / "org" / "repo.env"
+        legacy_file.parent.mkdir(parents=True)
+        legacy_file.write_text("LEGACY='ignored'\n")
 
         request = SimpleNamespace(
             app=SimpleNamespace(store=store, config=config, workspace_dir=ws_root)
@@ -11802,8 +11802,8 @@ class TestLocalTrackerSecretsURL:
             project.id,
             new_url="https://github.com/org/gadgets.git",
         )
-        assert not old_secret.exists()
-        assert new_secret.exists()
+        assert store.project_secrets(project.id) == {"TOKEN": "it's value"}
+        assert legacy_file.read_text() == "LEGACY='ignored'\n"
 
         state_mgr = StateManager(tmp_path / "state.json")
         state_mgr.load()
@@ -11838,9 +11838,55 @@ class TestLocalTrackerSecretsURL:
             orchestrator._resume_pipeline(ticket_state)
 
         installed = ws_root / ticket.id / "secrets.env"
-        assert installed.read_text() == "TOKEN='value'\n"
+        assert installed.read_text() == "export TOKEN='it'\\''s value'\n"
         assert m_resume.call_args.kwargs.get("secrets_file") == str(installed)
         assert git_config.read_text() == old_remote
+
+    def test_empty_map_never_falls_back_to_a_legacy_file(self, tmp_path: Path) -> None:
+        from types import SimpleNamespace
+
+        from symphony_linear.webui import repos as repos_module
+
+        secrets_dir = tmp_path / "secrets"
+        config = _make_config(tmp_path, sandbox={"secrets_dir": str(secrets_dir)})
+        tracker = LocalTracker(tmp_path / "local")
+        store = tracker.store
+        project = store.resolve_project("https://github.com/org/repo.git", "Repo")
+        ticket = store.create_started_draft(
+            title="A ticket", description="Work", project_id=project.id
+        )
+        ws_root = tmp_path / "workspaces"
+        ticket_dir = ws_root / ticket.id
+        ticket_dir.mkdir(parents=True, mode=0o700)
+        stale = ticket_dir / "secrets.env"
+        stale.write_text("STALE='1'\n")
+        legacy_file = secrets_dir / "github.com" / "org" / "repo.env"
+        legacy_file.parent.mkdir(parents=True)
+        legacy_file.write_text("LEGACY='1'\n")
+        legacy_file_new = secrets_dir / "github.com" / "org" / "gadgets.env"
+        request = SimpleNamespace(
+            app=SimpleNamespace(store=store, config=config, workspace_dir=ws_root)
+        )
+        repos_module.update_project(
+            request,
+            project.id,
+            new_url="https://github.com/org/gadgets.git",
+        )
+        orchestrator = Orchestrator(
+            config=config,
+            state=StateManager(tmp_path / "state.json"),
+            tracker=tracker,
+            workspace=ws_root,
+        )
+
+        installed = orchestrator._install_secrets_file(
+            ticket.id, "https://github.com/org/gadgets.git"
+        )
+
+        assert installed is None
+        assert not stale.exists()
+        assert legacy_file.exists()
+        assert not legacy_file_new.exists()
 
 
 class TestLocalTrackerDoneDuringATurn:

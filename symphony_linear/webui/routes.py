@@ -227,9 +227,9 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", re.compile(r"^/projects/remove$"), post_remove_repo),
     Route("POST", re.compile(r"^/projects/restore$"), post_restore_repo),
     Route("POST", re.compile(r"^/projects/update$"), post_update_repo),
-    # The per-project secrets page edits one repo's secrets file.  The page
-    # never sends a value back, so unlike the settings page it needs no
-    # Cache-Control override; the POSTs go through the same Basic auth,
+    # The per-project secrets page edits one project's stored secrets map.
+    # The page never sends a value back, so unlike the settings page it needs
+    # no Cache-Control override; the POSTs go through the same Basic auth,
     # same-origin check and body cap as every other write.
     Route("GET", re.compile(r"^/projects/secrets$"), secrets_page),
     Route("POST", re.compile(r"^/projects/secrets$"), post_secret),
@@ -332,7 +332,7 @@ ROUTES: tuple[Route, ...] = (
     Route("POST", _API_V1_REPOS, api_repo_add),
     Route("PATCH", _API_V1_REPOS, api_repo_rename),
     Route("DELETE", _API_V1_REPOS, api_repo_delete),
-    # The per-repo secrets file the browser secrets page edits, for a bearer
+    # The per-project secrets map the browser secrets page edits, for a bearer
     # caller.  Values are write-only: no response, errors included, carries one.
     Route("GET", _API_V1_PROJECTS_SECRETS, api_secrets_list),
     Route("PUT", _API_V1_PROJECTS_SECRETS, api_secret_set),

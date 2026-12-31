@@ -21,6 +21,7 @@ from symphony_linear.local_tracker import LocalTracker
 from symphony_linear.local_tracker import legacy_import as legacy_ticket_import
 from symphony_linear.local_tracker import (
     project_ids_conversion,
+    project_secrets_import,
     reply_fields_conversion,
 )
 from symphony_linear.logging import get_logger, setup_logging
@@ -36,6 +37,7 @@ from symphony_linear.webhook import WebhookServer
 from symphony_linear.webpush import WebPushStore
 from symphony_linear.webpush import legacy_import as legacy_webpush_import
 from symphony_linear.webui import WebUIServer, summary
+from symphony_linear.workspace import resolve_secrets_dir
 
 logger = get_logger(__name__)
 
@@ -271,6 +273,11 @@ def _prepare_database(config: AppConfig, workspace: Path) -> WorkspaceDatabase:
         # imported replies unconverted forever.
         imports.append(reply_fields_conversion())
         imports.append(project_ids_conversion())
+        imports.append(
+            project_secrets_import(
+                resolve_secrets_dir(config.sandbox.secrets_dir, str(workspace))
+            )
+        )
         imports.append(legacy_webpush_import(workspace))
     try:
         database.import_legacy(imports)
@@ -325,6 +332,7 @@ def _create_tracker(
             # web server adds subscriptions to the same instance the tracker
             # sends from.
             webpush=WebPushStore(workspace, database=database),
+            secrets_dir=config.sandbox.secrets_dir,
         )
     # The model_validator guarantees this is unreachable, but be defensive.
     raise RuntimeError("No tracker backend configured")

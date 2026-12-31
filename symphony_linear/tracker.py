@@ -383,15 +383,13 @@ class Tracker(Protocol):
         """
         ...
 
-    def secrets_repo_url_for(self, identifier: str, cached_url: str) -> str:
-        """Return the repo URL used to locate per-repo secrets at launch.
+    def secrets_for_ticket(self, identifier: str) -> dict[str, str] | None:
+        """Return the ticket's stored literal secrets map for launch rendering.
 
-        *cached_url* is the URL stored on the ticket's execution state.
-        Backends whose repository URL cannot change after the checkout
-        exists return it unchanged; the built-in backend resolves the
-        ticket's current project URL so a project URL edit moves the
-        secrets file even for an existing checkout.  This never changes the
-        existing checkout's git remote.
+        ``None`` means the backend uses the file-based per-repo secrets source
+        in its configured secrets directory (Linear and GitHub).  The built-in
+        backend always returns a map, empty included, and never falls back to
+        a legacy file.
         """
         ...
 

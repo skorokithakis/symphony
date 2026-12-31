@@ -471,9 +471,8 @@ button. Adding an archived project's repo URL again on `/projects`, or adding
 it in the editor, restores that project instead of creating a duplicate.
 
 Each project's URL is editable on `/projects` (archived projects included).
-Saving a new URL moves the project's secrets file to the new path, refuses a
-URL whose canonical repository matches another project, and refuses when a
-secrets file already exists at the target. Existing checkouts keep their old
+Symphony refuses a URL that names another project's repository. Secrets
+stay with the project and no files move. Existing checkouts keep their old
 remote; only new clones use the new URL. Tickets follow the change
 automatically because they reference the project by id.
 
@@ -501,30 +500,22 @@ is done in the browser and is not remembered.
 
 Each project on `/projects`, archived ones included, has a **Secrets** link
 showing how many secrets it holds (`Secrets · 3`, or plain `Secrets` when it
-holds none). It opens the project's secrets page, which edits the project's
-[secrets file](configuration.md#secrets): the file that setup, serve and the
-agent load from `$SYMPHONY_SECRETS_FILE`. Changing a project's URL on
-`/projects` moves this file to the new URL's path; a project whose URL has no
-remote host has no secrets file.
+holds none). The page and `GET`, `PUT` and `DELETE /api/v1/projects/secrets`
+use the same names and values in `symphony.db`. This works for projects
+with local paths too.
 
-The page lists the names the file defines and nothing more. Values are
+The page and the API list names only. Values are
 write-only: the page never shows a stored value, and it does not fill one back
 in after a refused save. To change a value, save the same name again. The name
-may use letters, digits and underscores and may not start with a digit; a value
-is one line. A name the page refuses is kept in the form and marked.
+may use ASCII letters, digits and underscores and may not start with a digit.
+Enter the literal value on one line, without adding shell quotes. Use
+**Remove** to delete a name. Saving a blank value keeps the name.
 
-The page edits the file line by line. A line such as `NAME=value` or
-`export NAME=value` defines `NAME`; a save replaces the first such line and
-removes any later ones, or adds a new line at the end, and every other line
-(comments, entries you wrote by hand) is left as it was. Removing the last
-entry that is not a comment or a blank line deletes the file.
-
-A save takes effect on the next sandbox launch, with no restart. As with a
-file edited by hand, the agent can read the values in its sandbox, so use
-development credentials only. A project whose repo URL has no remote host (a
-local path) has no secrets file, and its page says so. The same applies when
-the place the file would be in is taken by something that is not a regular
-file.
+A save takes effect on the next setup, agent turn or QA serve. Symphony
+[writes a private file](configuration.md#loading-secrets-in-a-script) that
+exports every value when sourced. The agent can read it, so use development
+credentials only. After the [one-time import](running.md#upgrading-a-workspace-with-project-secrets),
+editing the old files has no effect.
 
 ## Settings
 

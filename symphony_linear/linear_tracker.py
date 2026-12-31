@@ -224,8 +224,8 @@ class LinearTracker:
             )
         return _maybe_rewrite_to_ssh(link.url)
 
-    def secrets_repo_url_for(self, identifier: str, cached_url: str) -> str:
-        return cached_url
+    def secrets_for_ticket(self, identifier: str) -> dict[str, str] | None:
+        return None
 
     # ------------------------------------------------------------------
     # Attachments

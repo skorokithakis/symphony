@@ -65,7 +65,7 @@ symphony_linear/
   first_run.py      the terminal-only ~/symphony fallback: agent detection and a generated config
   config.py         YAML + pydantic config; ~ and ${VAR} expansion; token fallback
   db.py             The shared versioned workspace database (symphony.db): transactions and
-                    the one-time legacy JSON import
+                    the one-time legacy imports
   state.py          TicketState model + StateManager (SQLite transactions, shared database)
   tracker.py        Tracker-neutral protocol, errors, and enums (the seam for orchestrator)
   linear.py         Linear GraphQL client (httpx, sync); typed exceptions; Issue/Comment/Project models
@@ -102,8 +102,7 @@ symphony_linear/
   pi.py             pi adapter: run_initial / run_resume; shared pi-family parser
   claude.py         Claude Code adapter: run_initial / run_resume; own stream-JSON parser
   workspace.py      prepare() / remove(): clone, branch switch, .symphony/setup; path-containment check
-  secrets_file.py   Line-by-line set, remove, name listing and moving for a per-repo secrets
-                    file (the secrets page and project URL edits are the callers)
+  secrets_file.py   Literal legacy assignment parser, secret validation and shell rendering
   orchestrator.py   The brain: poll loop, per-ticket pipelines, ThreadPoolExecutor, cancellation
   webhook.py        Optional webhook receiver; wakes poll loop on Linear updates. Absent config means polling only.
   logging.py        stderr logging setup
@@ -161,9 +160,10 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   Startup (`cli._prepare_database`) imports the legacy `state.json` in one
   transaction before any service starts. For the built-in backend the same
   transaction also imports `tickets/*.json` with `counter.json` and
-  `repos.json`, and `webpush.json`. A missing file imports as
-  nothing and still records its marker; a malformed one raises, rolls every
-  store back and stops startup with only the source name in the error.
+  `repos.json`, project secrets after project id conversion, and `webpush.json`.
+  A missing source still records its marker. Import errors roll back the
+  transaction and stop startup. `db.py` hides exception text unless an importer
+  supplies safe detail through `LegacyImportFailure`.
   `legacy_imports` is permanent, so a restart never reimports a changed file.
   The JSON files are never rewritten or deleted, and there is no dual write:
   after the marker, edits to them are invisible. `--validate-config` must
@@ -452,17 +452,38 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   logs that once from `run()` at startup. It warns rather than blocks on
   purpose: exposing the workspace has legitimate uses, such as running Symphony
   on Symphony where the agent needs a real workspace database (`symphony.db`).
-- **Per-repo secrets are copied, not mounted.** Before four of the five
-  sandbox launches (all but `.symphony/stop`, which reuses the path the
-  serve was given, kept on `_ActiveServe`), `workspace.ensure_secrets_file` maps the repo URL to
-  `<secrets_dir>/<host>/<path>.env` (default `<workspace>/secrets`) and copies
-  it to `<ticket_dir>/secrets.env` (0600), or deletes a stale copy; the path
-  is passed as `SYMPHONY_SECRETS_FILE`. That path is built from the
+- **Built-in project secrets belong to the project id.** `local_projects.secrets`
+  holds a JSON map of literal strings. Keep it out of `RepoEntry`, tickets
+  and responses. `LocalTicketStore` updates its separate cache under the
+  store lock after the transaction commits. Treat the database, sidecars
+  and backups as credentials.
+  `cli._prepare_database` and `LocalTicketStore` share the `project_secrets`
+  import marker. After `project_ids_conversion`, import every project,
+  archived ones included, from `repo_secrets_path` under the configured
+  `sandbox.secrets_dir` or `<workspace>/secrets`. Shared paths give independent
+  maps. Never rewrite the originals or fall back to them after import.
+  Only missing sources and unmapped URLs start empty. A containment failure,
+  dangling parent link, unreadable file or non-regular source aborts the
+  transaction. Keep `O_NOFOLLOW|O_NONBLOCK` and the regular-file check on
+  the opened descriptor. Fix the source and restart to retry.
+  `parse_secrets` splits on LF only and accepts literal assignments with
+  optional `export`, quoting, escapes and comments. The last definition wins.
+  Reject shell expressions and unrenderable values before commit. Report
+  only numeric project id and line number with fixed text on syntax errors.
+- **Launch secrets through `Orchestrator._install_secrets_file`.** Setup,
+  initial and resume turns and QA serve all use it. `.symphony/stop` reuses
+  the path kept on `_ActiveServe`. `Tracker.secrets_for_ticket` returns a
+  map for the built-in tracker. `workspace.ensure_secrets_map` writes every
+  value as a quoted `export` so child processes inherit it after sourcing.
+  An empty map removes the stale copy. Only Linear and GitHub return `None`:
+  `workspace.ensure_secrets_file` still copies their URL-mapped file unchanged.
+  Both paths install `<ticket_dir>/secrets.env` (0600) and pass its path
+  as `SYMPHONY_SECRETS_FILE` only when present. That path is built from the
   *canonical* ticket directory (`os.path.realpath`), because the sandbox masks
   the workspace root and binds the ticket directory back at its canonical
   path: a path built from a workspace root reached through a symlink would
-  name an alias that is gone inside the sandbox. The values are never parsed
-  or put into the env. When a file was installed, both pipelines append
+  name an alias that is gone inside the sandbox. Symphony never injects the
+  values into the environment. When a file was installed, both pipelines append
   `SECRETS_FILE_NOTE` (`orchestrator.py`) to the turn's message, before the
   question-format note, because nothing else tells the agent the file exists
   and the base prompt warns it away from secret files. A file bind was
@@ -474,37 +495,7 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   it is or contains the ticket dir, the launch fails closed with
   `WorkspaceError`. `.` and `..` URL components are rejected outright,
   because a `..` that stays inside `secrets_dir` would still select another
-  repo's file. On the web UI backend the same file is also written from the
-  browser (`GET /projects/secrets?url=` and its two POSTs,
-  `webui/secrets_page.py`) and from the bearer-authenticated agent API
-  (`GET`, `PUT` and `DELETE /api/v1/projects/secrets` in
-  `webui/agent_api.py`, also exposed as `list_secrets`, `set_secret` and
-  `delete_secret` MCP tools). Both resolve the path through the page's
-  `secrets_path` (which calls the same `resolve_secrets_dir`, `_clone_url`
-  and `repo_secrets_path`) and its `read_names`, and both edit through
-  `secrets_file.py`, so the page, the API and the sandbox always name one
-  file and share one lock. Values are write-only on both: no response, an
-  error re-render or API error included, carries a stored or submitted value,
-  and both list names only. The API answers 404 for a project outside the
-  managed list, 409 for a project with no usable file (`secrets_path` or
-  `read_names` is `None`), and 400 for a bad name or value, an omitted or
-  null PUT `value` (an explicit `""` is allowed), or an invalid DELETE
-  `name`; a valid but absent name stays an idempotent 200. A write takes
-  effect on the next agent turn, `.symphony/setup` or QA serve launch for
-  the project, and `.symphony/stop` reuses the serve's existing copy. Names
-  come from lines matching `^\s*(export\s+)?NAME=`; every other line is kept
-  byte for byte, a set replaces the first defining line and drops later ones,
-  and a remove that leaves only comments and blanks deletes the file. Writes
-  go through one process-wide lock and `os.replace` (mode 0600). Only a
-  project in the store's projects (active or archived) has a page (otherwise
-  404). A project
-  whose mapping raises, or whose mapped path exists but is not a regular file
-  (a directory, a FIFO or a symlink), is "not available" for that project
-  alone: a plain Secrets link and the page's note, never a failed Projects
-  page. The file is
-  only ever read through one `os.open` with `O_NOFOLLOW|O_NONBLOCK` followed
-  by an `fstat` of that descriptor that must say regular file; do not check a
-  path and open it afterwards, and never open a FIFO without `O_NONBLOCK`.
+  repo's file.
 - **The OpenCode session id is captured from the first NDJSON event** that
   includes `sessionID`; that value is the main session and any event whose
   top-level `sessionID` differs is subagent chatter. The final assistant
@@ -1054,12 +1045,8 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   `project_ids_conversion`, a permanent `LegacyImport` after the ticket import
   that validates every ticket, rewrites `repo` to `project_id` by exact URL
   string, and makes each unmatched ticket URL an archived project. Changing a
-  project's URL runs the whole edit under the `secrets_file.py` lock: refuses
-  a canonical collision or a source/destination secrets path another project
-  maps to, moves the file first with a no-overwrite `os.link`/`os.unlink`
-  (refusing an existing target), and rolls the move back if the DB write
-  fails; secret set/remove resolve the path under the same lock, and project
-  creation takes that lock so no new mapping appears during the edit.
+  project's URL still rejects canonical collisions. It leaves the project's
+  secrets, old files and existing checkout remotes alone.
 - **The web layer reads the orchestrator's state but never writes it.**
   Handlers receive the shared `StateManager` and copy `state.tickets` for
   lookups; they never call `save`/`upsert`/`remove` and never write the state
@@ -1499,14 +1486,14 @@ shutting down, or the ticket is no longer triggered — see `_is_still_triggered
   the guide says to create a Draft, upload, then start.
   The project secrets endpoints (`GET`, `PUT` and `DELETE
   /api/v1/projects/secrets`) reuse the secrets page's `find_project`,
-  `secrets_path` and `read_names` plus `secrets_file.py`'s `set_secret` and
-  `remove_secret`, so the page and the API edit one file under one lock. Their
+  then call `project_secret_names`, `set_project_secret` or
+  `remove_project_secret` on the same store as the page. Their
   values are write-only: no response, error responses included, carries a
   stored or submitted value, and no log line can contain one either — the
   request-line and view-failure sites in `server.py` log only the method,
   path and traceback, never the body, and the PUT value travels in the body.
   A missing `repo_url` or `name` is 400, a project outside the managed
-  projects (archived included) is 404, a project with no usable file is 409,
+  projects (archived included) is 404,
   and a bad name or value is 400 from `InvalidSecretError`. PUT is in the
   preflight's allowed methods.
 - **The MCP endpoint is a tool table over the route table, not a second API.**

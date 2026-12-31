@@ -148,6 +148,7 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "DROP TABLE local_projects",
         "ALTER TABLE local_projects_v2 RENAME TO local_projects",
     ),
+    ("ALTER TABLE local_projects ADD COLUMN secrets TEXT NOT NULL DEFAULT '{}'",),
 )
 
 #: The schema version this daemon writes and accepts.
@@ -164,6 +165,19 @@ class SchemaVersionError(DatabaseError):
 
 class LegacyImportError(DatabaseError):
     """One legacy importer failed; the whole import was rolled back."""
+
+
+class LegacyImportFailure(Exception):
+    """An importer failure whose detail is pre-redacted and safe to show.
+
+    Importers use this only for fixed text such as a project id or line
+    number.  Any other exception is reported by source name and exception
+    type alone, because its message can echo legacy contents.
+    """
+
+    def __init__(self, safe_message: str) -> None:
+        super().__init__(safe_message)
+        self.safe_message = safe_message
 
 
 @dataclass(frozen=True)
@@ -339,8 +353,9 @@ class WorkspaceDatabase:
         Returns the names imported by this call; a name that was already
         marked is skipped without calling its importer.  If an importer
         raises, the failure is reported as a :class:`LegacyImportError` naming
-        only the source and the exception type, with no chained traceback,
-        because importer errors can echo secrets.  The transaction is rolled
+        the source and exception type, with no chained traceback. Only a
+        :class:`LegacyImportFailure` can add redacted detail, because other
+        importer errors can echo secrets.  The transaction is rolled
         back and no marker is written, so the next startup retries every source
         that was not already marked.
         """
@@ -364,13 +379,17 @@ class WorkspaceDatabase:
                 try:
                     item.importer(connection)
                 except Exception as exc:
-                    # Only the source and exception type are safe here: a
-                    # validation error can echo push keys or legacy contents.
-                    # ``from None`` keeps the sensitive exception out of the
-                    # printed traceback chain.
-                    raise LegacyImportError(
+                    # Only the source and exception type are safe here, unless
+                    # the importer marked its detail pre-redacted: a validation
+                    # error can echo push keys or legacy contents.  ``from
+                    # None`` keeps the sensitive exception out of the printed
+                    # traceback chain.
+                    message = (
                         f"Legacy import {item.name!r} failed ({type(exc).__name__})"
-                    ) from None
+                    )
+                    if isinstance(exc, LegacyImportFailure):
+                        message = f"{message}: {exc.safe_message}"
+                    raise LegacyImportError(message) from None
                 connection.execute(
                     "INSERT INTO legacy_imports (name, imported_at) VALUES (?, ?)",
                     (item.name, _utc_now()),

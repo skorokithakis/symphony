@@ -299,8 +299,8 @@ _TOOLS: tuple[Tool, ...] = (
     ),
     _tool(
         "rename_project",
-        "rename a managed project's label and/or change its repo_url, moving "
-        "its secrets file; works for archived projects too",
+        "rename a managed project's label and/or change its repo_url, keeping "
+        "its secrets; works for archived projects too",
         "PATCH",
         "/api/v1/projects",
         _props(
@@ -324,7 +324,7 @@ _TOOLS: tuple[Tool, ...] = (
     ),
     _tool(
         "list_secrets",
-        "list the secret names in a managed project's secrets file; values are never returned",
+        "list the secret names in a managed project's secrets map; values are never returned",
         "GET",
         "/api/v1/projects/secrets",
         _props(repo_url=_STORED_REPO_URL),
@@ -332,7 +332,7 @@ _TOOLS: tuple[Tool, ...] = (
     ),
     _tool(
         "set_secret",
-        "add or replace one secret in a managed project's secrets file; the value is never returned",
+        "add or replace one secret in a managed project's secrets map; the value is never returned",
         "PUT",
         "/api/v1/projects/secrets",
         _props(
@@ -344,7 +344,7 @@ _TOOLS: tuple[Tool, ...] = (
     ),
     _tool(
         "delete_secret",
-        "remove one secret name from a managed project's secrets file",
+        "remove one secret name from a managed project's secrets map",
         "DELETE",
         "/api/v1/projects/secrets",
         _props(

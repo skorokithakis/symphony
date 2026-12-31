@@ -26,7 +26,10 @@ in-memory caches and write through the database; the cache is not the source
 of truth.
 
 The old JSON files (`state.json`, `tickets/*.json`, `webpush.json`) are
-imported once, in one transaction, before any service starts.
+imported once, in one transaction, before any service starts. For the built-in
+tracker, `project_secrets_import` runs after `project_ids_conversion` in
+that transaction. Keep `local_projects.secrets` out of `RepoEntry` so
+serialising a project can't disclose its values.
 `legacy_imports` is the permanent marker. Never read a legacy file again after
 its marker is set, and never write one. See
 [Workspace storage](running.md#workspace-storage) for the backup and rollback

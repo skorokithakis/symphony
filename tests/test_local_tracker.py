@@ -1526,6 +1526,412 @@ class TestProjectIds:
         )
 
 
+class TestProjectSecrets:
+    def test_legacy_files_import_for_active_archived_and_missing_projects(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-1.json").write_text(
+            json.dumps(
+                _legacy_ticket_payload(
+                    id="SYM-1", repo="owner/name", state="In Progress"
+                )
+            )
+        )
+        (tickets / "SYM-2.json").write_text(
+            json.dumps(
+                _legacy_ticket_payload(
+                    id="SYM-2", repo="orphan/repo", state="In Progress"
+                )
+            )
+        )
+        (tickets / "repos.json").write_text(
+            json.dumps(
+                {
+                    "repos": [
+                        {"url": "owner/name", "name": "Widgets"},
+                        {
+                            "url": "https://example.com/team/no-file.git",
+                            "name": "No file",
+                        },
+                    ]
+                }
+            )
+        )
+        active_file = tmp_path / "secrets" / "github.com" / "owner" / "name.env"
+        active_file.parent.mkdir(parents=True)
+        original = (
+            "# a comment\n\nTOKEN=old\n  export OTHER='keep me'\nQUOTED=\"it's\"\n"
+        )
+        active_file.write_text(original)
+        orphan_file = tmp_path / "secrets" / "github.com" / "orphan" / "repo.env"
+        orphan_file.parent.mkdir(parents=True)
+        orphan_file.write_text("ORPHAN='yes'\n")
+
+        store = LocalTicketStore(tickets)
+
+        projects = {
+            entry.url: entry for entry in store.list_projects(include_archived=True)
+        }
+        assert store.project_secrets(projects["owner/name"].id) == {
+            "TOKEN": "old",
+            "OTHER": "keep me",
+            "QUOTED": "it's",
+        }
+        assert projects["orphan/repo"].archived is True
+        assert store.project_secrets(projects["orphan/repo"].id) == {"ORPHAN": "yes"}
+        assert (
+            store.project_secrets(projects["https://example.com/team/no-file.git"].id)
+            == {}
+        )
+        assert active_file.read_text() == original
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            markers = {
+                row[0] for row in connection.execute("SELECT name FROM legacy_imports")
+            }
+        assert "project_secrets" in markers
+
+        # Restart never reimports a changed legacy file.
+        active_file.write_text("TOKEN='changed'\n")
+        reloaded = LocalTicketStore(tickets)
+        assert reloaded.project_secrets(projects["owner/name"].id)["TOKEN"] == "old"
+        assert active_file.read_text() == "TOKEN='changed'\n"
+
+    def test_import_reads_the_configured_secrets_directory(
+        self, tmp_path: Path
+    ) -> None:
+        tickets = tmp_path / "tickets"
+        tickets.mkdir()
+        (tickets / "SYM-1.json").write_text(
+            json.dumps(
+                _legacy_ticket_payload(
+                    id="SYM-1", repo="owner/name", state="In Progress"
+                )
+            )
+        )
+        (tickets / "repos.json").write_text(
+            json.dumps({"repos": [{"url": "owner/name", "name": "Widgets"}]})
+        )
+        custom = tmp_path / "elsewhere"
+        (custom / "github.com" / "owner" / "name.env").parent.mkdir(parents=True)
+        (custom / "github.com" / "owner" / "name.env").write_text("KEY='custom'\n")
+
+        store = LocalTicketStore(tickets, secrets_dir=str(custom))
+
+        project = store.list_projects()[0]
+        assert store.project_secrets(project.id) == {"KEY": "custom"}
+        assert not (tmp_path / "secrets").exists()
+
+    @pytest.mark.parametrize(
+        "invalid",
+        [b"$(secret-command)", b"secret\x00value", b"secret\rvalue", b"secret\xff"],
+    )
+    def test_ambiguous_syntax_rolls_back_atomically_without_exposing_values(
+        self, tmp_path: Path, invalid: bytes
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("https://example.com/acme/good.git", "Good"),
+            )
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("https://example.com/acme/bad.git", "Bad"),
+            )
+        good_file = tmp_path / "secrets" / "example.com" / "acme" / "good.env"
+        bad_file = tmp_path / "secrets" / "example.com" / "acme" / "bad.env"
+        good_file.parent.mkdir(parents=True)
+        good_file.write_text("GOOD='value'\n")
+        original = b"# comment\nOK=a\xe2\x80\xa8b\nBAD=" + invalid + b"\n"
+        bad_file.write_bytes(original)
+
+        with pytest.raises(LegacyImportError) as caught:
+            LocalTicketStore(
+                tmp_path / "tickets",
+                database=database,
+                secrets_dir=str(tmp_path / "secrets"),
+            )
+
+        assert "secret" not in str(caught.value).replace("project_secrets", "")
+        assert "project 2" in str(caught.value)
+        assert "line 3" in str(caught.value)
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+            rows = [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT secrets FROM local_projects ORDER BY id"
+                )
+            ]
+        assert rows == [("{}",), ("{}",)]
+        assert good_file.read_text() == "GOOD='value'\n"
+        assert bad_file.read_bytes() == original
+
+    @pytest.mark.parametrize("kind", ["directory", "fifo", "symlink", "escape"])
+    def test_an_existing_non_regular_legacy_path_rolls_back_and_can_retry(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("https://example.com/acme/good.git", "Good"),
+            )
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("https://example.com/acme/bad.git", "Bad"),
+            )
+        good_file = tmp_path / "secrets" / "example.com" / "acme" / "good.env"
+        bad_path = tmp_path / "secrets" / "example.com" / "acme" / "bad.env"
+        good_file.parent.mkdir(parents=True)
+        good_file.write_text("GOOD='value'\n")
+        if kind == "directory":
+            bad_path.mkdir()
+        elif kind == "fifo":
+            os.mkfifo(bad_path)
+        elif kind == "symlink":
+            bad_path.symlink_to(good_file)
+        else:
+            target = tmp_path / "elsewhere.env"
+            target.write_text("KEY='value'\n")
+            bad_path.symlink_to(target)
+
+        with pytest.raises(LegacyImportError):
+            LocalTicketStore(
+                tmp_path / "tickets",
+                database=database,
+                secrets_dir=str(tmp_path / "secrets"),
+            )
+
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+            rows = [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT secrets FROM local_projects ORDER BY id"
+                )
+            ]
+        assert rows == [("{}",), ("{}",)]
+        assert good_file.read_text() == "GOOD='value'\n"
+
+        if kind == "directory":
+            bad_path.rmdir()
+        else:
+            bad_path.unlink()
+        retried = LocalTicketStore(
+            tmp_path / "tickets",
+            database=database,
+            secrets_dir=str(tmp_path / "secrets"),
+        )
+        projects = {entry.url: entry for entry in retried.list_projects()}
+        assert retried.project_secrets(
+            projects["https://example.com/acme/good.git"].id
+        ) == {"GOOD": "value"}
+        assert (
+            retried.project_secrets(projects["https://example.com/acme/bad.git"].id)
+            == {}
+        )
+
+    def test_dangling_parent_aborts_import_until_repaired(self, tmp_path: Path) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("https://example.com/team/subgroup/repo.git", "Repo"),
+            )
+        host = tmp_path / "secrets" / "example.com"
+        host.mkdir(parents=True)
+        target = host / "shared"
+        (host / "team").symlink_to(target)
+
+        with pytest.raises(LegacyImportError):
+            LocalTicketStore(tmp_path / "tickets", database=database)
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT name FROM legacy_imports").fetchall() == []
+            )
+
+        source = target / "subgroup" / "repo.env"
+        source.parent.mkdir(parents=True)
+        source.write_text("TOKEN=restored\n")
+        store = LocalTicketStore(tmp_path / "tickets", database=database)
+        (project,) = store.list_projects()
+        assert store.project_secrets(project.id) == {"TOKEN": "restored"}
+
+    def test_a_containment_reject_rolls_back_and_can_retry_safely(
+        self, tmp_path: Path
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("https://example.com/acme/good.git", "Good"),
+            )
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("git@github.com:../evil/x.git", "Evil"),
+            )
+        good_file = tmp_path / "secrets" / "example.com" / "acme" / "good.env"
+        good_file.parent.mkdir(parents=True)
+        good_file.write_text("GOOD='value'\n")
+
+        with pytest.raises(LegacyImportError):
+            LocalTicketStore(
+                tmp_path / "tickets",
+                database=database,
+                secrets_dir=str(tmp_path / "secrets"),
+            )
+        with database.transaction() as connection:
+            assert (
+                connection.execute("SELECT COUNT(*) FROM legacy_imports").fetchone()[0]
+                == 0
+            )
+            rows = [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT secrets FROM local_projects ORDER BY id"
+                )
+            ]
+            connection.execute(
+                "UPDATE local_projects SET url = ? WHERE id = 2",
+                ("https://example.com/acme/other.git",),
+            )
+        assert rows == [("{}",), ("{}",)]
+
+        retried = LocalTicketStore(
+            tmp_path / "tickets",
+            database=database,
+            secrets_dir=str(tmp_path / "secrets"),
+        )
+        projects = {entry.url: entry for entry in retried.list_projects()}
+        assert retried.project_secrets(
+            projects["https://example.com/acme/good.git"].id
+        ) == {"GOOD": "value"}
+        assert (
+            retried.project_secrets(projects["https://example.com/acme/other.git"].id)
+            == {}
+        )
+
+    def test_project_secrets_survive_edits_and_are_isolated(
+        self, tmp_path: Path
+    ) -> None:
+        store = LocalTracker(tmp_path).store
+        first = store.resolve_project("acme/first", "First")
+        second = store.resolve_project("acme/second", "Second")
+        store.set_project_secret(first.id, "TOKEN", "one")
+
+        store.rename_project(first.id, name="Renamed", new_url="acme/moved")
+        store.archive_project(first.id)
+        store.restore_project(first.id)
+        store.resolve_project("acme/moved")
+        store.set_project_secret(second.id, "OTHER", "two")
+
+        assert store.project_secrets(first.id) == {"TOKEN": "one"}
+        assert store.project_secrets(second.id) == {"OTHER": "two"}
+        reloaded = LocalTracker(tmp_path).store
+        assert reloaded.project_secrets(first.id) == {"TOKEN": "one"}
+        assert reloaded.project_secrets(second.id) == {"OTHER": "two"}
+        with WorkspaceDatabase(database_path(tmp_path)).transaction() as connection:
+            stored = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT secrets FROM local_projects ORDER BY id"
+                )
+            ]
+        assert json.loads(stored[0]) == {"TOKEN": "one"}
+        assert json.loads(stored[1]) == {"OTHER": "two"}
+
+    def test_shared_legacy_secrets_paths_copy_independently(
+        self, tmp_path: Path
+    ) -> None:
+        database = WorkspaceDatabase(database_path(tmp_path))
+        with database.transaction() as connection:
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("ssh://git@example.com:22/team/repo", "First"),
+            )
+            connection.execute(
+                "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                ("ssh://git@example.com:2222/team/repo", "Second"),
+            )
+            ids = [
+                int(row[0])
+                for row in connection.execute(
+                    "SELECT id FROM local_projects ORDER BY id"
+                )
+            ]
+        shared = tmp_path / "secrets" / "example.com" / "team" / "repo.env"
+        shared.parent.mkdir(parents=True)
+        shared.write_text("SHARED='yes'\n")
+
+        store = LocalTicketStore(
+            tmp_path / "tickets",
+            database=database,
+            secrets_dir=str(tmp_path / "secrets"),
+        )
+
+        assert store.project_secrets(ids[0]) == {"SHARED": "yes"}
+        assert store.project_secrets(ids[1]) == {"SHARED": "yes"}
+        store.set_project_secret(ids[0], "ONLY_FIRST", "1")
+        assert store.project_secrets(ids[0]) == {
+            "SHARED": "yes",
+            "ONLY_FIRST": "1",
+        }
+        assert store.project_secrets(ids[1]) == {"SHARED": "yes"}
+        assert shared.read_text() == "SHARED='yes'\n"
+
+    def test_an_already_migrated_v2_database_adds_the_column_and_imports(
+        self, tmp_path: Path
+    ) -> None:
+        import symphony_linear.db as db_module
+
+        path = database_path(tmp_path)
+        raw = sqlite3.connect(path)
+        try:
+            for migration in db_module._MIGRATIONS[:2]:
+                for statement in migration:
+                    raw.execute(statement)
+            raw.execute("PRAGMA user_version = 2")
+            for url, name in (("owner/name", "Widgets"),):
+                raw.execute(
+                    "INSERT INTO local_projects (url, name, archived) VALUES (?, ?, 0)",
+                    (url, name),
+                )
+            for marker in (
+                "tickets",
+                "reply_comment_fields",
+                "ticket_project_ids",
+            ):
+                raw.execute(
+                    "INSERT INTO legacy_imports (name, imported_at) VALUES (?, 'x')",
+                    (marker,),
+                )
+            raw.commit()
+        finally:
+            raw.close()
+        (tmp_path / "secrets" / "github.com" / "owner" / "name.env").parent.mkdir(
+            parents=True
+        )
+        (tmp_path / "secrets" / "github.com" / "owner" / "name.env").write_text(
+            "KEY='old'\n"
+        )
+
+        store = LocalTicketStore(tmp_path / "tickets")
+
+        project = store.list_projects()[0]
+        assert store.project_secrets(project.id) == {"KEY": "old"}
+        with WorkspaceDatabase(path).transaction() as connection:
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+
+
 # ---------------------------------------------------------------------------
 # Draft editing API
 # ---------------------------------------------------------------------------

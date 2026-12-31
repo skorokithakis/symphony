@@ -49,7 +49,6 @@ from symphony_linear.webui.markdown import (
     render_markdown,
     render_markdown_sections,
 )
-from symphony_linear.webui.secrets_page import read_names, secrets_path
 from symphony_linear.webui.templates import render, render_macro
 from symphony_linear.webui.views import (
     display_title,
@@ -896,11 +895,9 @@ def page_for(
         secrets_url = f"/projects/secrets?{urlencode({'url': project.url})}"
         # Only the full page shows the count.  The three-second poll also
         # builds this page (without entries) and never uses it, so it must
-        # not reread the secrets file on every tick.
+        # not reread the stored map on every tick.
         if include_entries:
-            secret_names = read_names(secrets_path(request, project.url))
-            if secret_names is not None:
-                secret_count = len(secret_names)
+            secret_count = len(request.app.store.project_secret_names(project.id))
     last_comment_id = ticket.comments[-1].id if ticket.comments else ""
     # An empty alias is not a selectable choice: "" is the Default option.
     models = request.app.config.models
