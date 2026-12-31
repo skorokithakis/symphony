@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.15.0](https://github.com/skorokithakis/symphony/compare/v0.14.0...v0.15.0) (2026-12-31)
+
+
+### Features
+
+* Add project secrets management to the agent API ([a11bf11](https://github.com/skorokithakis/symphony/commit/a11bf11eff3bdd201578f258e7b9a75df2bc5d08))
+* Auto-send voice mode replies after a 5 second countdown ([ac407e5](https://github.com/skorokithakis/symphony/commit/ac407e52cb294e13b09792ebed4b846ee381c3ab))
+* Generate a reply's spoken summary on demand through the agent API (SYM-784) ([4583af1](https://github.com/skorokithakis/symphony/commit/4583af16c8a546c4e05da0e56470c0735724b13c))
+* Make built-in tickets reference projects by id ([6cd1e1a](https://github.com/skorokithakis/symphony/commit/6cd1e1a74bbe1d78e59676fc1aa72b58f232da71))
+* Store and share both agent reply summaries (SYM-654) ([98e3e38](https://github.com/skorokithakis/symphony/commit/98e3e38d14cf094e064db4c8d5ca8cec82e7620f))
+* Store built-in project secrets in the workspace database ([1c87098](https://github.com/skorokithakis/symphony/commit/1c87098482251f535afc0828ac03b8049f8b5bde))
+
+
+### Bug Fixes
+
+* Keep a concurrent stop's park when a turn ends at the same moment ([d0349c9](https://github.com/skorokithakis/symphony/commit/d0349c96aa888ba41fe46a2023dd543b00efe431))
+* Keep the input of a stopped turn for the next turn ([b7c2265](https://github.com/skorokithakis/symphony/commit/b7c226514c277ed2ee591df02454d3cc270dca8a))
+* Persist a stop's park and trigger cursor before the stop notice ([0e2aaab](https://github.com/skorokithakis/symphony/commit/0e2aaabe15c4d9e0b169fb8da786ba37fe35c0af))
+* Stop telling agents that every ticket is on Linear (SYM-702) ([77fa689](https://github.com/skorokithakis/symphony/commit/77fa689e145649a9fd0a7c25867018b45103c6fc))
+
 ## [0.14.0](https://github.com/skorokithakis/symphony/compare/v0.13.0...v0.14.0) (2026-12-22)
 
 
